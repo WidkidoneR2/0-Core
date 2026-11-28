@@ -2528,3 +2528,80 @@ mod int363_handoff_tests {
         assert_eq!(e.sh_handoff_notice("echo x | (cat; echo y)"), None);
     }
 }
+
+#[cfg(test)]
+mod int364_guard_tests {
+    use super::Engine;
+    use crate::db::StateDb;
+
+    /// A scratch dir holding `sudo`, a symlink to touch. safety_guard refuses `.../sudo rm`
+    /// as FORBIDDEN on every door without asking and before it reads any list, so these tests
+    /// need no stdin and no state.db: every command in each line is that sudo. If the guard
+    /// misses, touch only creates files in the dir, and each loop ends after one pass.
+    fn scratch(tag: &str) -> (std::path::PathBuf, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("nsh-int364-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let touch = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("command -v touch")
+            .output()
+            .expect("sh");
+        let touch = String::from_utf8_lossy(&touch.stdout).trim().to_string();
+        std::os::unix::fs::symlink(&touch, dir.join("sudo")).expect("symlink");
+        let marker = dir.join("marker");
+        let cmd = format!(
+            "{}/sudo {}/rm {}",
+            dir.display(),
+            dir.display(),
+            marker.display()
+        );
+        (dir, cmd, marker)
+    }
+
+    fn engine() -> Engine {
+        let db = StateDb::open_in_memory().expect("in-memory db");
+        Engine::new(db, "/tmp".to_string(), Vec::new())
+    }
+
+    fn assert_refused(lines: &[String], marker: &std::path::Path) {
+        for line in lines {
+            let mut e = engine();
+            let _ = std::fs::remove_file(marker);
+            assert!(e.try_shell_construct(line).is_some(), "not taken: {line}");
+            assert!(!marker.exists(), "the guard let sh run it: {line}");
+            assert_eq!(e.last_exit(), Some(1), "{line}");
+        }
+    }
+
+    #[test]
+    fn int364_a_loop_if_or_case_handed_to_sh_is_judged_inside() {
+        let (dir, cmd, marker) = scratch("loop");
+        assert_refused(
+            &[
+                format!("for x in 1; do {cmd}; done"),
+                format!("while ! {cmd}; do {cmd}; done"),
+                format!("until {cmd}; do {cmd}; done"),
+                format!("if {cmd}; then {cmd}; fi"),
+                format!("case a in a) {cmd};; esac"),
+            ],
+            &marker,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn int364_a_group_handed_to_sh_is_judged_inside() {
+        let (dir, cmd, marker) = scratch("group");
+        let out = dir.join("g.txt");
+        assert_refused(
+            &[
+                format!("({cmd}) > {}", out.display()),
+                format!("({cmd}) | {cmd}"),
+                format!("(for x in 1; do {cmd}; done) > {}", out.display()),
+            ],
+            &marker,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
