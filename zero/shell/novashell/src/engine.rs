@@ -1760,19 +1760,27 @@ impl Engine {
         }
         let shell_construct_word = crate::commands::command_word(line);
         // INT-363: a `( )` group with a redirect, a pipe or `&`, or after `time` or a pipe, is
-        // a construct nsh does not parse, so sh gets it whole. nsh-only words are named first.
+        // a construct nsh does not parse, so sh gets it whole. nsh-only words are named before sh runs.
         let sh_only_group = crate::line_has_sh_only_group(line);
-        if sh_only_group {
-            if let Some(note) = self.sh_handoff_notice(line) {
-                eprintln!("{}", note);
-            }
-        }
         let shell_construct = sh_only_group
             || matches!(
                 shell_construct_word.as_str(),
                 "for" | "while" | "until" | "if" | "case"
             );
         if shell_construct {
+            // INT-364: sh gets this text whole, so nsh's segmenter and the guard behind it
+            // never see the commands inside. Judge every one of them here, before sh runs.
+            if let Some(warning) = crate::guard_every_command(line) {
+                if !crate::safety_guard::challenge_gate(&warning) {
+                    self.set_last_exit(Some(1));
+                    return Some(SegmentOutcome::Next);
+                }
+            }
+            if sh_only_group {
+                if let Some(note) = self.sh_handoff_notice(line) {
+                    eprintln!("{}", note);
+                }
+            }
             let status = std::process::Command::new("sh")
                 .arg("-c")
                 .arg(line)

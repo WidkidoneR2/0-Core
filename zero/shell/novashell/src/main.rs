@@ -669,6 +669,31 @@ pub(crate) fn simple_commands_in(line: &str) -> Vec<(String, String)> {
     out
 }
 
+/// INT-364: the guard's answer for every simple command inside `piece`, for text nsh hands to
+/// sh whole (a for/while/until/if/case line, or a `( )` group with a redirect, pipe, `&` or
+/// `time`), where nsh's own segmenter never sees the commands. Each is judged on its own text
+/// and its policy identity, the same check the line-level guard makes. All warnings are joined
+/// into one, so a yes at the prompt is a yes to everything it names; a FORBIDDEN one wins alone.
+/// It reads the text as written: what sh expands at run time (`$cmd`, `eval`, `sh -c '...'`)
+/// is not seen, and a command in a branch that will not run is still judged.
+pub(crate) fn guard_every_command(piece: &str) -> Option<String> {
+    let warnings: Vec<String> = simple_commands_in(piece)
+        .into_iter()
+        .filter_map(|(text, word)| safety_guard::check(&text, &policy_identity(&word)))
+        .collect();
+    if let Some(w) = warnings
+        .iter()
+        .find(|w| w.starts_with(safety_guard::FORBIDDEN))
+    {
+        return Some(w.clone());
+    }
+    if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join("; and "))
+    }
+}
+
 /// INT-363: true when `line` holds a `( )` group that only sh can run: `time ( )`, `cmd | ( )`,
 /// or `( )` followed by a redirect, a pipe or `&`. It asks split_around_compounds, so the
 /// splitter that keeps such a piece whole and the engine that hands it to sh cannot disagree.
