@@ -35,3 +35,4 @@ id	status	closed	last_commit	title	reason
 361	complete	2026-11-28	206bf812f1d2488c60bbcf4ba1fe15b2b3ae8aa3	the splitter ignores backslashes and case, so find -exec and case lines are cut apart
 362	complete	2026-11-28	f96f0a7aac5010d92954d2a39b321d2c4e1b60f0	two core tests that start a fresh fake script fail now and then with Text file busy
 363	complete	2026-11-28	939ae0b066fd9f874bc4b8f4c0c92ee7545d237b	a ( ) group with a redirect, pipe or & is torn apart, so nsh hands it whole to sh
+364	complete	2026-11-28	5520f8b3542c385d0b7d914fca399938a53fd7f1	the destructive-command guard does not look inside a ( ) group or a loop, so nsh judges every command in it
