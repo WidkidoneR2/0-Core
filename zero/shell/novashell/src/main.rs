@@ -681,6 +681,12 @@ pub(crate) fn guard_every_command(piece: &str) -> Option<String> {
         .into_iter()
         .filter_map(|(text, word)| safety_guard::check(&text, &policy_identity(&word)))
         .collect();
+    joined_warning(warnings)
+}
+
+/// INT-365: many guard warnings as one challenge: joined with "; and ", so a yes at the prompt
+/// is a yes to everything it names, and a FORBIDDEN one returned alone so it is never asked.
+fn joined_warning(warnings: Vec<String>) -> Option<String> {
     if let Some(w) = warnings
         .iter()
         .find(|w| w.starts_with(safety_guard::FORBIDDEN))
@@ -692,6 +698,50 @@ pub(crate) fn guard_every_command(piece: &str) -> Option<String> {
     } else {
         Some(warnings.join("; and "))
     }
+}
+
+/// INT-365: the guard's answer for one segment run_input is about to run. The segment's own
+/// first word is judged when the door did not already judge it (`judge_first`: a line of two
+/// or more segments, or a piece inside a group), the same check as before. Every pipeline stage
+/// after the first is judged always: the door read only the first word of the line, so
+/// `echo x | dd` reached the executor with the dd never seen.
+fn guard_segment(line: &str, judge_first: bool) -> Option<String> {
+    let mut warnings = Vec::new();
+    if judge_first {
+        if let Some(word) = guard_command_word(line).map(|w| policy_identity(&w)) {
+            warnings.extend(safety_guard::check(line, &word));
+        }
+    }
+    for (text, word) in later_pipeline_stages(line) {
+        warnings.extend(safety_guard::check(&text, &policy_identity(&word)));
+    }
+    joined_warning(warnings)
+}
+
+/// INT-365: every stage of a pipeline after the first, as (its text, its command word). The
+/// stages come from the spine parser, the reader route_through_spine runs the pipeline with, so
+/// the guard and the executor agree on where each stage starts; a `|` inside quotes, after a
+/// backslash or inside `$( )` is not a stage, and `||` is not a pipe. The word is read from the
+/// stage text the way the line-level guard reads a line (guard_command_word), so a leading
+/// `NAME=value` is skipped. A line that is not one complete pipeline has no later stage here.
+pub(crate) fn later_pipeline_stages(line: &str) -> Vec<(String, String)> {
+    use crate::spine::ast::AstNode;
+    use crate::spine::parser::ParseResult;
+    let ParseResult::Complete(node) = crate::spine::parser::parse(line) else {
+        return Vec::new();
+    };
+    let AstNode::Pipeline(pipeline) = &node.node else {
+        return Vec::new();
+    };
+    pipeline
+        .stages
+        .iter()
+        .skip(1)
+        .filter_map(|stage| {
+            let text = line.get(stage.span.start..stage.span.end)?.trim();
+            guard_command_word(text).map(|word| (text.to_string(), word))
+        })
+        .collect()
 }
 
 /// INT-363: true when `line` holds a `( )` group that only sh can run: `time ( )`, `cmd | ( )`,
@@ -2501,14 +2551,15 @@ pub(crate) fn run_input(
         // INT-364: AND INSIDE A GROUP. try_grouping runs `( ... )` through run_input, and the
         // line-level guard judged the `(`, which is no word at all. So a single piece inside a
         // group was never judged: `(rm -rf /x)` and `true && (dd of=f)` ran ungated.
-        if segment_count > 1 || engine.in_group() {
-            if let Some(word) = guard_command_word(line).map(|w| policy_identity(&w)) {
-                if let Some(warning) = safety_guard::check(line, &word) {
-                    if !safety_guard::challenge_gate(&warning) {
-                        engine.set_last_exit(Some(1));
-                        continue;
-                    }
-                }
+        //
+        // INT-365: AND AFTER EVERY `|`. A pipeline is one segment, and both the door and the
+        // check above read its first word only, so `echo x | dd of=f` ran ungated. Every stage
+        // after the first is judged here on every line; the first word still only when the door
+        // did not judge it, so `dd | cat` is asked once, not twice.
+        if let Some(warning) = guard_segment(line, segment_count > 1 || engine.in_group()) {
+            if !safety_guard::challenge_gate(&warning) {
+                engine.set_last_exit(Some(1));
+                continue;
             }
         }
         // WHICH EXECUTOR CLAIMED THIS LINE? The question cost hours on 2026-08-21, when a
@@ -5173,5 +5224,46 @@ mod int365_pipeline_guard_tests {
             &marker,
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod int365_pipeline_stages {
+    use super::later_pipeline_stages;
+
+    fn words(line: &str) -> Vec<String> {
+        later_pipeline_stages(line)
+            .into_iter()
+            .map(|(_, w)| w)
+            .collect()
+    }
+
+    #[test]
+    fn int365_every_stage_after_the_first_is_listed_with_its_text() {
+        assert_eq!(
+            later_pipeline_stages("echo x | dd of=f bs=1 2>/dev/null"),
+            vec![("dd of=f bs=1 2>/dev/null".to_string(), "dd".to_string())]
+        );
+        assert_eq!(
+            later_pipeline_stages("echo x|rm -rf /zz"),
+            vec![("rm -rf /zz".to_string(), "rm".to_string())]
+        );
+        assert_eq!(words("echo x | cat | dd of=f"), vec!["cat", "dd"]);
+        assert_eq!(words("echo x | dd of=f | cat"), vec!["dd", "cat"]);
+        assert_eq!(words("echo x 2>&1 | LC_ALL=C dd of=f"), vec!["dd"]);
+        assert_eq!(words("echo x | /usr/bin/dd of=f"), vec!["/usr/bin/dd"]);
+        assert_eq!(words("echo x | \"dd\" of=f"), vec!["dd"]);
+    }
+
+    #[test]
+    fn int365_what_is_not_a_later_stage_is_not_listed() {
+        assert!(words("dd of=f").is_empty());
+        assert_eq!(words("dd of=f | cat"), vec!["cat"]);
+        assert!(words("echo \"x | dd of=f\"").is_empty());
+        assert!(words("echo 'x | rm -rf /'").is_empty());
+        assert!(words("echo x \\| dd").is_empty());
+        assert!(words("true || dd of=f").is_empty());
+        assert!(words("echo $(echo x | dd of=f)").is_empty());
+        assert_eq!(words("echo dd | grep dd"), vec!["grep"]);
     }
 }
