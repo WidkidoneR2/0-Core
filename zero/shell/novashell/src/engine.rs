@@ -145,6 +145,12 @@ impl Engine {
         }
     }
 
+    /// INT-364: true while a grouping `( ... )` is running its inside through run_input. The
+    /// line-level guard saw only the `(`, so every piece inside is judged there.
+    pub fn in_group(&self) -> bool {
+        self.group_depth > 0
+    }
+
     /// A second handle to the database, for session-lived holders like the completion helper.
     pub fn db_handle(&self) -> Rc<StateDb> {
         Rc::clone(&self.db)

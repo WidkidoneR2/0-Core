@@ -2497,7 +2497,11 @@ pub(crate) fn run_input(
         // branch, so it covers a pasted block that never reaches run_input at all -- the
         // property INT-196 M8 proved holds. This closes the compound gap; it does not replace
         // what already works.
-        if segment_count > 1 {
+        //
+        // INT-364: AND INSIDE A GROUP. try_grouping runs `( ... )` through run_input, and the
+        // line-level guard judged the `(`, which is no word at all. So a single piece inside a
+        // group was never judged: `(rm -rf /x)` and `true && (dd of=f)` ran ungated.
+        if segment_count > 1 || engine.in_group() {
             if let Some(word) = guard_command_word(line).map(|w| policy_identity(&w)) {
                 if let Some(warning) = safety_guard::check(line, &word) {
                     if !safety_guard::challenge_gate(&warning) {
