@@ -3,7 +3,7 @@ id: 365
 date: 2026-11-28
 type: future
 title: "the destructive-command guard does not judge the commands after a pipe, so nsh judges every stage of a pipeline"
-status: planned
+status: in-progress
 tags: [nsh, guard, safety, pipeline]
 depends_on: []
 format: 3
@@ -253,14 +253,14 @@ nothing on the changed lines.
   value.
 
 ## Success Criteria
-- [ ] G1 red first: two int365_ tests are in a new
+- [x] G1 red first: two int365_ tests are in a new
       mod int365_pipeline_guard_tests at the end of
       main.rs. Both fail on an assert (none errors), and
       the 327 existing tests stay green.
       ask: today nsh runs a command after a pipe that the guard never saw, and a test says so
-      ruling:
-      evidence:
-- [ ] G2 the reader and the segment guard:
+      ruling: confirmed on int-365 2c6ffdd0
+      evidence: 2c6ffdd0 -- mod int365_pipeline_guard_tests at the end of main.rs, same lines as the box prototype; both tests red on the assert the guard let a pipe stage run, none errors; novashell 327 passed 2 failed, both int365_
+- [x] G2 the reader and the segment guard:
       later_pipeline_stages, guard_segment,
       joined_warning, the one call in run_input and two
       int365_ tests in mod int365_pipeline_stages. cargo
@@ -268,9 +268,9 @@ nothing on the changed lines.
       test passes, and nsh -c refuses `echo x | rm ...`
       and `true && echo x | rm ...`.
       ask: every stage of a pipeline is judged before it runs, and a quoted or escaped pipe or || is not a stage
-      ruling:
-      evidence:
-- [ ] G3 box proof: the 38 pipe lines on a main build and
+      ruling: confirmed on int-365 3cfb0078
+      evidence: 3cfb0078 -- main.rs only: joined_warning, guard_segment, later_pipeline_stages and the one call in run_input, same lines as the box prototype; novashell 331 of 331, build has no warning; nsh -c refused echo x then a pipe into rm -rf, also after true, exit 1; a quoted pipe ran
+- [x] G3 box proof: the 38 pipe lines on a main build and
       the int-365 build, with sh as dash and as bash:
       caught 6 to 22, 0 changed among the caught or quiet
       lines, 3 still missed and named above. INT-364's 54
@@ -278,20 +278,20 @@ nothing on the changed lines.
       INT-363 probe lines give the same output on both
       builds. The pty probe challenges the pipe line.
       ask: the gap is closed, nothing that was right moved, and what stays open is named
-      ruling:
-      evidence:
-- [ ] G4 two nsh-test Regression cases, eight lines that
+      ruling: confirmed on box and VM
+      evidence: 38 pipe lines with sh as dash and as bash: main 6 caught 17 missed 3 not run 12 quiet; int-365 22 caught 3 missed 1 not run 12 quiet; 0 regressed, 14 fixed; still missed are cmdsub, sh -c and xargs, not run is the pipe with a trailing ampersand, all named; INT-364 54 lines change only the plain pipe line, 32 to 33 caught; the 88 INT-363 lines give the same output on both builds; the box pty probe challenges the pipe line, no blocks it and yes runs it
+- [x] G4 two nsh-test Regression cases, eight lines that
       must be refused and four that must stay quiet.
       ask: the laptop suite holds the guard on every stage of a pipeline from now on
-      ruling:
-      evidence:
-- [ ] G5 laptop: cargo test -p novashell int365_ passes
+      ruling: confirmed on int-365 bc150f3c
+      evidence: bc150f3c -- nsh-test main.rs only, 2 Regression cases; replayed on main 8 of 8 lines not refused, on int-365 both cases pass; build clean
+- [x] G5 laptop: cargo test -p novashell int365_ passes
       (4 tests); the two new cases pass in doors' nsh-test
       run; `ls -l /bin/sh` is recorded; doors and d are
       green.
       ask: the laptop agrees, and nsh-test, doors and d are green
-      ruling:
-      evidence:
+      ruling: confirmed on laptop
+      evidence: int365_ 4 passed, novashell 331 of 331, bin/sh is bash, tree clean, doors 4 of 4 with nsh-test 145.8s; merge, 4 seals intact, d 96 pct with only the cistart status line uncommitted, Integrity 100 pct
 
 ## Job order
 Jobs run on branch int-365 only. Agents never push to
