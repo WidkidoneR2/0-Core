@@ -5094,3 +5094,84 @@ mod int364_guard_pieces {
         assert_eq!(words("(echo a) 2>&1 > g"), vec!["echo"]);
     }
 }
+
+#[cfg(test)]
+mod int365_pipeline_guard_tests {
+    use crate::db::StateDb;
+    use crate::engine::Engine;
+
+    /// The INT-364 scratch: `sudo` in a scratch dir is a symlink to touch. safety_guard refuses
+    /// `.../sudo rm` as FORBIDDEN on every door without asking and before it reads any list, so
+    /// no stdin and no state.db are needed. If the guard misses, touch only creates files here.
+    fn scratch(tag: &str) -> (std::path::PathBuf, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("nsh-int365-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let touch = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("command -v touch")
+            .output()
+            .expect("sh");
+        let touch = String::from_utf8_lossy(&touch.stdout).trim().to_string();
+        std::os::unix::fs::symlink(&touch, dir.join("sudo")).expect("symlink");
+        let marker = dir.join("marker");
+        let cmd = format!(
+            "{}/sudo {}/rm {}",
+            dir.display(),
+            dir.display(),
+            marker.display()
+        );
+        (dir, cmd, marker)
+    }
+
+    /// Each line runs through run_input on a fresh engine, as `nsh -c` runs it after the
+    /// line-level guard, which judged only the first word of the line.
+    fn assert_refused(lines: &[String], marker: &std::path::Path) {
+        for line in lines {
+            let db = StateDb::open_in_memory().expect("in-memory db");
+            let mut e = Engine::new(db, "/tmp".to_string(), Vec::new());
+            let _ = std::fs::remove_file(marker);
+            let _ = crate::run_input(
+                &mut e,
+                line,
+                &mut crate::jobs::JobTable::new(),
+                &mut std::collections::HashSet::new(),
+                &mut None,
+                0,
+            );
+            assert!(!marker.exists(), "the guard let a pipe stage run: {line}");
+            assert_eq!(e.last_exit(), Some(1), "{line}");
+        }
+    }
+
+    #[test]
+    fn int365_a_command_after_a_pipe_is_judged() {
+        let (dir, cmd, marker) = scratch("pipe");
+        assert_refused(
+            &[
+                format!("echo x | {cmd}"),
+                format!("echo x|{cmd}"),
+                format!("echo x | cat | {cmd}"),
+                format!("echo x | {cmd} | cat"),
+                format!("echo x 2>&1 | LC_ALL=C {cmd}"),
+            ],
+            &marker,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn int365_a_pipe_after_a_chain_or_inside_a_group_is_judged() {
+        let (dir, cmd, marker) = scratch("chain");
+        assert_refused(
+            &[
+                format!("true && echo x | {cmd}"),
+                format!("true; echo x | {cmd}"),
+                format!("false || echo x | {cmd}"),
+                format!("(echo x | {cmd})"),
+            ],
+            &marker,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
