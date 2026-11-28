@@ -3,7 +3,7 @@ id: 364
 date: 2026-11-28
 type: future
 title: "the destructive-command guard does not look inside a ( ) group or a loop, so nsh judges every command in it"
-status: planned
+status: in-progress
 tags: [nsh, guard, safety, subshell, sh]
 depends_on: []
 format: 3
@@ -262,56 +262,56 @@ lines.
   the repo, and any secret or confidential value.
 
 ## Success Criteria
-- [ ] G1 red first: two int364_ tests are in a new
+- [x] G1 red first: two int364_ tests are in a new
       mod int364_guard_tests at the end of engine.rs.
       Both fail on an assert (none errors), and the 323
       existing tests stay green.
       ask: today sh runs a loop or group whose commands the guard never saw, and a test says so
-      ruling:
-      evidence:
-- [ ] G2 the reader: simple_commands_in, command_words_in
+      ruling: confirmed on int-364 fcd57aec
+      evidence: fcd57aec -- mod int364_guard_tests at the end of engine.rs; both tests red on an assert, none errors; novashell 323 passed 2 failed, both int364_
+- [x] G2 the reader: simple_commands_in, command_words_in
       on top of it, and two int364_ tests in mod
       int364_guard_pieces. cargo test -p novashell is 325
       passed, 2 failed (the G1 two), and every int363_
       test passes.
       ask: every simple command in a piece is listed with its text, and a loop variable or quoted word is not
-      ruling:
-      evidence:
-- [ ] G3 the sh handoff: guard_every_command and the call
+      ruling: confirmed on int-364 cc3a1d58
+      evidence: cc3a1d58 -- simple_commands_in and command_words_in on top of it; int364_guard_pieces passes; novashell 325 passed 2 failed (the G1 two), every int363_ test passes, build has no warning
+- [x] G3 the sh handoff: guard_every_command and the call
       in try_shell_construct. cargo test -p novashell is
       327 passed, and nsh -c refuses a for loop, an if
       and `(rm ...) > /dev/null`.
       ask: nothing reaches sh -c that the guard has not judged
-      ruling:
-      evidence:
-- [ ] G4 the group nsh runs: in_group and the condition
+      ruling: confirmed on int-364 99054c94
+      evidence: 99054c94 -- guard_every_command called in try_shell_construct before sh -c; novashell 327 of 327; nsh -c refused the for loop, the if and the group sent to /dev/null, exit 1, build has no warning
+- [x] G4 the group nsh runs: in_group and the condition
       at the per-segment guard. cargo test -p novashell is
       327 passed, and nsh -c refuses `(rm ...)` and
       `true && (rm ...)`.
       ask: a group nsh runs itself is judged inside, once
-      ruling:
-      evidence:
-- [ ] G5 box proof: the 54 guard lines on a main build
+      ruling: confirmed on int-364 38b5939e
+      evidence: 38b5939e -- engine.in_group and the condition at the per-segment guard; novashell 327 of 327; nsh -c refused a bare (rm ...) group and a (rm ...) group after true, exit 1; a group after false is not run
+- [x] G5 box proof: the 54 guard lines on a main build
       and the int-364 build, with sh as dash and as bash:
       caught 8 to 32, 0 changed among the caught or quiet
       lines, 4 still missed and named above. The 88
       INT-363 probe lines give the same output on both
       builds. The pty probe challenges the for line.
       ask: the gap is closed, nothing that was right moved, and what stays open is named
-      ruling:
-      evidence:
-- [ ] G6 two nsh-test Regression cases, eight lines that
+      ruling: confirmed on box and VM
+      evidence: 54 guard lines: main 8 caught 25 missed 9 not run 12 quiet; int-364 32 caught 4 missed 6 not run 12 quiet with sh as dash and as bash; 0 regressed, 21 fixed; still missed are cmdsub, sh -c, bash -c and a plain pipe, all named out of scope; the 88 INT-363 lines give the same output on both builds; the pty probe challenges the for line
+- [x] G6 two nsh-test Regression cases, eight lines that
       must be refused and four that must stay quiet.
       ask: the laptop suite holds the guard inside groups and loops from now on
-      ruling:
-      evidence:
-- [ ] G7 laptop: cargo test -p novashell int364_ passes
+      ruling: confirmed on int-364 0874865e
+      evidence: 0874865e -- nsh-test main.rs, 2 Regression cases; replayed on main 8 of 8 lines not refused, on int-364 both cases pass; build clean
+- [x] G7 laptop: cargo test -p novashell int364_ passes
       (4 tests); the two new cases pass in doors' nsh-test
       run; `ls -l /bin/sh` is recorded; doors and d are
       green.
       ask: the laptop agrees, and nsh-test, doors and d are green
-      ruling:
-      evidence:
+      ruling: confirmed on laptop
+      evidence: int364_ 4 passed, novashell 327 of 327, bin/sh is bash, tree clean, doors 4 of 4 with nsh-test 145.2s; merge, 6 seals intact, d 96 pct with only the cistart status line uncommitted, Integrity 100 pct
 
 ## Job order
 Jobs run on branch int-364 only. Agents never push to
