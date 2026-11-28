@@ -588,6 +588,17 @@ fn group_tail_needs_sh(chars: &[char], after: usize) -> bool {
 /// `!` or a shell keyword (`if`, `then`, `do`, ...) and a redirect-only piece. Used to find the
 /// words nsh runs itself before a line is handed to sh.
 pub(crate) fn command_words_in(line: &str) -> Vec<String> {
+    simple_commands_in(line)
+        .into_iter()
+        .map(|(_, w)| w)
+        .collect()
+}
+
+/// INT-364: every simple command in `line` as (its text, its first word), read the way
+/// command_words_in reads it -- that function is this one, keeping only the word. A piece that
+/// opens `for`, `case` or `select` has no command in it (the next word is a name or a value),
+/// and `esac` is skipped like `fi` and `done`.
+pub(crate) fn simple_commands_in(line: &str) -> Vec<(String, String)> {
     let mut parts: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut in_quote = false;
@@ -623,10 +634,20 @@ pub(crate) fn command_words_in(line: &str) -> Vec<String> {
     parts.push(cur);
     const SKIP: &[&str] = &[
         "time", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}",
+        "esac",
     ];
+    const NO_COMMAND: &[&str] = &["for", "case", "select"];
     let mut out = Vec::new();
     for part in parts {
-        for tok in crate::commands::tokenize(part.trim()) {
+        // The text starts at the command: a leading `do`, `then`, `if`, `!` is not part of it.
+        let mut text = part.trim();
+        while let Some((w, rest)) = text.split_once(char::is_whitespace) {
+            if !SKIP.contains(&w) {
+                break;
+            }
+            text = rest.trim_start();
+        }
+        for tok in crate::commands::tokenize(text) {
             let is_assignment = tok
                 .split_once('=')
                 .map(|(n, _)| {
@@ -639,8 +660,8 @@ pub(crate) fn command_words_in(line: &str) -> Vec<String> {
             let redirect_only = tok
                 .trim_start_matches(|c: char| c.is_ascii_digit())
                 .starts_with(['<', '>']);
-            if !redirect_only {
-                out.push(tok);
+            if !redirect_only && !NO_COMMAND.contains(&tok.as_str()) {
+                out.push((text.to_string(), tok));
             }
             break;
         }
@@ -4991,5 +5012,56 @@ mod int363_split {
             vec!["intents", "echo"]
         );
         assert_eq!(command_words_in("echo 'a; ll' | cat"), vec!["echo", "cat"]);
+    }
+}
+
+#[cfg(test)]
+mod int364_guard_pieces {
+    use super::simple_commands_in;
+
+    fn words(line: &str) -> Vec<String> {
+        simple_commands_in(line)
+            .into_iter()
+            .map(|(_, w)| w)
+            .collect()
+    }
+
+    #[test]
+    fn int364_every_simple_command_in_an_sh_piece_is_listed() {
+        assert_eq!(
+            simple_commands_in("for x in 1; do rm -rf /zz; done"),
+            vec![("rm -rf /zz".to_string(), "rm".to_string())]
+        );
+        assert_eq!(
+            simple_commands_in("if ! dd of=f; then X=1 mkfs.x /zz; fi"),
+            vec![
+                ("dd of=f".to_string(), "dd".to_string()),
+                ("X=1 mkfs.x /zz".to_string(), "mkfs.x".to_string())
+            ]
+        );
+        assert_eq!(words("while dd of=f; do break; done"), vec!["dd", "break"]);
+        assert_eq!(
+            words("until false; do mkfs.x; done"),
+            vec!["false", "mkfs.x"]
+        );
+        assert_eq!(
+            words("if a; then b; elif c; then d; else e; fi"),
+            vec!["a", "b", "c", "d", "e"]
+        );
+        assert_eq!(words("case z in z) dd of=f;; esac"), vec!["dd"]);
+        assert_eq!(words("(rm -rf /zz) > g.txt"), vec!["rm"]);
+        assert_eq!(words("echo x | (dd of=f) | cat"), vec!["echo", "dd", "cat"]);
+        assert_eq!(words("((dd of=f)) &"), vec!["dd"]);
+        assert_eq!(words("time (X=1 dd of=f 2>&1)"), vec!["dd"]);
+        assert_eq!(words("(for x in 1; do dd of=f; done) > g"), vec!["dd"]);
+    }
+
+    #[test]
+    fn int364_words_that_are_not_commands_are_not_listed() {
+        assert_eq!(words("for dd in 1 2; do echo $dd; done"), vec!["echo"]);
+        assert_eq!(words("case dd in dd) echo y;; esac"), vec!["echo"]);
+        assert_eq!(words("(echo 'dd of=f; rm -rf /') > g"), vec!["echo"]);
+        assert_eq!(words("echo \"(dd)\" | cat"), vec!["echo", "cat"]);
+        assert_eq!(words("(echo a) 2>&1 > g"), vec!["echo"]);
     }
 }
