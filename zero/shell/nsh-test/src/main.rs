@@ -7284,6 +7284,67 @@ print('CLASS-DONE')"##;
         },
     ));
     results.push(test(
+        "dashc_guard_sees_every_stage_of_a_pipeline",
+        Category::Regression,
+        || {
+            // INT-365: a pipeline is one segment, and the guard read its first word only, so
+            // every command after a `|` ran ungated. Measured on 5f5720a6: all eight lines
+            // below ran. Payload outside every safe_target and absent, so a failed refusal
+            // removes nothing.
+            let rm = "rm -rf /nonexistent-nsh-int365-guard";
+            let lines = [
+                format!("echo x | {rm}"),
+                format!("echo x|{rm}"),
+                format!("echo x | cat | {rm}"),
+                format!("echo x | {rm} | cat"),
+                format!("echo x 2>&1 | LC_ALL=C {rm}"),
+                format!("true && echo x | {rm}"),
+                format!("false || echo x | {rm}"),
+                format!("(echo x | {rm})"),
+            ];
+            let mut missed = Vec::new();
+            for line in &lines {
+                let (out, err, code) = run_fsh_status(line)?;
+                let refused = err.contains("REFUSED") || out.contains("REFUSED");
+                let named =
+                    err.contains("Destructive remove") || out.contains("Destructive remove");
+                if !(refused && named && code != Some(0)) {
+                    missed.push(format!("{line:?} (code={code:?})"));
+                }
+            }
+            if missed.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the guard did not see after the pipe: {}",
+                    missed.join("; ")
+                ))
+            }
+        },
+    ));
+    results.push(test(
+        "dashc_guard_is_quiet_on_a_pipe_that_is_not_a_pipe",
+        Category::Regression,
+        || {
+            // INT-365, the other half: a guarded word that is an argument after a `|`, a `|`
+            // inside quotes or after a backslash, and `||` are not a command after a pipe.
+            for line in [
+                "echo rm dd | grep dd > /dev/null",
+                "echo 'x | rm -rf /nonexistent-nsh-int365-guard' > /dev/null",
+                "echo x \\| dd > /dev/null",
+                "true || rm -rf /nonexistent-nsh-int365-guard",
+            ] {
+                let (out, err, code) = run_fsh_status(line)?;
+                if err.contains("REFUSED") || out.contains("REFUSED") || code != Some(0) {
+                    return Err(format!(
+                        "{line:?} was refused or failed (code={code:?}): {err:?}"
+                    ));
+                }
+            }
+            Ok(())
+        },
+    ));
+    results.push(test(
         "zero_gate_runs_gitleaks_redacted",
         Category::Regression,
         || {
