@@ -7223,6 +7223,67 @@ print('CLASS-DONE')"##;
         },
     ));
     results.push(test(
+        "dashc_guard_sees_inside_groups_and_loops",
+        Category::Regression,
+        || {
+            // INT-364: the guard judged the first word of a line or a segment, so a `( )`
+            // group, a for/while/if/case line and a group handed to sh whole (INT-363) ran
+            // every command inside ungated. Measured on a6f63b18: all eight lines below ran.
+            // Payload outside every safe_target and absent, so a failed refusal removes nothing.
+            let rm = "rm -rf /nonexistent-nsh-int364-guard";
+            let lines = [
+                format!("({rm})"),
+                format!("({rm}) > /dev/null"),
+                format!("echo x | ({rm})"),
+                format!("true && ({rm})"),
+                format!("for x in 1; do {rm}; done"),
+                format!("while true; do {rm}; break; done"),
+                format!("if true; then {rm}; fi"),
+                format!("case a in a) {rm};; esac"),
+            ];
+            let mut missed = Vec::new();
+            for line in &lines {
+                let (out, err, code) = run_fsh_status(line)?;
+                let refused = err.contains("REFUSED") || out.contains("REFUSED");
+                let named =
+                    err.contains("Destructive remove") || out.contains("Destructive remove");
+                if !(refused && named && code != Some(0)) {
+                    missed.push(format!("{line:?} (code={code:?})"));
+                }
+            }
+            if missed.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the guard did not see inside: {}",
+                    missed.join("; ")
+                ))
+            }
+        },
+    ));
+    results.push(test(
+        "dashc_guard_is_quiet_on_words_that_are_not_commands",
+        Category::Regression,
+        || {
+            // INT-364, the other half: a guarded word that is a loop variable, a value or
+            // quoted text inside a group is not a command, and is not refused.
+            for line in [
+                "for x in rm dd; do echo $x; done > /dev/null",
+                "for dd in 1; do echo $dd; done > /dev/null",
+                "(echo 'rm -rf /nonexistent-nsh-int364-guard') > /dev/null",
+                "case dd in dd) echo y;; esac",
+            ] {
+                let (out, err, code) = run_fsh_status(line)?;
+                if err.contains("REFUSED") || out.contains("REFUSED") || code != Some(0) {
+                    return Err(format!(
+                        "{line:?} was refused or failed (code={code:?}): {err:?}"
+                    ));
+                }
+            }
+            Ok(())
+        },
+    ));
+    results.push(test(
         "zero_gate_runs_gitleaks_redacted",
         Category::Regression,
         || {
