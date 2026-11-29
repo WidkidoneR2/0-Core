@@ -3,7 +3,7 @@ id: 371
 date: 2026-11-29
 type: fix
 title: "nsh writes each command to shell_history twice and leaves lifecycle rows open, so each entered line gets one history row and one closed record"
-status: planned
+status: in-progress
 tags: [novashell, history, foundation]
 depends_on: []
 format: 3
@@ -110,7 +110,7 @@ row.
   not complete.
 
 ## Success Criteria
-- [ ] G1 red first: three int371_ tests in db.rs fail
+- [x] G1 red first: three int371_ tests in db.rs fail
       on main. Readers return SUGGEST:cargo test;
       a same-second tie returns the older row; the
       doctor's insert then delete leaves one audit
@@ -118,9 +118,9 @@ row.
       in G1 (it does not compile on main).
       ask: the three tests fail on main and nothing
       else changes
-      ruling:
-      evidence:
-- [ ] G2 the fix: postexec does not write history;
+      ruling: confirmed on int-371 76150460
+      evidence: 76150460 appends three int371_ tests to db.rs and no production change; on main 0 passed 3 failed 336 filtered; readers returned SUGGEST:cargo test expected git status; same-second tie returned first not second; doctor insert then delete left history 0 audit 1; close_if_open is not in G1; novashell otherwise 336 as main
+- [x] G2 the fix: postexec does not write history;
       multi-line saves once; readers filter and
       tie-break; typed_text is the unexpanded line
       and intent_id is the focused intent; every
@@ -131,9 +131,9 @@ row.
       INT-371, not INT-191.
       ask: one entered line is one history row, and
       every lifecycle row closes
-      ruling:
-      evidence:
-- [ ] G3 box proof: the same pty scripts on main and
+      ruling: confirmed on int-371 13a505c2
+      evidence: 13a505c2 postexec does not write history; multi-line saves once; readers filter TIMING SUGGEST and doctor names and tie-break by newest id; typed_text is the line before alias expand; intent_id is the focused intent; wrapper closes leftover started; close_if_open updates only a started row; doctor probe runs in a savepoint and rolls back; git diff 76150460 to 13a505c2 equals proto-g2.diff sha16 3405d425eb7611af, 4 files 283 added 53 removed; int371_ 4 passed; novashell 340; clippy and rustfmt equal to main; new lines ASCII; new comments name INT-371
+- [x] G3 box proof: the same pty scripts on main and
       the branch, scratch HOME under /tmp. Branch:
       one shell_history row per entered line (a
       TIMING: row may still be written; readers skip
@@ -145,17 +145,17 @@ row.
       section The Problem.
       ask: the same scripts, main against branch,
       show the bug then the fix
-      ruling:
-      evidence:
-- [ ] G4 laptop: novashell tests, doors and d as on
+      ruling: confirmed on box pty, main 44e25583 against branch 13a505c2
+      evidence: same scripts, scratch HOME under tmp; branch one history row per entered line, TIMING still written and readers skip it; 0 command_execution left started in every run; gs kept as typed, git status as executed; up-arrow after lines4 offers exit, ll, sleep 1, then end, no TIMING or SUGGEST; doctor probe 0 in history and 0 in audit; main still doubles history, leaves FOO=1 and exit started, types gs as git status, writes a heredoc twice with no CE row, leaves a doctor audit row, and up-arrow offers TIMING; lines5 did not prompt because a tmp path is a safe rm target on both builds, so the sealed script did not show a refusal
+- [x] G4 laptop: novashell tests, doors and d as on
       main; a few real commands checked in the
       laptop state.db (one history row per entered
       line; no new row left started). Existing
       laptop rows are not rewritten.
       ask: the laptop agrees and old rows are
       untouched
-      ruling:
-      evidence:
+      ruling: confirmed on laptop
+      evidence: int371_ 4 passed; core 405; novashell 340; zero-core 63 alone; zero-doctor 97; zero-git 2; zero-sandbox 3 on rustc 1.99.1; zero-daemon 1; friday-chat 0; d before HEALTHY 100 pct 27 of 27; tree clean; doors 4 of 4, nsh-test 153.8s, validate pass; merge 44e25583 to 13a505c2, 4 seals intact, cistart 371 planned to in-progress, d 96 pct 26 of 27 only the intent file uncommitted, Integrity 100 pct; debug nsh 6.2.2 on a copy of the laptop state.db: before history 254695 audit 157672 ce 47683 started 957; five entered lines wrote five history rows intent 371 and five closed CE rows, none started; old rows of all three tables unchanged; live db unchanged by the check; shipped nsh still 6.2.2 until close
 
 ## Job order
 Jobs run on branch int-371 only. Agents never push to
