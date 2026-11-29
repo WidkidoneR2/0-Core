@@ -1130,3 +1130,76 @@ mod int315 {
         );
     }
 }
+
+/// INT-371: G1. These three tests fail on main 44e25583. No production change.
+#[cfg(test)]
+mod int371 {
+    use super::StateDb;
+
+    fn insert(db: &StateDb, command: &str, ts: i64) {
+        db.conn
+            .execute(
+                "INSERT INTO shell_history (command, timestamp) VALUES (?1, ?2)",
+                rusqlite::params![command, ts],
+            )
+            .expect("insert history row");
+    }
+
+    fn count(db: &StateDb, table: &str) -> i64 {
+        db.conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn int371_history_readers_skip_bookkeeping_rows() {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        insert(&db, "git status", 100);
+        insert(&db, "TIMING:git:900", 100);
+        insert(&db, "SUGGEST:cargo test", 101);
+        insert(&db, "__nsh_doctor_test__", 99);
+        assert_eq!(db.get_last_command().as_deref(), Some("git status"));
+        assert_eq!(
+            db.get_command_matching("git").as_deref(),
+            Some("git status")
+        );
+        assert_eq!(db.get_command_matching("TIMING"), None);
+
+        let mut rl: rustyline::Editor<(), rustyline::history::FileHistory> =
+            rustyline::Editor::new().expect("editor");
+        db.load_history(&mut rl);
+        let loaded: Vec<String> = rl.history().iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            loaded,
+            vec!["git status".to_string()],
+            "up-arrow offered {loaded:?}"
+        );
+    }
+
+    #[test]
+    fn int371_last_command_breaks_a_timestamp_tie_by_newest_row() {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        insert(&db, "first", 200);
+        insert(&db, "second", 200);
+        assert_eq!(db.get_last_command().as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn int371_doctor_insert_then_delete_leaves_no_audit_row() {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        db.conn
+            .execute(
+                "INSERT INTO shell_history (command, timestamp, cwd) VALUES ('__nsh_doctor_test__', 0, '/')",
+                [],
+            )
+            .expect("doctor insert");
+        db.conn
+            .execute(
+                "DELETE FROM shell_history WHERE command = '__nsh_doctor_test__'",
+                [],
+            )
+            .expect("doctor delete");
+        assert_eq!(count(&db, "shell_history"), 0);
+        assert_eq!(count(&db, "shell_history_audit"), 0);
+    }
+}
