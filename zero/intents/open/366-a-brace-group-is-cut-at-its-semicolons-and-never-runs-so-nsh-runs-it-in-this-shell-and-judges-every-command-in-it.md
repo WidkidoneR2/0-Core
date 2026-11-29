@@ -3,7 +3,7 @@ id: 366
 date: 2026-11-28
 type: future
 title: "a brace group is cut at its semicolons and never runs, so nsh runs it in this shell and judges every command in it"
-status: planned
+status: in-progress
 tags: [nsh, grouping, guard, safety, parser]
 depends_on: []
 format: 3
@@ -308,15 +308,15 @@ stage; rustfmt reports nothing on the changed lines.
   or confidential value.
 
 ## Success Criteria
-- [ ] G1 red first: two int366_ tests are in a new
+- [x] G1 red first: two int366_ tests are in a new
       mod int366_brace_group_tests at the end of main.rs.
       The session test fails on its assert (none errors);
       the guard test passes; the 331 existing tests stay
       green.
       ask: today a brace group never runs, a test says so, and the guard net is written before groups run
-      ruling:
-      evidence:
-- [ ] G2 the reader and the runner: the brace reader in
+      ruling: confirmed on int-366 35d4f6be
+      evidence: 35d4f6be -- mod int366_brace_group_tests at the end of main.rs, same lines as the box prototype; the session test is red on its assert, left empty right kept, none errors; the guard net test passes; novashell 332 passed 1 failed, the int366_ session test
+- [x] G2 the reader and the runner: the brace reader in
       main.rs, try_brace_group and brace_depth in
       engine.rs, the one moved int363_ line, and two
       int366_ tests in mod int366_brace_group_reader.
@@ -325,9 +325,9 @@ stage; rustfmt reports nothing on the changed lines.
       `{ cd /tmp; }; pwd` prints /tmp while
       `{ rm -rf ...; }` is refused.
       ask: a brace group runs in this session, every command in it is judged, and a brace that is a word is not a group
-      ruling:
-      evidence:
-- [ ] G3 box proof: behave.py 17 to 49 (dash) and 50
+      ruling: confirmed on int-366 12b4d99c
+      evidence: 12b4d99c -- main.rs brace reader and brace_group_body, engine.rs try_brace_group and brace_depth, the one moved int363_ line, same lines as the box prototype; novashell 335 of 335, build has no warning; nsh -c ran a cd group then pwd and printed /tmp, kept a variable set in a group, and refused 8 of 8 rm -rf lines inside groups with exit 1
+- [x] G3 box proof: behave.py 17 to 49 (dash) and 50
       (bash) of 64 lines match bash, 0 regressed; guard.py
       caught 8 to 26, not run 19 to 0, 0 changed among the
       caught or quiet lines, 2 missed and named. INT-363,
@@ -335,21 +335,21 @@ stage; rustfmt reports nothing on the changed lines.
       named lines. The pty probes challenge the group and
       keep cd and a variable.
       ask: groups work, the guard sees inside them, nothing that was right moved, and what stays open is named
-      ruling:
-      evidence:
-- [ ] G4 two nsh-test Regression cases: three lines that
+      ruling: confirmed on box and VM
+      evidence: 64 lines against bash -c: main 17 match, int-366 49 with sh as dash and 50 as bash, 0 regressed; 40 guard lines: main 8 caught 1 missed 19 not run 12 quiet, int-366 26 caught 2 missed 0 not run 12 quiet, 0 regressed; still missed are cmdsub and sh -c, named; INT-363 88 lines change only the brace-group line, INT-364 54 lines only brace and brace-redirect, INT-365 38 lines identical; pty probe challenges the group naming dd, no blocks it and yes runs it; session probe keeps cd and a variable
+- [x] G4 two nsh-test Regression cases: three lines that
       must run in this shell and eight that must be
       refused.
       ask: the laptop suite holds brace groups and the guard inside them from now on
-      ruling:
-      evidence:
-- [ ] G5 laptop: cargo test -p novashell int366_ passes
+      ruling: confirmed on int-366 3745ba6c
+      evidence: 3745ba6c -- nsh-test main.rs only, 2 Regression cases; replayed on main 3 of 3 wrong and 6 of 8 not refused, on int-366 both cases pass; build clean
+- [x] G5 laptop: cargo test -p novashell int366_ passes
       (4 tests); the two new cases pass in doors' nsh-test
       run; `ls -l /bin/sh` is recorded; doors and d are
       green.
       ask: the laptop agrees, and nsh-test, doors and d are green
-      ruling:
-      evidence:
+      ruling: confirmed on laptop
+      evidence: int366_ 4 passed, novashell 335 of 335, bin/sh is bash, tree clean, doors 4 of 4 with nsh-test 151.6s; merge, 4 seals intact, d 96 pct with only the cistart status line uncommitted, Integrity 100 pct
 
 ## Job order
 Jobs run on branch int-366 only. Agents never push to
