@@ -139,10 +139,13 @@ fn log_conversation(db: &Connection, message: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let _ = db.execute(
-        "INSERT INTO events (timestamp, domain, action, payload, source_tool)
-         VALUES (?1, 'friday', 'chat_message', ?2, 'friday-chat')",
-        rusqlite::params![now, &message[..message.len().min(200)]],
+    let _ = zero_core::events::record_with_source(
+        db,
+        "friday",
+        "chat_message",
+        &message[..message.len().min(200)],
+        now,
+        "friday-chat",
     );
 }
 

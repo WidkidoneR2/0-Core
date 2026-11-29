@@ -150,21 +150,66 @@ mod event_provenance_guard {
         )
     }
 
+    /// INT-370: the shell's event inserts are calls to zero_core::events now, so the guard reads
+    /// the calls. Each call's full text, from the path to its closing parenthesis, so a call
+    /// wrapped over several lines is seen whole. The path is built at runtime so this file's
+    /// own lines are not counted as calls.
+    fn writer_calls(src: &str) -> Vec<String> {
+        let path = ["zero_core", "::events::"].concat();
+        let mut calls = Vec::new();
+        let mut rest = src;
+        while let Some(at) = rest.find(&path) {
+            let call = &rest[at..];
+            let mut depth = 0i64;
+            let mut end = call.len();
+            for (i, c) in call.char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            calls.push(call[..end].to_string());
+            rest = &call[end..];
+        }
+        calls
+    }
+
     #[test]
     fn every_event_insert_carries_a_correlation_id() {
         let src = source();
-        let bad: Vec<&str> = src
+        // No statement here writes events itself any more; zero_core::events does.
+        let raw: Vec<&str> = src
             .lines()
-            .filter(|l| l.contains("INSERT INTO events"))
-            // Only real statements. Without this the test matches its OWN filter line and
-            // reports itself -- which it did on the first run, and the message named the
-            // line verbatim, so the false positive diagnosed itself.
+            .filter(|l| l.contains(&["INSERT INTO", " events"].concat()))
+            .filter(|l| !l.contains(&["INSERT INTO", " events_"].concat()))
             .filter(|l| l.contains("VALUES") || l.trim_end().ends_with(chr_backslash()))
-            .filter(|l| !l.contains("correlation_id"))
+            .collect();
+        assert!(
+            raw.is_empty(),
+            "an event insert that bypasses zero_core::events:\n{:#?}",
+            raw
+        );
+        let calls = writer_calls(&src);
+        assert!(
+            !calls.is_empty(),
+            "the guard found no event writes to check"
+        );
+        // Only the writers that take a correlation_id: record and record_with_source omit the
+        // column, so nothing they record could be traced to the command that caused it.
+        let bad: Vec<&String> = calls
+            .iter()
+            .filter(|c| !c.contains("::record_with_correlation"))
             .collect();
         assert!(
             bad.is_empty(),
-            "these event inserts have no correlation_id, so nothing they record can be traced \
+            "these event writes have no correlation_id, so nothing they record can be traced \
              back to the command that caused it:\n{:#?}",
             bad
         );
@@ -172,16 +217,23 @@ mod event_provenance_guard {
 
     #[test]
     fn every_placeholder_has_a_bound_value() {
+        // INT-370: the placeholders live in zero_core::events, where the compiler counts the
+        // arguments. What is left to check here is that every write passes the shell's
+        // correlation key, not a literal.
         let src = source();
-        let stmts = src.matches("'shell', ?5)").count();
-        let bound = src.matches("correlation()").count();
-        // one occurrence is the fn definition itself; the rest are call sites
+        let calls = writer_calls(&src);
         assert!(
-            bound > stmts,
-            "found {} statements needing a bound correlation and only {} occurrences of \
-             correlation() -- a placeholder with nothing bound compiles and fails at runtime",
-            stmts,
-            bound
+            !calls.is_empty(),
+            "the guard found no event writes to check"
+        );
+        let bad: Vec<&String> = calls
+            .iter()
+            .filter(|c| !c.contains(&["correlation", "()"].concat()))
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "these event writes do not pass the shell's correlation key:\n{:#?}",
+            bad
         );
     }
 }
@@ -282,14 +334,16 @@ fn emit_command(db: &StateDb, cmd: &str, result: &str) {
     // cannot call it, so P1's extraction into a shared crate is a PREREQUISITE of the
     // full convergence rather than a follow-on. This makes the highest-value emitter
     // honest first; the remaining sites follow the same shape once emit() is reachable.
-    let corr = correlation();
-    db.conn
-        .execute(
-            "INSERT INTO events (domain, action, payload, timestamp, source_tool, correlation_id) \
-         VALUES ('shell', 'command', ?1, ?2, 'nsh', ?3)",
-            rusqlite::params![payload, ts, corr],
-        )
-        .ok();
+    zero_core::events::record_with_correlation(
+        &db.conn,
+        "shell",
+        "command",
+        &payload,
+        ts,
+        "nsh",
+        &correlation(),
+    )
+    .ok();
 }
 
 #[allow(dead_code)]
@@ -2659,9 +2713,13 @@ fn execute_dispatch(
             };
             match std::fs::create_dir_all(&dir_name) {
                 Ok(_) => {
-                    let _ = db.conn.execute(
-                        "INSERT INTO events (domain, action, payload, timestamp, source_tool, correlation_id) VALUES ('shell', 'dir_created', ?1, strftime('%s','now'), 'nsh', ?2)",
-                        rusqlite::params![dir_name.clone(), correlation()]
+                    let _ = zero_core::events::record_with_correlation_sqlite_now(
+                        &db.conn,
+                        "shell",
+                        "dir_created",
+                        &dir_name,
+                        "nsh",
+                        &correlation(),
                     );
                     CommandResult::Output(format!("  ✅ created {}", dir_name))
                 }
@@ -2701,9 +2759,13 @@ fn execute_dispatch(
             let status = std::process::Command::new(&handler).arg(&target).status();
             match status {
                 Ok(s) if s.success() => {
-                    let _ = db.conn.execute(
-                        "INSERT INTO events (domain, action, payload, timestamp, source_tool, correlation_id) VALUES ('shell', 'file_opened', ?1, strftime('%s','now'), 'nsh', ?2)",
-                        rusqlite::params![target, correlation()]
+                    let _ = zero_core::events::record_with_correlation_sqlite_now(
+                        &db.conn,
+                        "shell",
+                        "file_opened",
+                        &target,
+                        "nsh",
+                        &correlation(),
                     );
                     CommandResult::Empty { suspension: None }
                 }
@@ -2792,9 +2854,13 @@ fn execute_dispatch(
             match std::fs::rename(&src_path, &dst_path) {
                 Ok(_) => {
                     let payload = format!("src={},dst={}", src_path, dst_path);
-                    let _ = db.conn.execute(
-                        "INSERT INTO events (domain, action, payload, timestamp, source_tool, correlation_id) VALUES ('shell', 'file_renamed', ?1, strftime('%s','now'), 'nsh', ?2)",
-                        rusqlite::params![payload, correlation()]
+                    let _ = zero_core::events::record_with_correlation_sqlite_now(
+                        &db.conn,
+                        "shell",
+                        "file_renamed",
+                        &payload,
+                        "nsh",
+                        &correlation(),
                     );
                     let verb = if is_same_dir { "renamed" } else { "moved" };
                     CommandResult::Output(format!("  ✅ {} {} → {}", verb, src_path, dst_path))
@@ -3722,9 +3788,13 @@ fn execute_dispatch(
             }
             match std::fs::copy(&src_path, &dst_path) {
                 Ok(_) => {
-                    let _ = db.conn.execute(
-                        "INSERT INTO events (domain, action, payload, timestamp, source_tool, correlation_id) VALUES ('shell', 'file_copied', ?1, strftime('%s','now'), 'nsh', ?2)",
-                        rusqlite::params![format!("{{\"src\":\"{}\",\"dst\":\"{}\"}}", src_path, dst_path), correlation()]
+                    let _ = zero_core::events::record_with_correlation_sqlite_now(
+                        &db.conn,
+                        "shell",
+                        "file_copied",
+                        &format!("{{\"src\":\"{}\",\"dst\":\"{}\"}}", src_path, dst_path),
+                        "nsh",
+                        &correlation(),
                     );
                     CommandResult::Output(format!("  ✅ copied {} → {}", src_path, dst_path))
                 }
@@ -3800,9 +3870,13 @@ fn execute_dispatch(
             }
             match std::fs::rename(&src_path, &dst_path) {
                 Ok(_) => {
-                    let _ = db.conn.execute(
-                        "INSERT INTO events (domain, action, payload, timestamp, source_tool, correlation_id) VALUES ('shell', 'file_moved', ?1, strftime('%s','now'), 'nsh', ?2)",
-                        rusqlite::params![format!("{{\"src\":\"{}\",\"dst\":\"{}\"}}", src_path, dst_path), correlation()]
+                    let _ = zero_core::events::record_with_correlation_sqlite_now(
+                        &db.conn,
+                        "shell",
+                        "file_moved",
+                        &format!("{{\"src\":\"{}\",\"dst\":\"{}\"}}", src_path, dst_path),
+                        "nsh",
+                        &correlation(),
                     );
                     CommandResult::Output(format!("  ✅ moved {} → {}", src_path, dst_path))
                 }
@@ -3973,9 +4047,13 @@ fn execute_dispatch(
                     lines.len() - limit
                 ));
             }
-            let _ = db.conn.execute(
-                "INSERT INTO events (domain, action, payload, timestamp, source_tool, correlation_id) VALUES ('shell', 'file_read', ?1, strftime('%s','now'), 'nsh', ?2)",
-                rusqlite::params![format!("{{\"path\":\"{}\"}}", filepath), correlation()]
+            let _ = zero_core::events::record_with_correlation_sqlite_now(
+                &db.conn,
+                "shell",
+                "file_read",
+                &format!("{{\"path\":\"{}\"}}", filepath),
+                "nsh",
+                &correlation(),
             );
             CommandResult::Output(out.trim_end().to_string())
         }
@@ -4054,9 +4132,13 @@ fn execute_dispatch(
             };
             match result {
                 Ok(_) => {
-                    let _ = db.conn.execute(
-                        "INSERT INTO events (domain, action, payload, timestamp, source_tool, correlation_id) VALUES ('shell', 'file_written', ?1, strftime('%s','now'), 'nsh', ?2)",
-                        rusqlite::params![format!("{{\"path\":\"{}\",\"append\":{}}}", dst_path, append), correlation()]
+                    let _ = zero_core::events::record_with_correlation_sqlite_now(
+                        &db.conn,
+                        "shell",
+                        "file_written",
+                        &format!("{{\"path\":\"{}\",\"append\":{}}}", dst_path, append),
+                        "nsh",
+                        &correlation(),
                     );
                     let action = if append { "appended to" } else { "wrote" };
                     CommandResult::Output(format!("  ✅ {} {}", action, dst_path))
@@ -4164,16 +4246,14 @@ fn execute_dispatch(
                 };
                 match result {
                     Ok(_) => {
-                        let _ = db.conn.execute(
-                            "INSERT INTO events (timestamp, action, source_tool, payload, domain, correlation_id) \
-                             VALUES (?1, ?2, ?3, ?4, 'shell', ?5)",
-                            rusqlite::params![
-                                timestamp as i64,
-                                "file_deleted",
-                                "nsh::delete",
-                                format!("{{\"path\":\"{}\",\"force\":true}}", expanded),
-                                correlation()
-                            ],
+                        let _ = zero_core::events::record_with_correlation(
+                            &db.conn,
+                            "shell",
+                            "file_deleted",
+                            &format!("{{\"path\":\"{}\",\"force\":true}}", expanded),
+                            timestamp as i64,
+                            "nsh::delete",
+                            &correlation(),
                         );
                         CommandResult::Output(format!("  deleted: {}", expanded))
                     }
@@ -4189,19 +4269,17 @@ fn execute_dispatch(
                 let trash_name = format!("{}/{}_{}", trash_dir, timestamp, file_name);
                 match std::fs::rename(&target, &trash_name) {
                     Ok(_) => {
-                        let _ = db.conn.execute(
-                            "INSERT INTO events (timestamp, action, source_tool, payload, domain, correlation_id) \
-                             VALUES (?1, ?2, ?3, ?4, 'shell', ?5)",
-                            rusqlite::params![
-                                timestamp as i64,
-                                "file_deleted",
-                                "nsh::delete",
-                                format!(
-                                    "{{\"path\":\"{}\",\"trash\":\"{}\",\"force\":false}}",
-                                    expanded, trash_name
-                                ),
-                                correlation()
-                            ],
+                        let _ = zero_core::events::record_with_correlation(
+                            &db.conn,
+                            "shell",
+                            "file_deleted",
+                            &format!(
+                                "{{\"path\":\"{}\",\"trash\":\"{}\",\"force\":false}}",
+                                expanded, trash_name
+                            ),
+                            timestamp as i64,
+                            "nsh::delete",
+                            &correlation(),
                         );
                         CommandResult::Output(format!(
                             "  moved to trash: {}\n  use delete --force to skip trash",
@@ -4238,14 +4316,17 @@ fn execute_dispatch(
                                 } else {
                                     std::fs::remove_file(&target)
                                 };
-                                let _ = db.conn.execute(
-                                    "INSERT INTO events (timestamp, action, source_tool, payload, domain, correlation_id) \
-                             VALUES (?1, ?2, ?3, ?4, 'shell', ?5)",
-                                    rusqlite::params![
-                                        timestamp as i64, "file_deleted", "nsh::delete",
-                                        format!("{{\"path\":\"{}\",\"trash\":\"{}\",\"force\":false}}", expanded, trash_name),
-                                correlation()
-                                    ],
+                                let _ = zero_core::events::record_with_correlation(
+                                    &db.conn,
+                                    "shell",
+                                    "file_deleted",
+                                    &format!(
+                                        "{{\"path\":\"{}\",\"trash\":\"{}\",\"force\":false}}",
+                                        expanded, trash_name
+                                    ),
+                                    timestamp as i64,
+                                    "nsh::delete",
+                                    &correlation(),
                                 );
                                 CommandResult::Output(format!(
                                     "  moved to trash: {}\n  use delete --force to skip trash",

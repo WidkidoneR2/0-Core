@@ -11,6 +11,8 @@
 pub mod canvas;
 pub mod check;
 pub mod error;
+#[cfg(feature = "db")]
+pub mod events;
 pub mod fingerprint;
 #[cfg(feature = "ui")]
 pub mod glyph;

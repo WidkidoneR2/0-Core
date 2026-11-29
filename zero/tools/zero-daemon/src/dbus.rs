@@ -320,10 +320,7 @@ pub async fn run_bus() {
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_secs() as i64)
                             .unwrap_or(0);
-                        let _ = c.execute(
-                            "INSERT INTO events (domain, action, payload, timestamp) VALUES ('system','suspend','logind',?1)",
-                            rusqlite::params![now],
-                        );
+                        let _ = zero_core::events::record(&c, "system", "suspend", "logind", now);
                     }
                 } else {
                     eprintln!("bus: system waking");
@@ -336,10 +333,7 @@ pub async fn run_bus() {
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_secs() as i64)
                             .unwrap_or(0);
-                        let _ = c.execute(
-                            "INSERT INTO events (domain, action, payload, timestamp) VALUES ('system','wake','logind',?1)",
-                        rusqlite::params![now],
-                        );
+                        let _ = zero_core::events::record(&c, "system", "wake", "logind", now);
                     }
                 }
             }

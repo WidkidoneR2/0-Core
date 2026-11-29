@@ -86,9 +86,8 @@ fn emit_git_event(action: &str, detail: &str) {
             detail
         );
         // INT-333 v5: use v23 schema with source_tool
-        let _ = conn.execute(
-            "INSERT INTO events (domain, action, payload, timestamp, source_tool, correlation_id) VALUES ('git', ?, ?, ?, 'zero-git', '')",
-            rusqlite::params![action, payload, ts],
+        let _ = zero_core::events::record_with_correlation(
+            &conn, "git", action, &payload, ts, "zero-git", "",
         );
         // INT-333 v5: also write to git_operations table
         let _ = conn.execute(

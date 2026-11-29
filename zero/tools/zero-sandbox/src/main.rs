@@ -528,11 +528,7 @@ fn emit_to_ledger_with_policy(
         session.network_isolated,
         policy_str,
     );
-    conn.execute(
-        "INSERT INTO events (domain, action, payload, timestamp) VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params!["sandbox", "run", payload, ts],
-    )
-    .ok();
+    zero_core::events::record(&conn, "sandbox", "run", &payload, ts).ok();
 }
 
 fn main() -> Result<()> {
