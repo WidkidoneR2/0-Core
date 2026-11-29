@@ -7345,6 +7345,63 @@ print('CLASS-DONE')"##;
         },
     ));
     results.push(test(
+        "dashc_brace_group_runs_in_this_shell",
+        Category::Regression,
+        || {
+            // INT-366: nsh split `{ a; b; }` at its semicolons and ran `{` as a program, so a
+            // brace group never ran. It now runs in this shell, as in bash: a cd and a variable
+            // set inside it stay, and its status is the status of its last command.
+            for (line, want) in [
+                ("{ cd /tmp; }; pwd", "/tmp"),
+                ("{ ZZ366=kept; }; echo $ZZ366", "kept"),
+                ("{ false; } || { echo yes; }", "yes"),
+            ] {
+                let (out, err, code) = run_fsh_status(line)?;
+                expect_eq(&out, want).map_err(|e| format!("{line:?}: {e} (stderr {err:?})"))?;
+                expect_exit(code, 0).map_err(|e| format!("{line:?}: {e}"))?;
+            }
+            Ok(())
+        },
+    ));
+    results.push(test(
+        "dashc_guard_sees_every_command_in_a_brace_group",
+        Category::Regression,
+        || {
+            // INT-366: once a brace group runs, the line-level guard sees only its `{`. Every
+            // command inside is judged, as inside a ( ) group. Payload outside every
+            // safe_target and absent, so a failed refusal removes nothing.
+            let rm = "rm -rf /nonexistent-nsh-int366-guard";
+            let lines = [
+                format!("{{ {rm}; }}"),
+                format!("{{ echo a; {rm}; }}"),
+                format!("{{ true && {rm}; }}"),
+                format!("true && {{ {rm}; }}"),
+                format!("{{ {{ {rm}; }}; }}"),
+                format!("( {{ {rm}; }} )"),
+                format!("{{ echo x | {rm}; }}"),
+                format!("{{ {rm}; }} > /dev/null"),
+            ];
+            let mut missed = Vec::new();
+            for line in &lines {
+                let (out, err, code) = run_fsh_status(line)?;
+                let refused = err.contains("REFUSED") || out.contains("REFUSED");
+                let named =
+                    err.contains("Destructive remove") || out.contains("Destructive remove");
+                if !(refused && named && code != Some(0)) {
+                    missed.push(format!("{line:?} (code={code:?})"));
+                }
+            }
+            if missed.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the guard did not see inside the brace group: {}",
+                    missed.join("; ")
+                ))
+            }
+        },
+    ));
+    results.push(test(
         "zero_gate_runs_gitleaks_redacted",
         Category::Regression,
         || {
