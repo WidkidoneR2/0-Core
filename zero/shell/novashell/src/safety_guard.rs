@@ -340,7 +340,13 @@ fn is_scratch(op: &str, r: &Resolved) -> bool {
 }
 
 /// INT-372: true when there is at least one target and every target is scratch.
-fn all_scratch(operands: &[String], cwd: Option<&std::path::Path>) -> bool {
+///
+/// `missing_only` is for `env rm` and `find -delete`. A direct rm of a scratch target that
+/// EXISTS is still stopped, by exec.rs Safety Rule 4 (DELETE, refused on `-c`), but that rule
+/// reads rm's own argv and never meets a delete run by env or find. So for those two an
+/// existing target, or one whose last name is a glob, is not excused here and the guard
+/// judges it; a missing one is excused as before.
+fn all_scratch(operands: &[String], cwd: Option<&std::path::Path>, missing_only: bool) -> bool {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     !operands.is_empty()
         && operands.iter().all(|op| {
@@ -350,7 +356,11 @@ fn all_scratch(operands: &[String], cwd: Option<&std::path::Path>) -> bool {
                 None if op.starts_with('/') => std::path::Path::new("/"),
                 None => return false,
             };
-            resolve_operand(op, op_cwd, home.as_deref(), false).is_some_and(|r| is_scratch(op, &r))
+            resolve_operand(op, op_cwd, home.as_deref(), false).is_some_and(|r| {
+                let maybe_there =
+                    op.contains(['*', '?', '[']) || r.lexical.symlink_metadata().is_ok();
+                is_scratch(op, &r) && !(missing_only && maybe_there)
+            })
         })
 }
 
@@ -453,7 +463,7 @@ fn recursive_delete_is_risky(cmd: &str, first_word: &str) -> bool {
             // The old substring test is kept beside the flag reading, so nothing main asked
             // about stops being asked.
             let rf = rm_is_recursive_force(rest) || lower.contains("-rf") || lower.contains("-fr");
-            rf && !all_scratch(&rm_operands(rest), cwd.as_deref())
+            rf && !all_scratch(&rm_operands(rest), cwd.as_deref(), false)
         }
         "env" => {
             // env [-i] [-0] [-v] [-u NAME] [-C DIR] [-S STRING] [NAME=value]... rm ...
@@ -512,6 +522,7 @@ fn recursive_delete_is_risky(cmd: &str, first_word: &str) -> bool {
                         && !all_scratch(
                             &rm_operands(args),
                             if plain { cwd.as_deref() } else { None },
+                            true,
                         )
                 }
                 _ => false,
@@ -566,7 +577,7 @@ fn recursive_delete_is_risky(cmd: &str, first_word: &str) -> bool {
             if starts.is_empty() {
                 starts.push(".".to_string());
             }
-            deletes && !all_scratch(&starts, cwd.as_deref())
+            deletes && !all_scratch(&starts, cwd.as_deref(), true)
         }
     }
 }
@@ -1004,5 +1015,43 @@ mod int372 {
                 assert!(check(line, word).is_none(), "asked: {line}");
             }
         });
+    }
+
+    #[test]
+    fn int372_env_rm_and_find_delete_of_an_existing_tmp_path_are_judged() {
+        // Laptop G4 F4c and F4e at d379b8eb: both exited 0 and removed an existing dir under
+        // /tmp, which a direct rm -rf of the same path does not (Safety Rule 4 in exec.rs).
+        let base = PathBuf::from(format!("/tmp/nsh-int372-envfind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("v/inner")).expect("scratch");
+        let b = base.display().to_string();
+        let out = with_no_state_db(|| {
+            for (line, word) in [
+                (format!("env rm -rf {b}/v"), "env"),
+                (format!("env /bin/rm -rf {b}/v"), "env"),
+                (format!("env -i rm -r -f {b}/v"), "env"),
+                (format!("env rm -rf {b}/v*"), "env"),
+                (format!("find {b}/v -delete"), "find"),
+                (format!("find {b} -name v -delete"), "find"),
+                (format!("find {b}/v -exec rm -rf {{}} +"), "find"),
+                (format!("find /tmp/int372-none {b}/v -delete"), "find"),
+            ] {
+                assert!(check(&line, word).is_some(), "not judged: {line}");
+            }
+            for (line, word) in [
+                // A missing scratch target is excused, as before.
+                (format!("env rm -rf {b}/none"), "env"),
+                (format!("find {b}/none -delete"), "find"),
+                // Not a delete.
+                (format!("env ls {b}/v"), "env"),
+                (format!("find {b}/v -name x"), "find"),
+                // The direct rm is left to Safety Rule 4, which asks DELETE (refused on -c).
+                (format!("rm -rf {b}/v"), "rm"),
+            ] {
+                assert!(check(&line, word).is_none(), "asked: {line}");
+            }
+        });
+        let _ = std::fs::remove_dir_all(&base);
+        out
     }
 }
