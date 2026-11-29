@@ -2277,3 +2277,70 @@ fn compress_file(src: &std::path::PathBuf, dst: &std::path::PathBuf) -> bool {
     }
     enc.write_all(&buf).is_ok() && enc.finish().is_ok()
 }
+
+/// INT-369: one writer per event table. Every INSERT into events in Core goes through
+/// domains/events/bus.rs, and every INSERT into events_v2 through domains/events/signal.rs.
+/// A source scan, so a new hand-rolled insert anywhere in Core fails here first.
+#[cfg(test)]
+mod int369_one_writer_tests {
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read src dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// file:line of every non-comment line in Core that inserts into `table`,
+    /// outside the one file allowed to.
+    fn inserts_outside(table: &str, allowed: &str) -> Vec<String> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let allowed = src.join(allowed);
+        let into = format!("into {}", table);
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        files.sort();
+        let mut found = Vec::new();
+        for file in files {
+            if file == allowed {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("read source");
+            for (n, line) in text.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                let lower = line.to_lowercase();
+                let hit = lower.contains("insert") && lower.contains(&into);
+                // "into events" also matches "into events_v2"; keep the two tables apart.
+                let other = lower.contains(&format!("{}_", into));
+                if hit && !other {
+                    let rel = file.strip_prefix(&src).unwrap_or(&file);
+                    found.push(format!("{}:{}", rel.display(), n + 1));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn int369_only_the_bus_inserts_into_events() {
+        assert_eq!(
+            inserts_outside("events", "domains/events/bus.rs"),
+            Vec::<String>::new(),
+            "Core lines that write the events table by hand; call domains::events::emit or record"
+        );
+    }
+
+    #[test]
+    fn int369_only_signal_inserts_into_events_v2() {
+        assert_eq!(
+            inserts_outside("events_v2", "domains/events/signal.rs"),
+            Vec::<String>::new(),
+            "Core lines that write events_v2 by hand; call domains::events::signal::insert"
+        );
+    }
+}
