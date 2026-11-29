@@ -131,6 +131,10 @@ pub struct Engine {
     /// How many grouping `( ... )` subshells are already running. One nested group is
     /// allowed. Deeper than that is left for a follow-up (INT-328).
     group_depth: u8,
+
+    /// INT-366: how many brace groups `{ ...; }` are running their inside through run_input.
+    /// Kept apart from group_depth so a `( )` inside braces follows INT-328's rule unchanged.
+    brace_depth: u8,
 }
 
 impl Engine {
@@ -142,13 +146,15 @@ impl Engine {
             core_root,
             before_rules,
             group_depth: 0,
+            brace_depth: 0,
         }
     }
 
     /// INT-364: true while a grouping `( ... )` is running its inside through run_input. The
-    /// line-level guard saw only the `(`, so every piece inside is judged there.
+    /// line-level guard saw only the `(`, so every piece inside is judged there. INT-366: the
+    /// same for a brace group `{ ...; }`, where the guard saw only the `{`.
     pub fn in_group(&self) -> bool {
-        self.group_depth > 0
+        self.group_depth > 0 || self.brace_depth > 0
     }
 
     /// A second handle to the database, for session-lived holders like the completion helper.
@@ -1764,6 +1770,9 @@ impl Engine {
         if let Some(outcome) = self.try_grouping(line) {
             return Some(outcome);
         }
+        if let Some(outcome) = self.try_brace_group(line) {
+            return Some(outcome);
+        }
         let shell_construct_word = crate::commands::command_word(line);
         // INT-363: a `( )` group with a redirect, a pipe or `&`, or after `time` or a pipe, is
         // a construct nsh does not parse, so sh gets it whole. nsh-only words are named before sh runs.
@@ -1869,6 +1878,27 @@ impl Engine {
         }
         // ExitShell from the group stays here. The parent keeps going.
         Some(SegmentOutcome::Next)
+    }
+
+    /// INT-366: a brace group `{ ...; }` runs its inside in this engine, as bash runs it in the
+    /// current shell: nothing is saved or restored, so a cd, a variable or an export inside it
+    /// stays, its status is the status of the last command inside, and `exit` inside it leaves
+    /// the shell. in_group() is true while it runs, so every piece inside is judged. Eight
+    /// nested brace groups are run; a deeper one is refused and nothing in it runs.
+    fn try_brace_group(&mut self, line: &str) -> Option<SegmentOutcome> {
+        let inner = crate::brace_group_body(line)?;
+        if self.brace_depth >= 8 {
+            eprintln!("nsh: brace groups nested more than 8 deep are not run");
+            self.set_last_exit(Some(2));
+            return Some(SegmentOutcome::Next);
+        }
+        self.brace_depth += 1;
+        let mut jobs = crate::jobs::JobTable::new();
+        let mut shown = std::collections::HashSet::new();
+        let mut last_intent = None;
+        let outcome = crate::run_input(self, inner, &mut jobs, &mut shown, &mut last_intent, 0);
+        self.brace_depth = self.brace_depth.saturating_sub(1);
+        Some(outcome)
     }
 
     /// Expand aliases in a line, unless the cat bypass applies.

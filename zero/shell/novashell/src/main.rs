@@ -430,6 +430,7 @@ enum RegionCloser {
     Fi,
     Esac,
     Paren,
+    Brace,
 }
 
 fn word_at(chars: &[char], i: usize) -> Option<&'static str> {
@@ -468,7 +469,46 @@ fn command_position(chars: &[char], i: usize) -> bool {
     j == 0 || matches!(chars[j - 1], ';' | '&' | '|' | '(')
 }
 
-/// A for/while/until/if at a command position, or a grouping `(`, outside quotes.
+/// INT-366: a `{` that opens a brace group, as bash reads the reserved word: at a command
+/// position, right after another group's `{`, or after a `time` at a command position, and
+/// followed by a blank or a newline. So `{a,b}`, `${X}`, `echo {`, `a{b` and `! {` are not
+/// groups here.
+fn opens_brace_group(chars: &[char], i: usize) -> bool {
+    if chars.get(i) != Some(&'{') || !matches!(chars.get(i + 1), Some(' ' | '\t' | '\n')) {
+        return false;
+    }
+    let mut j = i;
+    while j > 0 && chars[j - 1].is_whitespace() {
+        j -= 1;
+    }
+    let after_time = j >= 4
+        && j < i
+        && chars[j - 4..j] == ['t', 'i', 'm', 'e']
+        && command_position(chars, j - 4);
+    command_position(chars, i) || (j > 0 && chars[j - 1] == '{') || after_time
+}
+
+/// INT-366: a `}` that closes a brace group: the list before it has ended (`;`, `&`, a newline,
+/// or the close of a nested group) and the `}` is a word of its own. `{ echo a }` and `a}` do
+/// not close one.
+fn closes_brace_group(chars: &[char], i: usize) -> bool {
+    if chars.get(i) != Some(&'}') {
+        return false;
+    }
+    let mut j = i;
+    while j > 0 && (chars[j - 1] == ' ' || chars[j - 1] == '\t') {
+        j -= 1;
+    }
+    j > 0
+        && matches!(chars[j - 1], ';' | '&' | '\n' | '}' | ')')
+        && matches!(
+            chars.get(i + 1),
+            None | Some(' ' | '\t' | '\n' | ';' | '&' | '|' | ')' | '>' | '<')
+        )
+}
+
+/// A for/while/until/if at a command position, a grouping `(`, or a brace group `{` (INT-366),
+/// outside quotes.
 fn line_has_compound(line: &str) -> bool {
     let chars: Vec<char> = line.chars().collect();
     let mut in_quote = false;
@@ -499,7 +539,7 @@ fn line_has_compound(line: &str) -> bool {
             i += 2;
             continue;
         }
-        if ch == '(' {
+        if ch == '(' || opens_brace_group(&chars, i) {
             return true;
         }
         if command_position(&chars, i) {
@@ -752,6 +792,23 @@ pub(crate) fn line_has_sh_only_group(line: &str) -> bool {
     line_has_compound(line) && scan_compounds(line).1
 }
 
+/// INT-366: the inside of a brace group `{ ...; }` that is the whole of `line`, read by
+/// scan_compounds, the same scan that kept it one piece: one piece, closed, not one sh must run,
+/// and it starts with the `{`. A `{ ...; } > f`, a `{ ...; } | cmd`, a `{ a; }; b`, an
+/// unclosed `{ a; b` and every `{` that is a word are None.
+pub(crate) fn brace_group_body(line: &str) -> Option<&str> {
+    let t = line.trim();
+    let chars: Vec<char> = t.chars().collect();
+    if !opens_brace_group(&chars, 0) {
+        return None;
+    }
+    let (segments, sh_only, closed) = scan_compounds(t);
+    if sh_only || !closed || segments.len() != 1 || !segments[0].1 || !t.ends_with('}') {
+        return None;
+    }
+    Some(t[1..t.len() - 1].trim())
+}
+
 fn push_marked(segments: &mut Vec<(String, bool)>, current: &mut String, atomic: bool) {
     let seg = current.trim().to_string();
     if !seg.is_empty() {
@@ -766,8 +823,9 @@ fn split_around_compounds(line: &str) -> Vec<(String, bool)> {
     scan_compounds(line).0
 }
 
-/// split_around_compounds, and whether it kept a group together for sh (INT-363).
-fn scan_compounds(line: &str) -> (Vec<(String, bool)>, bool) {
+/// split_around_compounds, whether it kept a group together for sh (INT-363), and whether every
+/// region it opened was closed by the end of the line (INT-366).
+fn scan_compounds(line: &str) -> (Vec<(String, bool)>, bool, bool) {
     let mut sh_only = false;
     let chars: Vec<char> = line.chars().collect();
     let mut segments = Vec::new();
@@ -875,6 +933,24 @@ fn scan_compounds(line: &str) -> (Vec<(String, bool)>, bool) {
             i += 1;
             continue;
         }
+        if stack.is_empty() && opens_brace_group(&chars, i) {
+            // INT-366: a brace group is one piece, like a `( )` group: `time { }` and
+            // `cmd | { }` start a piece only sh can run, as `time (` and `cmd | (` do.
+            if !unit && group_head_needs_sh(&current) {
+                let cut = after_last_chain_operator(&current);
+                let tail = current.split_off(cut);
+                push_marked(&mut segments, &mut current, false);
+                current = tail;
+                unit = true;
+                sh_only = true;
+            } else if !unit {
+                push_marked(&mut segments, &mut current, false);
+            }
+            current.push('{');
+            stack.push(RegionCloser::Brace);
+            i += 1;
+            continue;
+        }
         if stack.is_empty() && command_position(&chars, i) {
             if let Some(w) = word_at(&chars, i) {
                 if matches!(w, "for" | "while" | "until" | "if" | "case") {
@@ -926,6 +1002,28 @@ fn scan_compounds(line: &str) -> (Vec<(String, bool)>, bool) {
                 continue;
             }
         }
+        if !stack.is_empty() && opens_brace_group(&chars, i) {
+            stack.push(RegionCloser::Brace);
+            current.push(ch);
+            i += 1;
+            continue;
+        }
+        if stack.last() == Some(&RegionCloser::Brace) && closes_brace_group(&chars, i) {
+            // INT-366: the `}` that closes a brace group; at the top it ends the piece the same
+            // way a `)` does, and a redirect, pipe or `&` after it keeps the piece for sh.
+            stack.pop();
+            current.push(ch);
+            i += 1;
+            if stack.is_empty() && !unit {
+                if group_tail_needs_sh(&chars, i) {
+                    unit = true;
+                    sh_only = true;
+                } else {
+                    push_marked(&mut segments, &mut current, true);
+                }
+            }
+            continue;
+        }
         if !stack.is_empty() && ch == '(' {
             stack.push(RegionCloser::Paren);
             current.push(ch);
@@ -955,7 +1053,8 @@ fn scan_compounds(line: &str) -> (Vec<(String, bool)>, bool) {
     if segments.is_empty() {
         segments.push((line.trim().to_string(), false));
     }
-    (segments, sh_only)
+    let closed = stack.is_empty();
+    (segments, sh_only, closed)
 }
 
 /// INT-097: true if `needle` appears in `line` OUTSIDE any quotes.
@@ -5049,6 +5148,8 @@ mod int363_split {
             "echo pre; time (a)",
             "(a) > f; echo z",
             "(case x in x) echo X;; esac) | cat",
+            // INT-366: a brace group with a redirect is handed to sh whole, as a ( ) group is.
+            "{ echo a; echo b; } > f",
         ] {
             assert!(line_has_sh_only_group(line), "{line}");
         }
@@ -5071,7 +5172,6 @@ mod int363_split {
             "echo time | cat",
             "echo timer; (echo a)",
             "for x in 1 2; do echo $x; done > f",
-            "{ echo a; echo b; } > f",
         ] {
             assert!(!line_has_sh_only_group(line), "{line}");
         }
@@ -5372,5 +5472,83 @@ mod int366_brace_group_tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod int366_brace_group_reader {
+    use super::{brace_group_body, line_has_sh_only_group, split_into_segments};
+
+    fn segs(line: &str) -> Vec<(String, Option<bool>)> {
+        split_into_segments(line)
+    }
+
+    #[test]
+    fn int366_a_brace_group_is_one_piece_and_its_inside_is_read() {
+        assert_eq!(
+            brace_group_body("{ echo a; echo b; }"),
+            Some("echo a; echo b;")
+        );
+        assert_eq!(brace_group_body("  { echo a;}  "), Some("echo a;"));
+        assert_eq!(brace_group_body("{ { echo a; }; }"), Some("{ echo a; };"));
+        assert_eq!(brace_group_body("{ (echo a) }"), Some("(echo a)"));
+        assert_eq!(brace_group_body("{ echo '}'; }"), Some("echo '}';"));
+        assert_eq!(
+            brace_group_body("{ for x in 1; do echo $x; done; }"),
+            Some("for x in 1; do echo $x; done;")
+        );
+        assert_eq!(
+            segs("true && { echo a; echo b; } || { echo c; }; echo d"),
+            vec![
+                ("true".to_string(), Some(true)),
+                ("{ echo a; echo b; }".to_string(), Some(false)),
+                ("{ echo c; }".to_string(), None),
+                ("echo d".to_string(), None),
+            ]
+        );
+        for line in [
+            "{ echo a; } > f",
+            "{ echo a; } 2>&1",
+            "{ echo a; } | cat",
+            "echo x | { cat; }",
+            "{ echo a; } &",
+            "time { echo a; }",
+        ] {
+            assert!(line_has_sh_only_group(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn int366_a_brace_that_is_not_a_group_is_not_read_as_one() {
+        for line in [
+            "echo {",
+            "echo }",
+            "echo { dd }",
+            "echo {a,b}",
+            "echo ${HOME}",
+            "{echo a; }",
+            "{ echo a }",
+            "{ echo a; b",
+            "echo \"{ a; }\"",
+            "echo '{ a; }'",
+            "echo \\{ a; \\}",
+            "! { false; }",
+            "f() { echo a; }",
+            "find . -exec echo {} \\;",
+            "{ echo a; } > f",
+            "{ echo a; }; echo b",
+        ] {
+            assert_eq!(brace_group_body(line), None, "{line}");
+        }
+        for line in [
+            "{ echo a; }",
+            "{ echo a; } && echo b",
+            "{ echo a > f; }",
+            "{ echo a | cat; }",
+            "echo '{ a; } > f'",
+        ] {
+            assert!(!line_has_sh_only_group(line), "{line}");
+        }
+        assert_eq!(segs("echo {; echo }").len(), 2);
     }
 }
