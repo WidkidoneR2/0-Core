@@ -14906,6 +14906,26 @@ fn fsh_scope_status(db: &StateDb) -> CommandResult {
 }
 
 /// INT-322 Phase 6: fsh doctor -- shell-specific health checks
+/// INT-371: prove shell_history accepts a write WITHOUT leaving one behind anywhere.
+///
+/// The probe used to INSERT then DELETE. The AFTER INSERT trigger copies every insert into
+/// shell_history_audit, which refuses deletes, and its exclusion still named the old
+/// `__fsh_doctor_test__` -- so each `nsh doctor` left a permanent `__nsh_doctor_test__` row in the
+/// audit log. A savepoint rolled back undoes the insert AND the trigger's copy together.
+pub(crate) fn history_write_probe(conn: &rusqlite::Connection) -> bool {
+    if conn.execute_batch("SAVEPOINT nsh_doctor_probe").is_err() {
+        return false;
+    }
+    let ok = conn
+        .execute(
+            "INSERT INTO shell_history (command, timestamp, cwd) VALUES ('__nsh_doctor_test__', 0, '/')",
+            [],
+        )
+        .is_ok();
+    let _ = conn.execute_batch("ROLLBACK TO nsh_doctor_probe; RELEASE nsh_doctor_probe");
+    ok
+}
+
 fn fsh_doctor_cmd(db: &StateDb, args: &[&str]) -> CommandResult {
     use colored::Colorize;
     use std::time::Instant;
@@ -14958,16 +14978,7 @@ fn fsh_doctor_cmd(db: &StateDb, args: &[&str]) -> CommandResult {
     checks.push(("focus intent", focus_ok, focus_note));
 
     // 4. shell history writable (can insert a test row)
-    let hist_ok = db.conn.execute(
-        "INSERT INTO shell_history (command, timestamp, cwd) VALUES ('__nsh_doctor_test__', 0, '/')",
-        []
-    ).is_ok();
-    if hist_ok {
-        let _ = db.conn.execute(
-            "DELETE FROM shell_history WHERE command = '__nsh_doctor_test__'",
-            [],
-        );
-    }
+    let hist_ok = history_write_probe(&db.conn);
     checks.push((
         "history writable",
         hist_ok,

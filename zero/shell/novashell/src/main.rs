@@ -2143,13 +2143,97 @@ fn keep_launch_cwd() -> bool {
 /// The engine is the eventual owner. It is not the owner yet because four main.rs free
 /// functions -- split_into_segments, detect_redirect, expand_vars and
 /// friday_next_cmd_hint -- would have to cross the crate boundary in the same change.
+/// INT-371: the command_execution row run_input opened for the segment now running, held until
+/// something closes it. Executors that know the outcome close it themselves; whatever is still
+/// open when the next segment starts, or when run_input returns, is closed once from here.
+pub(crate) struct OpenRecord {
+    execution_id: u64,
+    started: std::time::Instant,
+}
+
+/// Close the open row if no executor did. Only a row still `started` changes (see
+/// `close_command_execution_if_open`), so a row the spine or legacy path closed is left alone.
+/// `executed_text` stays empty: this point does not know what ran, and guessing is not recording.
+fn close_open_record(
+    engine: &crate::engine::Engine,
+    open: &mut Option<OpenRecord>,
+    state: &str,
+    exit_code: Option<i32>,
+) {
+    if let Some(rec) = open.take() {
+        let finished_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Err(e) =
+            engine
+                .db()
+                .close_command_execution_if_open(&crate::db::ExecutionCompletion {
+                    session_id: crate::exec::session_id(),
+                    execution_id: rec.execution_id,
+                    executed_text: None,
+                    state,
+                    exit_code,
+                    duration_ms: Some(rec.started.elapsed().as_millis() as u64),
+                    finished_at,
+                })
+        {
+            eprintln!("warning: failed to close command_execution record: {e}");
+        }
+    }
+}
+
+/// The state a finished segment gets from the exit status the shell recorded for it.
+fn state_from_exit(exit: Option<i32>) -> &'static str {
+    if exit.unwrap_or(0) == 0 {
+        crate::db::EXEC_OK
+    } else {
+        crate::db::EXEC_ERROR
+    }
+}
+
 pub(crate) fn run_input(
+    engine: &mut crate::engine::Engine,
+    line: &str,
+    job_table: &mut jobs::JobTable,
+    shown_friday_suggestions: &mut std::collections::HashSet<String>,
+    last_friday_intent: &mut Option<String>,
+    session_commands: usize,
+) -> crate::engine::SegmentOutcome {
+    let mut open: Option<OpenRecord> = None;
+    let outcome = run_input_segments(
+        engine,
+        line,
+        job_table,
+        shown_friday_suggestions,
+        last_friday_intent,
+        session_commands,
+        &mut open,
+    );
+    // INT-371: ONE CLOSE FOR EVERY WAY OUT. run_input has a few dozen `continue`s and `return`s
+    // below the point where the row opens, and most of them never closed it: `exit` and a bare
+    // `FOO=1` stayed `started` forever. Closing here covers every return without touching them.
+    match outcome {
+        crate::engine::SegmentOutcome::ExitShell => {
+            close_open_record(engine, &mut open, crate::db::EXEC_EXIT, None)
+        }
+        crate::engine::SegmentOutcome::Next => {
+            let exit = engine.last_exit();
+            close_open_record(engine, &mut open, state_from_exit(exit), exit)
+        }
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_input_segments(
     mut engine: &mut crate::engine::Engine,
     line: &str,
     mut job_table: &mut jobs::JobTable,
     mut shown_friday_suggestions: &mut std::collections::HashSet<String>,
     mut last_friday_intent: &mut Option<String>,
     _session_commands: usize,
+    open: &mut Option<OpenRecord>,
 ) -> crate::engine::SegmentOutcome {
     let segments: Vec<(String, Option<bool>)> = split_into_segments(&line);
     // INT-201 ownership: owned by the current command line execution.
@@ -2165,6 +2249,11 @@ pub(crate) fn run_input(
         ));
     }
     for (seg_idx, (segment, op)) in segments.iter().enumerate() {
+        // INT-371: the previous segment's row, if the path it took did not close it.
+        {
+            let exit = engine.last_exit();
+            close_open_record(engine, open, state_from_exit(exit), exit);
+        }
         // INT-307: restore power profile after compilation
         if seg_idx == 0 {
             if let Ok(prev) = engine.db().conn.query_row(
@@ -2599,19 +2688,28 @@ pub(crate) fn run_input(
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
             let cwd = std::env::current_dir().unwrap_or_default();
+            // INT-371: the active intent, as shell_history and July's producer recorded it.
+            let focus_intent = engine.db().get_focus_intent();
             if let Err(e) = engine
                 .db()
                 .begin_command_execution(&crate::db::ExecutionStart {
                     session_id: crate::exec::session_id(),
                     execution_id: lifecycle_exec_id,
-                    typed_text: line,
+                    // INT-371: what the user typed for this segment, BEFORE alias expansion.
+                    // `line` here is already expanded (a few lines up), which made `gs` record
+                    // typed_text = 'git status' from 2026-08-22 on. raw_line is the user boundary.
+                    typed_text: &raw_line,
                     cwd: &cwd.to_string_lossy(),
-                    intent_id: None,
+                    intent_id: focus_intent.as_deref(),
                     started_at,
                 })
             {
                 eprintln!("warning: failed to open command_execution record: {e}");
             }
+            *open = Some(OpenRecord {
+                execution_id: lifecycle_exec_id,
+                started: spine_timer,
+            });
         }
         // THE SEGMENT BOUNDARY IS A SECURITY BOUNDARY, and it was not one until now.
         //
@@ -2658,6 +2756,8 @@ pub(crate) fn run_input(
         if let Some(warning) = guard_segment(line, segment_count > 1 || engine.in_group()) {
             if !safety_guard::challenge_gate(&warning) {
                 engine.set_last_exit(Some(1));
+                // INT-371: a refusal is an outcome, not an absence: blocked, no process ran.
+                close_open_record(engine, open, crate::db::EXEC_BLOCKED, None);
                 continue;
             }
         }
@@ -3955,13 +4055,50 @@ fn repl_main() -> Result<()> {
                 // continuation). Route through pty_exec so we get colored output AND
                 // line-by-line scanning for INT-249 delimiter-leak warnings.
                 if line.contains('\n') {
+                    // INT-371: the line was already saved above, before the guard, and
+                    // last_history_id points at that row. Saving it again here gave every
+                    // heredoc and continued line two identical rows. This path never reaches
+                    // run_input, so it opens and closes its own lifecycle row.
+                    let exec_id = crate::exec::next_execution_id();
+                    let ml_timer = std::time::Instant::now();
+                    let now_secs = || {
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0)
+                    };
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let focus_intent = engine.db().get_focus_intent();
+                    if let Err(e) =
+                        engine
+                            .db()
+                            .begin_command_execution(&crate::db::ExecutionStart {
+                                session_id: crate::exec::session_id(),
+                                execution_id: exec_id,
+                                typed_text: &line,
+                                cwd: &cwd.to_string_lossy(),
+                                intent_id: focus_intent.as_deref(),
+                                started_at: now_secs(),
+                            })
+                    {
+                        eprintln!("warning: failed to open command_execution record: {e}");
+                    }
                     let exit = pty_exec::run_with_capture_and_scan(&line);
                     engine.set_last_exit(Some(exit));
-                    match engine.db().save_history_entry(&line) {
-                        Ok(id) => {
-                            last_history_id = Some(id);
-                        }
-                        Err(e) => eprintln!("warning: failed to save history: {}", e),
+                    if let Err(e) =
+                        engine
+                            .db()
+                            .complete_command_execution(&crate::db::ExecutionCompletion {
+                                session_id: crate::exec::session_id(),
+                                execution_id: exec_id,
+                                executed_text: Some(&line),
+                                state: state_from_exit(Some(exit)),
+                                exit_code: Some(exit),
+                                duration_ms: Some(ml_timer.elapsed().as_millis() as u64),
+                                finished_at: now_secs(),
+                            })
+                    {
+                        eprintln!("warning: failed to close command_execution record: {e}");
                     }
                     continue 'repl;
                 }

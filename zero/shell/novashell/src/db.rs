@@ -98,6 +98,14 @@ pub struct ExecutionCompletion<'a> {
     pub finished_at: i64,
 }
 
+/// INT-371: the rows in shell_history that are a line the user entered.
+///
+/// TIMING: and SUGGEST: rows are bookkeeping that share the table, and the doctor probe row is a
+/// writability test. None of them was typed, so up-arrow, `!!` and `!pattern` must not offer them.
+pub(crate) const HISTORY_IS_A_COMMAND: &str = "command NOT LIKE 'TIMING:%' \
+     AND command NOT LIKE 'SUGGEST:%' \
+     AND command NOT IN ('__nsh_doctor_test__', '__fsh_doctor_test__')";
+
 // INT-315: secret values become *** before a command_execution row is written.
 // The rest of the command stays byte-identical. New rows only; this does not
 // read or write shell_history.
@@ -564,10 +572,10 @@ impl StateDb {
     }
 
     pub fn load_history<H: Helper>(&self, rl: &mut Editor<H, FileHistory>) {
-        if let Ok(mut stmt) = self
-            .conn
-            .prepare("SELECT command FROM shell_history ORDER BY timestamp DESC LIMIT 10000")
-        {
+        if let Ok(mut stmt) = self.conn.prepare(&format!(
+            "SELECT command FROM shell_history WHERE {HISTORY_IS_A_COMMAND} \
+                 ORDER BY timestamp DESC, id DESC LIMIT 10000"
+        )) {
             let history: Vec<String> = stmt
                 .query_map([], |r| r.get(0))
                 .map(|rows| rows.filter_map(|r| r.ok()).collect())
@@ -735,10 +743,43 @@ impl StateDb {
         Ok(())
     }
 
+    /// INT-371: close a lifecycle row that no executor closed, and only if it is still open.
+    ///
+    /// run_input opens one row per segment above the routing fork, but several paths below the
+    /// fork (a bare `FOO=1`, `exit`, a refused segment, a failglob) end the segment without
+    /// closing it, so the row stayed `started` -- which this table defines as "the shell died
+    /// mid-command". The `execution_state = 'started'` condition means a row an executor already
+    /// closed is never rewritten. Returns how many rows changed (0 or 1); 0 is not an error here.
+    pub fn close_command_execution_if_open(
+        &self,
+        done: &ExecutionCompletion,
+    ) -> rusqlite::Result<usize> {
+        let executed_text = done.executed_text.map(redact_secrets);
+        self.conn.execute(
+            "UPDATE command_execution
+                SET executed_text = ?1, execution_state = ?2, exit_code = ?3,
+                    duration_ms = ?4, finished_at = ?5
+              WHERE session_id = ?6 AND execution_id = ?7 AND execution_state = ?8",
+            rusqlite::params![
+                executed_text.as_deref(),
+                done.state,
+                done.exit_code,
+                done.duration_ms.map(|d| d as i64),
+                done.finished_at,
+                done.session_id,
+                clamp_execution_id(done.execution_id),
+                EXEC_STARTED,
+            ],
+        )
+    }
+
     pub fn get_last_command(&self) -> Option<String> {
         self.conn
             .query_row(
-                "SELECT command FROM shell_history ORDER BY timestamp DESC LIMIT 1",
+                &format!(
+                    "SELECT command FROM shell_history WHERE {HISTORY_IS_A_COMMAND} \
+                     ORDER BY timestamp DESC, id DESC LIMIT 1"
+                ),
                 [],
                 |r| r.get(0),
             )
@@ -748,7 +789,10 @@ impl StateDb {
         let like = format!("%{}%", pattern);
         self.conn
             .query_row(
-                "SELECT command FROM shell_history WHERE command LIKE ?1 ORDER BY timestamp DESC LIMIT 1",
+                &format!(
+                    "SELECT command FROM shell_history WHERE command LIKE ?1 AND {HISTORY_IS_A_COMMAND} \
+                     ORDER BY timestamp DESC, id DESC LIMIT 1"
+                ),
                 rusqlite::params![like],
                 |r| r.get(0),
             )
@@ -1131,10 +1175,11 @@ mod int315 {
     }
 }
 
-/// INT-371: G1. These three tests fail on main 44e25583. No production change.
+/// INT-371: shell_history holds one row per entered line, its readers offer only lines the user
+/// entered, and the lifecycle table closes rows nobody closed without rewriting closed ones.
 #[cfg(test)]
 mod int371 {
-    use super::StateDb;
+    use super::{ExecutionCompletion, ExecutionStart, StateDb, EXEC_EXIT, EXEC_OK};
 
     fn insert(db: &StateDb, command: &str, ts: i64) {
         db.conn
@@ -1185,21 +1230,65 @@ mod int371 {
     }
 
     #[test]
-    fn int371_doctor_insert_then_delete_leaves_no_audit_row() {
+    fn int371_doctor_probe_leaves_no_row_in_history_or_audit() {
         let db = StateDb::open_in_memory().expect("in-memory state db");
-        db.conn
-            .execute(
-                "INSERT INTO shell_history (command, timestamp, cwd) VALUES ('__nsh_doctor_test__', 0, '/')",
-                [],
-            )
-            .expect("doctor insert");
-        db.conn
-            .execute(
-                "DELETE FROM shell_history WHERE command = '__nsh_doctor_test__'",
-                [],
-            )
-            .expect("doctor delete");
+        assert!(crate::commands::history_write_probe(&db.conn));
         assert_eq!(count(&db, "shell_history"), 0);
         assert_eq!(count(&db, "shell_history_audit"), 0);
+    }
+
+    #[test]
+    fn int371_close_if_open_closes_only_a_started_row() {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        for id in [1u64, 2] {
+            db.begin_command_execution(&ExecutionStart {
+                session_id: "s",
+                execution_id: id,
+                typed_text: "gs",
+                cwd: "/",
+                intent_id: None,
+                started_at: 1,
+            })
+            .expect("begin");
+        }
+        db.complete_command_execution(&ExecutionCompletion {
+            session_id: "s",
+            execution_id: 1,
+            executed_text: Some("git status"),
+            state: EXEC_OK,
+            exit_code: Some(0),
+            duration_ms: Some(5),
+            finished_at: 2,
+        })
+        .expect("complete row 1");
+        let close = |id| {
+            db.close_command_execution_if_open(&ExecutionCompletion {
+                session_id: "s",
+                execution_id: id,
+                executed_text: None,
+                state: EXEC_EXIT,
+                exit_code: None,
+                duration_ms: Some(1),
+                finished_at: 3,
+            })
+            .expect("close")
+        };
+        assert_eq!(close(1), 0, "a closed row must not be rewritten");
+        assert_eq!(close(2), 1);
+        let rows: Vec<(String, Option<String>, String)> = db
+            .conn
+            .prepare("SELECT typed_text, executed_text, execution_state FROM command_execution ORDER BY execution_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("gs".into(), Some("git status".into()), EXEC_OK.into()),
+                ("gs".into(), None, EXEC_EXIT.into()),
+            ]
+        );
     }
 }

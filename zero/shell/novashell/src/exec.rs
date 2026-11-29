@@ -455,23 +455,16 @@ fn preexec(ctx: &ExecContext, rules: &[BeforeRunRule]) -> Option<String> {
 
 /// Postexec hook — runs after every command
 fn postexec(ctx: &ExecContext, result: &CommandResult, db: &StateDb) {
-    // Phase 0: record to shell_history with context
-    // Future: INT-177 observability, INT-176 failure memory
+    // Failure memory (INT-176) and the knowledge hooks below. History is not written here.
     let status = execution_state(result);
 
-    // Log to shell_history
-    if status != crate::db::EXEC_EXIT {
-        // INT-191: `ctx.expanded`, not `ctx.raw`. This write has ALWAYS recorded the executed
-        // form -- before the endpoint split it simply arrived under the name `raw`, because one
-        // argument filled both fields. Now that `raw` truthfully means "exactly what the user
-        // typed", leaving this as `raw` would make BOTH history writers record the typed line and
-        // silently destroy the executed-form record. The two entries are intentionally different:
-        // the input boundary writes raw, completed execution writes expanded.
-        if let Err(e) = db.save_history_entry(&ctx.expanded) {
-            eprintln!("warning: failed to save history: {}", e);
-        }
-    }
-    crate::mark("    postexec: history saved");
+    // INT-371: postexec NO LONGER WRITES shell_history. The REPL already wrote the line the user
+    // entered (main.rs, before the guard), so this second insert gave every command two rows --
+    // `gs` then `git status`, `echo one` then `echo one` -- and up-arrow, the audit table and
+    // every frequency count saw each command twice. The executed form is not lost: it is
+    // command_execution.executed_text, on the lifecycle row keyed by session and execution id,
+    // which is where July's decision put it.
+    crate::mark("    postexec: done with history");
 
     // ── Failure Memory — INT-176 ──────────────────────────────────────────────
     // Store last failed command so last_command retry/explain/fix can use it
