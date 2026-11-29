@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "core"
-version = "5.5.3"
+version = "5.6.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3676,7 +3676,7 @@ dependencies = [
 
 [[package]]
 name = "zero-doctor"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "rusqlite",
