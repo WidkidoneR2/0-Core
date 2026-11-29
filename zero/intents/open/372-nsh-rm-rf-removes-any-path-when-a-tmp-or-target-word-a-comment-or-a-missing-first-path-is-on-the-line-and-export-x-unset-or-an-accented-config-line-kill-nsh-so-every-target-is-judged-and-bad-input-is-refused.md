@@ -176,7 +176,7 @@ Christian to accept:
 - In scope: novashell safety_guard.rs, exec.rs,
   config.rs, engine.rs; unit tests in safety_guard.rs
   and exec.rs.
-- Out of scope, named as follow-ups: truth-pass
+- Out of scope: named as follow-ups: truth-pass
   findings 6 and on (lifecycle rows, history, secrets,
   exit status, banner 15-17); Core's Friday call
   (finding 31); zero-sandbox hardened (44); the banner;
