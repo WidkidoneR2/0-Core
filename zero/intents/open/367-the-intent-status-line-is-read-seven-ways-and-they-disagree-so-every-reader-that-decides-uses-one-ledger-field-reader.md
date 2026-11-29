@@ -3,7 +3,7 @@ id: 367
 date: 2026-11-28
 type: future
 title: "the intent status line is read seven ways and they disagree, so every reader that decides uses one ledger field reader"
-status: planned
+status: in-progress
 tags: [core, nsh, intent, ledger, foundation]
 depends_on: []
 format: 3
@@ -271,7 +271,7 @@ no status anywhere; parse_intent no longer reads it and
 nsh no longer reads bare headers with no fence.
 
 ## Success Criteria
-- [ ] G1 red first: two int367_ tests in mod
+- [x] G1 red first: two int367_ tests in mod
       int367_one_reader_tests at the end of
       intent/mod.rs, two in the integrity tests module,
       one at the end of novashell core_integration.rs
@@ -280,9 +280,9 @@ nsh no longer reads bare headers with no fence.
       stays green (core 398 passed 3 failed, novashell
       335 passed 1 failed, zero-core 79).
       ask: today five readers disagree with the ledger on files validate accepts, and tests say so
-      ruling:
-      evidence:
-- [ ] G2 the one reader: zero_core::ledger::
+      ruling: confirmed on int-367 2f63f4ea
+      evidence: 2f63f4ea -- int367_ tests in intent mod.rs, integrity tests and novashell core_integration.rs, same lines as the box prototype; four fail on their assert, none errors, the quoted-planned guard passes; core 398 passed 3 failed, novashell 335 passed 1 failed, zero-core 79
+- [x] G2 the one reader: zero_core::ledger::
       frontmatter_value and its test; parse_intent,
       validate, integrity, finder, park and nsh's parse
       call it; three private readers removed; the one
@@ -290,25 +290,25 @@ nsh no longer reads bare headers with no fence.
       no-frontmatter test. zero-core 80, core 402,
       novashell 336 passed, no build warning.
       ask: every reader that decides on the status uses one function, and the red tests are green
-      ruling:
-      evidence:
-- [ ] G3 box proof: the scratch run turns list
+      ruling: confirmed on int-367 af62df96
+      evidence: af62df96 -- zero_core::ledger::frontmatter_value with its test; parse_intent, validate, integrity, finder, park and nsh parse call it; three private readers removed; one integrity test rewritten; same lines as the box prototype; zero-core 80, core 402, novashell 336, no build warning
+- [x] G3 box proof: the scratch run turns list
       --active 0 to 8, integrity 100% to one alert,
       health none to eight, `start 901` refuses to
       starts; the 18 real-tree commands are byte
       identical; every reader agrees with the ledger on
       the 78 real files.
       ask: the quoted status reads the same everywhere and nothing on the real tree moved
-      ruling:
-      evidence:
-- [ ] G4 laptop: `cargo test -p zero-core int367_`,
+      ruling: confirmed on box and cursor run
+      evidence: scratch tree with quoted status files: list --active 0 to 8, integrity 100 pct to 82 pct with 1 alert, health lists 8, start 901 starts, park unchanged; 18 real-tree commands print 1433 identical lines on main and int-367
+- [x] G4 laptop: `cargo test -p zero-core int367_`,
       `-p core int367_` and `-p novashell int367_` pass
       (1, 5 and 1 tests); `core intent validate` and
       `core intent list` print what they printed before
       on the laptop tree; d is green.
       ask: the laptop agrees, and validate, list and d are unchanged
-      ruling:
-      evidence:
+      ruling: confirmed on laptop
+      evidence: int367_ 1, 5 and 1 passed; core 402 of 402, novashell 336 of 336; validate and list --all byte identical between installed and built core; tree clean; doors 4 of 4 with nsh-test 150.2s; merge, 3 seals intact, d 96 pct with only the cistart status line uncommitted, Integrity 100 pct
 
 ## Job order
 Jobs run on branch int-367 only. Agents never push to
