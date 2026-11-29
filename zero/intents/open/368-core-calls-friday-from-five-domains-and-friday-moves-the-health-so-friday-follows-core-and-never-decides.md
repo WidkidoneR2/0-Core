@@ -3,7 +3,7 @@ id: 368
 date: 2026-11-28
 type: future
 title: "core calls friday from five domains and friday moves the health, so friday follows core and never decides"
-status: planned
+status: in-progress
 tags: [core, doctor, friday, architecture, foundation]
 depends_on: []
 format: 3
@@ -192,7 +192,7 @@ Everything else prints as before. Christian approved
 these choices on 2026-11-28.
 
 ## Success Criteria
-- [ ] G1 red first: int368_only_the_composition_root_
+- [x] G1 red first: int368_only_the_composition_root_
       names_friday in domains/mod.rs and int368_friday_
       is_not_a_doctor_check in zero-doctor registry.rs
       fail on their assert (none errors); every existing
@@ -200,9 +200,9 @@ these choices on 2026-11-28.
       zero-doctor 96 passed 1 failed, novashell 336,
       zero-core 80).
       ask: today Core calls Friday from five files and Friday is a scored check, and tests say so
-      ruling:
-      evidence:
-- [ ] G2 the arrows reversed: emit in events/bus.rs;
+      ruling: confirmed on int-368 597d2192
+      evidence: 597d2192 -- int368_only_the_composition_root_names_friday in domains/mod.rs lists 23 lines in 5 files and int368_friday_is_not_a_doctor_check in zero-doctor registry.rs; both fail on their assert, none errors; same 66 lines as the box prototype; core 402 passed 1 failed, zero-doctor one more fail than base, novashell 336, zero-core 80
+- [x] G2 the arrows reversed: emit in events/bus.rs;
       doctor's Friday code in friday/after_doctor.rs
       called by the dispatcher; the friday check
       removed; complete, deploy and status hand off
@@ -210,24 +210,24 @@ these choices on 2026-11-28.
       novashell 336, zero-core 80 passed, no build
       warning.
       ask: no Core domain names Friday, Friday is not scored, and the red tests are green
-      ruling:
-      evidence:
-- [ ] G3 box proof: d-matrix Health 41% in all six
+      ruling: confirmed on int-368 20963eec
+      evidence: 20963eec -- events::emit in events/bus.rs; doctor Friday code in friday/after_doctor.rs called by the dispatcher; friday check removed from checks.toml; complete, deploy and status hand off through the dispatcher; same 586 lines as the box prototype; core 403, novashell 336, zero-core 80, zero-doctor 97 on laptop, no build warning
+- [x] G3 box proof: d-matrix Health 41% in all six
       Friday states (main 41/38/44/38/38/38); d-diff
       differs only in the Friday check, its counts and
       one probe fact; the cicomplete Friday line is
       identical.
       ask: Friday's state no longer moves the health and Friday still says everything she said
-      ruling:
-      evidence:
-- [ ] G4 laptop: `cargo test -p core int368_` and
+      ruling: confirmed on box and cursor run
+      evidence: branch Health 41 pct in all six Friday states, main 41/38/44/38/38/38; no Friday row, stall and warming-up lines print at the bottom; cicomplete Friday line identical; write-locked db exits 1 on both builds
+- [x] G4 laptop: `cargo test -p core int368_` and
       `-p zero-doctor int368_` pass (1 and 1 test);
       core 403 of 403, zero-doctor 97 of 97; d shows
       27/27 and the same Friday lines as before; cistart
       and cicomplete of a scratch-free run unchanged.
       ask: the laptop agrees, d is green at 27 checks and Friday still speaks
-      ruling:
-      evidence:
+      ruling: confirmed on laptop
+      evidence: int368_ 1 and 1 passed; core 403 of 403, zero-doctor 97 of 97, novashell 336 of 336; d 100 pct 27 of 27 with the same Friday lines; tree clean; doors 4 of 4 with nsh-test 147.4s; merge, 3 seals intact, cistart 368 normal, d 96 pct with only the status line uncommitted; cicomplete checked at close
 
 ## Job order
 Jobs run on branch int-368 only. Agents never push to
