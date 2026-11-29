@@ -572,18 +572,6 @@ fn fix_data(issue: &IntegrityIssue) -> String {
     }
 }
 
-/// INT-275: the one reader of an intent's status -- its frontmatter line, exactly, within the
-/// first twenty lines. A body that mentions a status is not a status.
-pub fn frontmatter_status(content: &str) -> String {
-    content
-        .lines()
-        .take(20)
-        .find(|l| l.trim().starts_with("status:"))
-        .unwrap_or("")
-        .trim()
-        .to_string()
-}
-
 /// The action type and stored data persist_proposal writes. One mapping, so a
 /// preview describes the same bytes apply carries out.
 fn stored_action(issue: &IntegrityIssue) -> (&'static str, String) {
@@ -1181,7 +1169,10 @@ pub mod checks {
                         continue;
                     }
                     if let Ok(content) = std::fs::read_to_string(&path) {
-                        if frontmatter_status(&content) == "status: in-progress" {
+                        // INT-367: the ledger's one reader of the status line.
+                        if zero_core::ledger::frontmatter_value(&content, "status").as_deref()
+                            == Some("in-progress")
+                        {
                             in_progress.push(
                                 path.file_name()
                                     .unwrap_or_default()
@@ -2323,13 +2314,21 @@ mod tests {
     }
 
     /// INT-275: an intent's status is its frontmatter line; a body that mentions one is not one.
+    /// INT-367: read through zero_core::ledger, the one reader.
     #[test]
     fn status_is_the_frontmatter_line_not_a_mention() {
         assert_eq!(
-            frontmatter_status("---\nstatus: planned\n---\nsays status: complete\n"),
-            "status: planned"
+            zero_core::ledger::frontmatter_value(
+                "---\nstatus: planned\n---\nsays status: complete\n",
+                "status"
+            )
+            .as_deref(),
+            Some("planned")
         );
-        assert_eq!(frontmatter_status("no frontmatter at all\n"), "");
+        assert_eq!(
+            zero_core::ledger::frontmatter_value("no frontmatter at all\n", "status"),
+            None
+        );
     }
 
     /// INT-360. Write open intents and run only the in-progress count.

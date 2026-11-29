@@ -447,25 +447,31 @@ pub fn load_from(base: &Path) -> Vec<IntentFile> {
 
 /// id, status, and title from the frontmatter block only. A quote in the body is not the status.
 fn frontmatter(content: &str) -> (String, String, String) {
-    let fm = if content.starts_with("---") {
-        content.split("---").nth(1).unwrap_or("")
-    } else {
-        ""
-    };
-    let field = |key: &str| {
-        fm.lines()
-            .find(|line| line.trim_start().starts_with(&format!("{key}:")))
-            .map(|line| {
-                line.split_once(':')
-                    .map(|(_, value)| value)
-                    .unwrap_or("")
-                    .trim()
-                    .trim_matches('"')
-                    .to_string()
-            })
-            .unwrap_or_default()
-    };
+    let field = |key: &str| frontmatter_value(content, key).unwrap_or_default();
     (field("id"), field("status"), field("title"))
+}
+
+/// INT-367: the one reader of a frontmatter field. The frontmatter starts at byte 0
+/// with `---` and ends at the next `---`; a file that does not start that way has none.
+/// The first line in it whose text, after leading blanks, starts with `key:` gives the
+/// value: what follows the first `:`, trimmed, with outer `"` removed. None when the
+/// file has no frontmatter or the frontmatter has no such line. A body line is never
+/// read, and a later line with the same key does not replace the first.
+pub fn frontmatter_value(content: &str, key: &str) -> Option<String> {
+    if !content.starts_with("---") {
+        return None;
+    }
+    let fm = content.split("---").nth(1).unwrap_or("");
+    fm.lines()
+        .find(|line| line.trim_start().starts_with(&format!("{key}:")))
+        .map(|line| {
+            line.split_once(':')
+                .map(|(_, value)| value)
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"')
+                .to_string()
+        })
 }
 
 #[cfg(test)]
@@ -497,6 +503,34 @@ mod tests {
         assert_eq!(quote.status, "planned");
         assert!(got.iter().all(|r| r.folder == "open"));
         assert_eq!(got.len(), 2);
+    }
+
+    /// INT-367 G2. The one field reader: frontmatter only, first line wins, outer
+    /// quotes off, blanks before the key allowed, nothing without a fence at byte 0.
+    #[test]
+    fn int367_frontmatter_value_is_the_ledger_field() {
+        let v = |c: &str, k: &str| frontmatter_value(c, k);
+        let fm = "---\nid: \"904\"\ntitle: \"a \"b\" c\"\n  status: in-progress\nstatus: planned\n---\ntype: body\n";
+        assert_eq!(v(fm, "id").as_deref(), Some("904"));
+        assert_eq!(v(fm, "title").as_deref(), Some("a \"b\" c"));
+        assert_eq!(v(fm, "status").as_deref(), Some("in-progress"));
+        assert_eq!(v(fm, "type"), None);
+        assert_eq!(
+            v("---\nstatus:in-progress\n---\n", "status").as_deref(),
+            Some("in-progress")
+        );
+        assert_eq!(v("---\nstatus:\n---\n", "status").as_deref(), Some(""));
+        assert_eq!(v("\n---\nstatus: planned\n---\n", "status"), None);
+        assert_eq!(v("status: planned\n", "status"), None);
+        assert_eq!(v("---\nstatus_note: x\n---\n", "status"), None);
+        assert_eq!(
+            frontmatter(fm),
+            (
+                "904".to_string(),
+                "in-progress".to_string(),
+                "a \"b\" c".to_string()
+            )
+        );
     }
 
     #[test]

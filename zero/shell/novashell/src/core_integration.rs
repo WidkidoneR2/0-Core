@@ -401,39 +401,19 @@ pub fn ledger() -> Option<Ledger> {
 /// ⚠️ FRONTMATTER ONLY. Scanning starts at the top and stops at the closing
 /// delimiter, so a `status:` written in prose further down cannot be read as
 /// the intent's status. That is precisely the bug the content search had.
+/// INT-367: both fields come from zero_core::ledger::frontmatter_value, the
+/// reader `core intent` uses, so the shell reads what it reads.
 fn parse(id: &str, content: &str) -> Intent {
-    let mut status = String::new();
-    let mut depends_on = Vec::new();
-    let mut in_frontmatter = false;
-    for (n, line) in content.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed == "---" {
-            if in_frontmatter {
-                break;
-            }
-            if n == 0 {
-                in_frontmatter = true;
-                continue;
-            }
-        }
-        // Some intents carry bare `key: value` headers with no `---` fence.
-        // Reading the first lines is still bounded, so a prose mention deep in
-        // the body cannot reach this.
-        if n > 20 {
-            break;
-        }
-        if let Some(v) = trimmed.strip_prefix("status:") {
-            status = v.trim().trim_matches(|c| c == '[' || c == ']').to_string();
-        } else if let Some(v) = trimmed.strip_prefix("depends_on:") {
-            depends_on = v
-                .trim()
-                .trim_matches(|c| c == '[' || c == ']')
+    let status = zero_core::ledger::frontmatter_value(content, "status").unwrap_or_default();
+    let depends_on = zero_core::ledger::frontmatter_value(content, "depends_on")
+        .map(|v| {
+            v.trim_matches(|c| c == '[' || c == ']')
                 .split(',')
                 .map(|s| s.trim().trim_matches('"').to_string())
                 .filter(|s| !s.is_empty())
-                .collect();
-        }
-    }
+                .collect()
+        })
+        .unwrap_or_default();
     Intent {
         id: id.to_string(),
         status,

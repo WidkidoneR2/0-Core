@@ -62,16 +62,6 @@ pub fn files_in(base: &Path, folders: &[&str]) -> Vec<PathBuf> {
     all
 }
 
-/// The value of the first `status:` line, trimmed: the frontmatter status. Prose further down
-/// that mentions a status is never read.
-fn status_of(content: &str) -> &str {
-    content
-        .lines()
-        .find(|l| l.starts_with("status:"))
-        .map(|l| l.trim_start_matches("status:").trim())
-        .unwrap_or("")
-}
-
 /// The files of work in flight: every file in the ACTIVE folders whose frontmatter status line
 /// says in-progress. The folder does not decide it: cistart moves a file out of future/ only,
 /// so a started intent can still sit in planned/.
@@ -80,7 +70,11 @@ pub fn in_progress_files(base: &Path) -> Vec<PathBuf> {
         .into_iter()
         .filter(|p| {
             fs::read_to_string(p)
-                .map(|c| status_of(&c) == "in-progress")
+                .map(|c| {
+                    // INT-367: the ledger's one reader of the status line.
+                    zero_core::ledger::frontmatter_value(&c, "status").as_deref()
+                        == Some("in-progress")
+                })
                 .unwrap_or(false)
         })
         .collect()

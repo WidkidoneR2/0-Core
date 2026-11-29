@@ -255,67 +255,41 @@ pub(crate) fn parse_intent(path: &Path, folder: &str) -> Option<Intent> {
     let content = fs::read_to_string(path).ok()?;
     let filename = path.file_name()?.to_string_lossy().to_string();
 
-    // Parse YAML frontmatter between --- delimiters
-    let _stripped = content
-        .trim_start_matches("---\n")
-        .trim_start_matches("---\r\n");
-    let parts: Vec<&str> = content.splitn(3, "---").collect();
-    if parts.len() < 2 {
-        return None;
-    }
-    let frontmatter = parts[1];
+    // INT-367: every field through zero_core::ledger's one reader -- frontmatter at
+    // byte 0 only, the first line of a key, outer quotes off.
+    let field = |k: &str| zero_core::ledger::frontmatter_value(&content, k);
+    let list = |k: &str| -> Vec<String> {
+        field(k)
+            .map(|v| {
+                v.trim_matches('[')
+                    .trim_matches(']')
+                    .split(',')
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
 
-    let mut id = String::new();
-    let mut title = String::new();
-    let mut status = String::new();
-    let mut date = String::new();
-    let mut tags: Vec<String> = vec![];
-    let mut intent_type = folder.to_string();
+    let id = field("id").unwrap_or_default();
+    let title = field("title").unwrap_or_default();
+    let mut status = field("status").unwrap_or_default();
+    let date = field("date").unwrap_or_default();
+    let tags: Vec<String> = field("tags")
+        .map(|v| {
+            v.trim_matches('[')
+                .trim_matches(']')
+                .split(',')
+                .map(|t| t.trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let intent_type = field("type").unwrap_or_else(|| folder.to_string());
     // INT-213 G10: priority was written into 72 intents and read by nothing.
-    let mut priority = String::new();
-    let mut depends_on: Vec<String> = vec![];
-    let mut blocks_field: Vec<String> = vec![];
-    let mut relates: Vec<String> = vec![];
-
-    for line in frontmatter.lines() {
-        if let Some(v) = line.strip_prefix("id:") {
-            id = v.trim().to_string();
-        } else if let Some(v) = line.strip_prefix("title:") {
-            title = v.trim().trim_matches('"').to_string();
-        } else if let Some(v) = line.strip_prefix("status:") {
-            status = v.trim().to_string();
-        } else if let Some(v) = line.strip_prefix("date:") {
-            date = v.trim().to_string();
-        } else if let Some(v) = line.strip_prefix("type:") {
-            intent_type = v.trim().to_string();
-        } else if let Some(v) = line.strip_prefix("priority:") {
-            priority = v.trim().to_lowercase();
-        } else if let Some(v) = line.strip_prefix("tags:") {
-            let tag_str = v.trim().trim_matches('[').trim_matches(']');
-            tags = tag_str.split(',').map(|t| t.trim().to_string()).collect();
-        } else if let Some(v) = line.strip_prefix("depends_on:") {
-            let s = v.trim().trim_matches('[').trim_matches(']');
-            depends_on = s
-                .split(',')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect();
-        } else if let Some(v) = line.strip_prefix("blocks:") {
-            let s = v.trim().trim_matches('[').trim_matches(']');
-            blocks_field = s
-                .split(',')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect();
-        } else if let Some(v) = line.strip_prefix("relates:") {
-            let s = v.trim().trim_matches('[').trim_matches(']');
-            relates = s
-                .split(',')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect();
-        }
-    }
+    let priority = field("priority").unwrap_or_default().to_lowercase();
+    let depends_on = list("depends_on");
+    let blocks_field = list("blocks");
+    let relates = list("relates");
 
     if id.is_empty() || title.is_empty() {
         return None;
@@ -804,18 +778,9 @@ pub fn validate_issues() -> (usize, Vec<String>, Vec<String>) {
 
             count += 1;
             let fm = content.split("---").nth(1).unwrap_or("");
+            // INT-367: the ledger's one field reader; an empty value is a missing one.
             let field = |k: &str| -> Option<String> {
-                fm.lines()
-                    .find(|l| l.trim_start().starts_with(&format!("{}:", k)))
-                    .map(|l| {
-                        l.split_once(':')
-                            .map(|x| x.1)
-                            .unwrap_or("")
-                            .trim()
-                            .trim_matches('"')
-                            .to_string()
-                    })
-                    .filter(|v| !v.is_empty())
+                zero_core::ledger::frontmatter_value(&content, k).filter(|v| !v.is_empty())
             };
 
             let id = field("id");
@@ -5854,21 +5819,6 @@ fn park_commit_message(id: &str, reason: &str) -> String {
     format!("INT-{id}: park; {reason}\n\nIntent: INT-{id}\n")
 }
 
-/// The frontmatter status value, or None when that line is absent. A body quote is not a status.
-fn frontmatter_status_value(content: &str) -> Option<String> {
-    let open = content.find("---")?;
-    let after = open + 3;
-    let close_rel = content[after..].find("---")?;
-    let fm = &content[after..after + close_rel];
-    for line in fm.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("status:") {
-            return Some(rest.trim().trim_matches('"').to_string());
-        }
-    }
-    None
-}
-
 /// INT-359. Rewrite an open in-progress intent's status line to planned.
 /// Clears focus only when this id is the focused one.
 /// Nothing here stages, commits, moves the file, or touches closed.tsv.
@@ -5891,7 +5841,7 @@ pub fn park_intent(ctx: &AppContext, id: &str, reason: &str) -> CoreResult<ParkR
         },
     )?;
     let content = std::fs::read_to_string(&path)?;
-    let status = frontmatter_status_value(&content);
+    let status = zero_core::ledger::frontmatter_value(&content, "status");
     if status.as_deref() != Some("in-progress") {
         let named = status.unwrap_or_else(|| "absent".to_string());
         return Err(crate::errors::CoreError::Domain {
@@ -8106,5 +8056,47 @@ mod int367_one_reader_tests {
             got, want,
             "in_progress_files and zero_core::ledger disagree"
         );
+    }
+
+    /// INT-367 G2. A file whose frontmatter does not start at byte 0 has none, as
+    /// `core intent validate` says ("Malformed frontmatter"): no reader takes a
+    /// status from it, and a body line is never a status.
+    #[test]
+    fn int367_no_frontmatter_at_byte_0_is_no_status() {
+        let dir = std::env::temp_dir().join(format!("int367-nofm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("open")).unwrap();
+        let files = [
+            (
+                "911-blank-first.md",
+                "\n---\nid: 911\ntitle: \"t\"\nstatus: in-progress\n---\nbody\n",
+            ),
+            (
+                "912-no-fence.md",
+                "id: 912\ntitle: \"t\"\nstatus: in-progress\n\nbody\n",
+            ),
+            (
+                "913-body-only.md",
+                "---\nid: 913\ntitle: \"t\"\n---\nstatus: in-progress\n",
+            ),
+        ];
+        for (name, content) in files {
+            std::fs::write(dir.join("open").join(name), content).unwrap();
+        }
+        let ledger: Vec<String> = zero_core::ledger::load_from(&dir)
+            .into_iter()
+            .map(|f| format!("{} [{}]", name_of(&f.path), f.status))
+            .collect();
+        let flight = super::finder::in_progress_files(&dir);
+        let parsed: Vec<String> = files
+            .iter()
+            .filter_map(|(name, _)| super::parse_intent(&dir.join("open").join(name), "open"))
+            .map(|i| format!("{} [{}]", i.id, i.status))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(ledger.iter().all(|l| l.ends_with("[]")), "{ledger:?}");
+        assert!(flight.is_empty(), "{flight:?}");
+        // 913 has an id and a title and no status: the folder stands in, as before.
+        assert_eq!(parsed, vec!["913 [open]".to_string()]);
     }
 }
