@@ -381,3 +381,122 @@ mod sudo_rule_tests {
         assert_eq!(sudo_rule("sudoku rm", "sudoku", true), None);
     }
 }
+
+#[cfg(test)]
+mod int372 {
+    //! INT-372: nsh safety, truth-pass findings 1 to 4 (finding 5 is proved at G3: preexec reads
+    //! the real stdin, which a unit test cannot hand it without hanging). Each test fails on main
+    //! 6cff549c and passes with the fix.
+    use super::check;
+
+    /// check() reads the guard allow and deny lists from state.db first. A ZERO_STATE_DB that
+    /// does not exist makes both lookups answer "could not read" (open_at refuses an absent file
+    /// and creates nothing), so the rules under test decide, and no database is opened.
+    fn with_no_state_db<T>(f: impl FnOnce() -> T) -> T {
+        let _env = crate::test_env::lock();
+        let saved = std::env::var_os("ZERO_STATE_DB");
+        std::env::set_var("ZERO_STATE_DB", "/nonexistent-int372/state.db");
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        match saved {
+            Some(v) => std::env::set_var("ZERO_STATE_DB", v),
+            None => std::env::remove_var("ZERO_STATE_DB"),
+        }
+        out.unwrap_or_else(|e| std::panic::resume_unwind(e))
+    }
+
+    #[test]
+    fn int372_a_scratch_looking_word_does_not_excuse_another_target() {
+        with_no_state_db(|| {
+            for line in [
+                "rm -rf /tmp/int372-none /int372-victim/v",
+                "rm -rf /tmp/int372-none/ /int372-victim/v",
+                "rm -rf ./target /int372-victim/v",
+                "rm -rf /int372-victim/v # /tmp/",
+                "rm -rf /tmp/../int372-victim/v",
+                "rm -rf /tmp/int372-none engine",
+                "rm -rf target/../../int372-victim",
+            ] {
+                assert!(check(line, "rm").is_some(), "not judged: {line}");
+            }
+            // Unchanged: a target that is really under /tmp or ./target, alone, is not asked.
+            for line in [
+                "rm -rf /tmp/int372-none",
+                "rm -rf /tmp/int372-a /tmp/int372-b",
+                "rm -rf ./target",
+                "rm -rf target/debug",
+            ] {
+                assert!(check(line, "rm").is_none(), "asked: {line}");
+            }
+        });
+    }
+
+    #[test]
+    fn int372_every_measured_spelling_of_a_recursive_delete_is_judged() {
+        with_no_state_db(|| {
+            for (line, word) in [
+                ("rm -r -f /int372-victim/v", "rm"),
+                ("rm --recursive --force /int372-victim/v", "rm"),
+                ("rm -R --force /int372-victim/v", "rm"),
+                ("env rm -rf /int372-victim/v", "env"),
+                ("xargs rm -rf", "xargs"),
+                ("find /int372-victim/v -delete", "find"),
+            ] {
+                assert!(check(line, word).is_some(), "not judged: {line}");
+            }
+            // Unchanged: not a recursive force delete.
+            for (line, word) in [
+                ("rm /int372-victim/file", "rm"),
+                ("rm -f /int372-victim/file", "rm"),
+                ("find /int372-victim -name x", "find"),
+                ("env FOO=1 ls", "env"),
+                ("xargs echo", "xargs"),
+            ] {
+                assert!(check(line, word).is_none(), "asked: {line}");
+            }
+        });
+    }
+
+    #[test]
+    fn int372_a_config_line_with_an_accent_near_byte_40_does_not_panic() {
+        let _env = crate::test_env::lock();
+        let path =
+            std::env::temp_dir().join(format!("nsh-int372-config-{}.nsh", std::process::id()));
+        std::fs::write(&path, format!("{}\u{e9}yyyy\n", "x".repeat(39))).expect("scratch config");
+        let saved = std::env::var_os("NSH_CONFIG");
+        std::env::set_var("NSH_CONFIG", &path);
+        let out = std::panic::catch_unwind(crate::config::validate);
+        match saved {
+            Some(v) => std::env::set_var("NSH_CONFIG", v),
+            None => std::env::remove_var("NSH_CONFIG"),
+        }
+        let _ = std::fs::remove_file(&path);
+        let errors = out.expect("validate panicked").expect("config read");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("unknown directive"), "{errors:?}");
+    }
+
+    #[test]
+    fn int372_export_and_unset_of_a_name_the_environment_refuses_do_not_panic() {
+        let _env = crate::test_env::lock();
+        for line in [
+            "export =x",
+            "export  =x",
+            "export ==",
+            "unset =",
+            "unset A=B",
+        ] {
+            let db = crate::db::StateDb::open_in_memory().expect("in-memory db");
+            let mut e = crate::engine::Engine::new(db, "/tmp".to_string(), Vec::new());
+            let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let t = if line.starts_with("export") {
+                    e.try_export(line)
+                } else {
+                    e.try_unset(line)
+                };
+                t.is_some()
+            }));
+            assert_eq!(taken.ok(), Some(true), "panicked or not taken: {line}");
+            assert_eq!(e.last_exit(), Some(1), "{line}");
+        }
+    }
+}
