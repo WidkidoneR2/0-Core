@@ -267,10 +267,12 @@ pub fn narrate(ctx: &AppContext, version_filter: Option<&str>) -> CoreResult<()>
 
     // Emit event
     let now = chrono::Utc::now().timestamp();
-    let _ = ctx.runtime.db.execute(
-        "INSERT INTO events (domain,action,payload,timestamp) \
-         VALUES ('autobiography','narrated',?1,?2)",
-        rusqlite::params![format!("version:{} goals:{}", display_version, total), now],
+    let _ = crate::domains::events::record(
+        &ctx.runtime.db,
+        "autobiography",
+        "narrated",
+        &format!("version:{display_version} goals:{total}"),
+        now,
     );
 
     Ok(())

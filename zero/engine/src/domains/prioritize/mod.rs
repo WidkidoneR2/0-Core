@@ -363,9 +363,12 @@ pub fn prioritize(ctx: &AppContext) -> CoreResult<()> {
 
     // Emit event
     let now = chrono::Utc::now().timestamp();
-    let _ = ctx.runtime.db.execute(
-        "INSERT INTO events (domain,action,payload,timestamp) VALUES ('prioritize','ranked',?1,?2)",
-        rusqlite::params![format!("{} goals ranked", goals.len()), now],
+    let _ = crate::domains::events::record(
+        &ctx.runtime.db,
+        "prioritize",
+        "ranked",
+        &format!("{} goals ranked", goals.len()),
+        now,
     );
 
     Ok(())

@@ -103,10 +103,7 @@ pub fn scan(ctx: &AppContext) -> CoreResult<()> {
         r#"{{"actor":"core","result":"ok","detail":{{"anomalies":{},"scan":"anomaly"}}}}"#,
         anomalies.len()
     );
-    ctx.runtime.db.execute(
-        "INSERT INTO events (domain, action, payload, timestamp) VALUES ('anomaly', 'scan', ?1, ?2)",
-        rusqlite::params![payload, ts],
-    ).ok();
+    crate::domains::events::record(&ctx.runtime.db, "anomaly", "scan", &payload, ts).ok();
     crate::runtime::write_event_log("anomaly", "scan", &payload, ts);
 
     Ok(())

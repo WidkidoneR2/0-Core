@@ -339,13 +339,7 @@ fn emit_event(ctx: &AppContext, action: &str) {
         r#"{{"actor":"core","result":"ok","detail":{{"command":"deps.{}"}}}}"#,
         action
     );
-    ctx.runtime
-        .db
-        .execute(
-            "INSERT INTO events (domain, action, payload, timestamp) VALUES ('deps', ?1, ?2, ?3)",
-            rusqlite::params![action, payload, ts],
-        )
-        .ok();
+    crate::domains::events::record(&ctx.runtime.db, "deps", action, &payload, ts).ok();
     crate::runtime::write_event_log("deps", action, &payload, ts);
 }
 

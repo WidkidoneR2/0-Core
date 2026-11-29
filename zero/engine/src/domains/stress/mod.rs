@@ -28,9 +28,12 @@ pub fn events(ctx: &AppContext) -> CoreResult<()> {
 
     for i in 0..count {
         let ts = now - (count - i) as i64;
-        let res = ctx.runtime.db.execute(
-            "INSERT INTO events (domain, action, payload, timestamp) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params!["stress", "test", format!("{{\"test_id\":{}}}", i), ts],
+        let res = crate::domains::events::record(
+            &ctx.runtime.db,
+            "stress",
+            "test",
+            &format!("{{\"test_id\":{i}}}"),
+            ts,
         );
         if res.is_err() {
             failed += 1;
@@ -452,10 +455,14 @@ pub fn scenario1(ctx: &AppContext) -> CoreResult<()> {
 
     let now = chrono::Utc::now().timestamp();
     // Inject a degraded health reading into events
-    ctx.runtime.db.execute(
-        "INSERT INTO events (domain, action, payload, timestamp) VALUES ('doctor','run','{\"detail\":{\"health\":72,\"passed\":17,\"total\":23}}',?1)",
-        rusqlite::params![now - 10]
-    ).ok();
+    crate::domains::events::record(
+        &ctx.runtime.db,
+        "doctor",
+        "run",
+        r#"{"detail":{"health":72,"passed":17,"total":23}}"#,
+        now - 10,
+    )
+    .ok();
 
     // Check if predict decline detects it
     let scores: Vec<i64> = {
@@ -531,13 +538,14 @@ pub fn scenario2(ctx: &AppContext) -> CoreResult<()> {
 
     for (i, &h) in declining.iter().enumerate() {
         let ts = now - (declining.len() - i) as i64 * 300;
-        ctx.runtime.db.execute(
-            "INSERT INTO events (domain, action, payload, timestamp) VALUES ('doctor','run',?1,?2)",
-            rusqlite::params![
-                format!("{{\"detail\":{{\"health\":{}}}}}", h),
-                ts
-            ]
-        ).ok();
+        crate::domains::events::record(
+            &ctx.runtime.db,
+            "doctor",
+            "run",
+            &format!("{{\"detail\":{{\"health\":{h}}}}}"),
+            ts,
+        )
+        .ok();
     }
 
     // Check slope

@@ -387,9 +387,6 @@ fn emit_event(ctx: &AppContext, action: &str) {
         r#"{{"actor":"core","result":"ok","detail":{{"command":"bootstrap.{}"}}}}"#,
         action
     );
-    ctx.runtime.db.execute(
-        "INSERT INTO events (domain, action, payload, timestamp) VALUES ('bootstrap', ?1, ?2, ?3)",
-        rusqlite::params![action, payload, ts],
-    ).ok();
+    crate::domains::events::record(&ctx.runtime.db, "bootstrap", action, &payload, ts).ok();
     crate::runtime::write_event_log("bootstrap", action, &payload, ts);
 }

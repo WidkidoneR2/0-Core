@@ -3,7 +3,7 @@ mod bus;
 pub mod signal;
 use crate::app::context::AppContext;
 use crate::capabilities::Capability;
-pub use bus::emit;
+pub use bus::{emit, record, EventWriter};
 extern crate flate2;
 use crate::errors::CoreResult;
 use colored::*;

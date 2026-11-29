@@ -367,10 +367,12 @@ pub fn analyze(ctx: &AppContext, description: &str) -> CoreResult<()> {
         ],
     );
 
-    let _ = ctx.runtime.db.execute(
-        "INSERT INTO events (domain,action,payload,timestamp) \
-         VALUES ('tradeoffs','analyzed',?1,?2)",
-        params![format!("tradeoff:{}", id), now],
+    let _ = crate::domains::events::record(
+        &ctx.runtime.db,
+        "tradeoffs",
+        "analyzed",
+        &format!("tradeoff:{id}"),
+        now,
     );
 
     Ok(())

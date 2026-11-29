@@ -207,9 +207,12 @@ pub fn generate(ctx: &AppContext, goal_id: &str) -> CoreResult<()> {
         plan_id
     );
 
-    let _ = ctx.runtime.db.execute(
-        "INSERT INTO events (domain,action,payload,timestamp) VALUES ('planning','generated',?1,?2)",
-        params![format!("plan:{} goal:{}", plan_id, goal_id), now],
+    let _ = crate::domains::events::record(
+        &ctx.runtime.db,
+        "planning",
+        "generated",
+        &format!("plan:{plan_id} goal:{goal_id}"),
+        now,
     );
 
     Ok(())

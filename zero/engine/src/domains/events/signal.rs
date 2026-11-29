@@ -126,15 +126,45 @@ pub fn emit(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let session_id = std::env::var("NSH_SESSION_ID").ok();
+    insert(
+        db,
+        now,
+        source,
+        kind.as_str(),
+        type_name,
+        payload,
+        intent_id,
+        session_id.as_deref(),
+        caused_by,
+        confidence,
+    )
+    .map_err(|e| format!("emit failed: {}", e))?;
+    Ok(db.last_insert_rowid())
+}
+/// INT-369: the one INSERT INTO events_v2 in Core. emit() validates and stamps the row;
+/// a caller that already has every value (Friday's first speech) writes it here. A None
+/// binds NULL, which is what an omitted intent_id, session_id or caused_by holds.
+#[allow(clippy::too_many_arguments)]
+pub fn insert(
+    db: &rusqlite::Connection,
+    now: i64,
+    source: &str,
+    kind: &str,
+    type_name: &str,
+    payload: &str,
+    intent_id: Option<&str>,
+    session_id: Option<&str>,
+    caused_by: Option<i64>,
+    confidence: f64,
+) -> rusqlite::Result<usize> {
     db.execute(
         "INSERT INTO events_v2 (timestamp, source, kind, type_name, payload, intent_id, session_id, caused_by, confidence)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         rusqlite::params![
-            now, source, kind.as_str(), type_name, payload,
-            intent_id, session_id.as_deref(), caused_by, confidence
+            now, source, kind, type_name, payload,
+            intent_id, session_id, caused_by, confidence
         ],
-    ).map_err(|e| format!("emit failed: {}", e))?;
-    Ok(db.last_insert_rowid())
+    )
 }
 /// Read causality chain for a signal
 pub fn causality_chain(db: &rusqlite::Connection, seq: i64) -> Vec<(i64, String, String, String)> {

@@ -359,7 +359,7 @@ pub fn run(ctx: &AppContext, _preflight: bool) -> CoreResult<Vec<CheckResult>> {
             );
             println!("  No health was recorded and the cached number was removed.");
             let _ = zero_core::paths::write_health(&zero_core::paths::health_status_file(), None);
-            let writer = crate::runtime::EventWriter::new(&ctx.runtime.db);
+            let writer = crate::domains::events::EventWriter::new(&ctx.runtime.db);
             writer.write(
                 "doctor",
                 "run",
@@ -650,7 +650,7 @@ pub fn run(ctx: &AppContext, _preflight: bool) -> CoreResult<Vec<CheckResult>> {
     let _ = zero_core::paths::write_health(&zero_core::paths::health_status_file(), Some(health));
 
     // Event Ledger
-    let writer = crate::runtime::EventWriter::new(&ctx.runtime.db);
+    let writer = crate::domains::events::EventWriter::new(&ctx.runtime.db);
     writer.write(
         "doctor",
         "run",

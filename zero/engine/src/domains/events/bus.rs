@@ -1,6 +1,6 @@
 //! INT-368: the event bus writer is Core's. It was friday::events::emit (INT-251), so every
 //! Core domain that reported an event imported Friday to do it. Friday reads the events
-//! table; it does not own the writer.
+//! table; it does not own the writer. INT-369: the only file in Core that inserts into events.
 use crate::app::context::AppContext;
 use crate::errors::CoreResult;
 
@@ -62,4 +62,98 @@ pub fn emit(
         rusqlite::params![domain, kind, payload, ts, source_tool, corr],
     )?;
     Ok(())
+}
+
+/// INT-369: the four-column insert every other Core writer hand-rolled (bootstrap, deps,
+/// anomaly, security, narrative, tradeoffs, goals, autobiography, planning, prioritize,
+/// stress, EventWriter). domain, action, payload and timestamp only, so source_tool keeps
+/// the table default and correlation_id stays NULL, exactly as those inserts wrote them.
+pub fn record(
+    db: &rusqlite::Connection,
+    domain: &str,
+    action: &str,
+    payload: &str,
+    ts: i64,
+) -> rusqlite::Result<usize> {
+    db.execute(
+        "INSERT INTO events (domain, action, payload, timestamp) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![domain, action, payload, ts],
+    )
+}
+
+// ── Event Writer ─────────────────────────────────────────────────────────────
+// INT-369: moved verbatim from runtime/mod.rs, so the runtime layer imports no domain;
+// its insert is record() above.
+
+pub struct EventWriter<'a> {
+    db: &'a rusqlite::Connection,
+}
+
+impl<'a> EventWriter<'a> {
+    pub fn new(db: &'a rusqlite::Connection) -> Self {
+        Self { db }
+    }
+
+    pub fn write(
+        &self,
+        domain: &str,
+        action: &str,
+        actor: &str,
+        result: &str,
+        payload: Option<&str>,
+    ) {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        let full_payload = match payload {
+            Some(p) => format!(
+                r#"{{"actor":"{}","result":"{}","detail":{}}}"#,
+                actor, result, p
+            ),
+            None => format!(r#"{{"actor":"{}","result":"{}"}}"#, actor, result),
+        };
+
+        record(self.db, domain, action, &full_payload, ts).ok();
+
+        // INT-129 — write to JSONL event log alongside SQLite
+        self.append_jsonl(domain, action, &full_payload, ts);
+    }
+
+    fn append_jsonl(&self, domain: &str, action: &str, payload: &str, ts: i64) {
+        let events_dir = zero_core::paths::events_dir();
+        if !events_dir.exists() && std::fs::create_dir_all(&events_dir).is_err() {
+            return;
+        }
+
+        // Daily rotation — one file per day
+        let date = chrono::DateTime::from_timestamp(ts, 0)
+            .map(|t| t.format("%Y-%m-%d").to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+
+        let log_path = events_dir.join(format!("{}.jsonl", date));
+
+        // Build JSONL line safely
+        let mut line = String::with_capacity(256);
+        line.push_str("{\"ts\":");
+        line.push_str(&ts.to_string());
+        line.push_str(",\"domain\":\"");
+        line.push_str(domain);
+        line.push_str("\",\"action\":\"");
+        line.push_str(action);
+        line.push_str("\",\"payload\":");
+        line.push_str(payload);
+        line.push_str("}\n");
+
+        // Append to file
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            f.write_all(line.as_bytes()).ok();
+        }
+    }
 }

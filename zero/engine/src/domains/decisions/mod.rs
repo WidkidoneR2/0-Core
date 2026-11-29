@@ -6,8 +6,8 @@
 
 use crate::app::context::AppContext;
 use crate::capabilities::Capability;
+use crate::domains::events::EventWriter;
 use crate::errors::CoreResult;
-use crate::runtime::EventWriter;
 use colored::*;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};

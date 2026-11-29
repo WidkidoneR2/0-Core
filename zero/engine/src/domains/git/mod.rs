@@ -92,7 +92,7 @@ pub fn status(ctx: &AppContext) -> CoreResult<()> {
     );
 
     // Event Ledger
-    let writer = crate::runtime::EventWriter::new(&ctx.runtime.db);
+    let writer = crate::domains::events::EventWriter::new(&ctx.runtime.db);
     writer.write(
         "git",
         "status",

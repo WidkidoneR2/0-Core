@@ -1675,10 +1675,17 @@ pub fn voice(ctx: &AppContext) -> Voice {
         let payload = format!(
             "{{\"note\":\"Friday spoke for the first time\",\"confidence\":{confidence:.2}}}"
         );
-        if let Err(err) = db.execute(
-            "INSERT INTO events_v2 (timestamp, source, kind, type_name, payload, confidence)
-             VALUES (?1, 'friday', 'milestone', 'friday_first_speech', ?2, ?3)",
-            rusqlite::params![now, payload, confidence],
+        if let Err(err) = crate::domains::events::signal::insert(
+            db,
+            now,
+            "friday",
+            "milestone",
+            "friday_first_speech",
+            &payload,
+            None,
+            None,
+            None,
+            confidence,
         ) {
             eprintln!("friday: first speech was not recorded in events_v2: {err}");
         }

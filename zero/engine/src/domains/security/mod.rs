@@ -360,7 +360,7 @@ pub fn scan(ctx: &AppContext) -> CoreResult<()> {
     }
 
     // Event Ledger
-    let writer = crate::runtime::EventWriter::new(&ctx.runtime.db);
+    let writer = crate::domains::events::EventWriter::new(&ctx.runtime.db);
     writer.write(
         "security",
         "scan",
@@ -1147,10 +1147,7 @@ pub fn simulate(ctx: &AppContext, patch: &str) -> CoreResult<()> {
         r#"{{"actor":"core","result":"ok","detail":{{"patch":"{}","command":"security.simulate"}}}}"#,
         patch
     );
-    ctx.runtime.db.execute(
-        "INSERT INTO events (domain, action, payload, timestamp) VALUES ('security', 'simulate', ?1, ?2)",
-        rusqlite::params![payload, ts],
-    ).ok();
+    crate::domains::events::record(&ctx.runtime.db, "security", "simulate", &payload, ts).ok();
     crate::runtime::write_event_log("security", "simulate", &payload, ts);
 
     Ok(())

@@ -210,10 +210,7 @@ fn full_narrative(ctx: &AppContext, since: Option<&str>) -> CoreResult<()> {
         r#"{{"actor":"core","result":"ok","detail":{{"command":"narrative","since":"{}"}}}}"#,
         since.unwrap_or("beginning")
     );
-    ctx.runtime.db.execute(
-        "INSERT INTO events (domain, action, payload, timestamp) VALUES ('narrative', 'run', ?1, ?2)",
-        rusqlite::params![payload, ts],
-    ).ok();
+    crate::domains::events::record(&ctx.runtime.db, "narrative", "run", &payload, ts).ok();
     crate::runtime::write_event_log("narrative", "run", &payload, ts);
 
     Ok(())

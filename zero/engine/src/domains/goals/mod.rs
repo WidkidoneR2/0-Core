@@ -171,9 +171,12 @@ pub fn accept(ctx: &AppContext, id: &str) -> CoreResult<()> {
     println!("  Goal accepted: {}", id);
     println!("  Title: {}", title);
     println!("  Plan:  {}", plan);
-    let _ = ctx.runtime.db.execute(
-        "INSERT INTO events (domain,action,payload,timestamp) VALUES ('goals','accepted',?1,?2)",
-        params![format!("goal:{}", id), now],
+    let _ = crate::domains::events::record(
+        &ctx.runtime.db,
+        "goals",
+        "accepted",
+        &format!("goal:{id}"),
+        now,
     );
     Ok(())
 }
