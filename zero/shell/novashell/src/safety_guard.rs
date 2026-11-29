@@ -128,15 +128,15 @@ pub fn check(cmd: &str, first_word: &str) -> Option<String> {
     }
 
     // rm -rf on non-temp paths -- high risk
-    if first_word == "rm" && (lower.contains("-rf") || lower.contains("-fr")) {
-        let safe_targets = ["/tmp/", "/tmp ", "target/", "./target"];
-        let is_safe_target = safe_targets.iter().any(|t| cmd.contains(t));
-        if !is_safe_target {
-            return Some(format!(
-                "Destructive remove: {}",
-                trimmed.chars().take(60).collect::<String>()
-            ));
-        }
+    // INT-372: judged per target. The scratch escape was any "/tmp/", "/tmp ", "target/" or
+    // "./target" anywhere in the line, so `rm -rf /tmp/x /real/dir` and `rm -rf /real/dir # /tmp/`
+    // passed. Now every target must resolve under /tmp or a target dir, and `rm -r -f`,
+    // `rm --recursive --force`, `env rm -rf`, `xargs rm -rf` and `find -delete` are read too.
+    if recursive_delete_is_risky(cmd, first_word) {
+        return Some(format!(
+            "Destructive remove: {}",
+            trimmed.chars().take(60).collect::<String>()
+        ));
     }
 
     // SQL DROP TABLE -- only trigger when running sqlite3 directly
@@ -200,6 +200,375 @@ pub fn check(cmd: &str, first_word: &str) -> Option<String> {
     }
 
     None
+}
+
+// -- INT-372: a recursive force delete, judged by what it would remove ----------------------
+//
+// THE WORD STILL ARRIVES DERIVED, as the note in check() says: first_word comes from the caller.
+// What is new is that the ARGUMENTS of a recursive delete are read as words, with the canonical tokenizer
+// (commands::tokenize) on the first simple command (simple_commands_in), because a substring
+// of the line cannot say which target a "/tmp/" belongs to. Nothing else here tokenizes.
+
+/// INT-372: true when an rm argument vector asks for recursive and force, gathered across
+/// arguments. Moved here from exec.rs blocks_catastrophic_rm so the guard and preexec read
+/// flags one way. A long option may be any prefix GNU rm accepts (`--rec`, `--for`).
+pub(crate) fn rm_is_recursive_force(args: &[String]) -> bool {
+    let mut recursive = false;
+    let mut force = false;
+    for arg in args {
+        // A flag-shaped argument only. `--` ends option parsing, and a bare `-` is stdin.
+        if !arg.starts_with('-') || arg == "--" || arg == "-" {
+            continue;
+        }
+        // SHORT options are a bundle of letters; LONG options are a name. Scanning letters in a
+        // long option would make `--verbose` (it has an r) read as recursive.
+        if let Some(name) = arg.strip_prefix("--") {
+            let name = name.split('=').next().unwrap_or(name);
+            recursive |= !name.is_empty() && "recursive".starts_with(name);
+            force |= !name.is_empty() && "force".starts_with(name);
+        } else {
+            let letters = arg.trim_start_matches('-');
+            recursive |= letters.contains('r') || letters.contains('R');
+            force |= letters.contains('f');
+        }
+    }
+    recursive && force
+}
+
+/// INT-372: the operands of an rm argument vector: every word that is not an option, and
+/// every word after `--`.
+pub(crate) fn rm_operands(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut options_done = false;
+    for a in args {
+        if !options_done && a == "--" {
+            options_done = true;
+        } else if options_done || !a.starts_with('-') || a == "-" {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
+/// INT-372: where an operand points. `lexical` is the path with `.` and `..` folded;
+/// `canonical` is what the kernel would reach: the parent resolved through symlinks, then the
+/// last name (an rm of a symlink removes the link), or the whole path for a trailing `/`.
+pub(crate) struct Resolved {
+    pub lexical: std::path::PathBuf,
+    pub canonical: std::path::PathBuf,
+}
+
+/// INT-372: resolve one operand the way the command would: `~` and `~/` from HOME, a relative
+/// path against `cwd`. `literal` is true when the word is already expanded (preexec's argv).
+/// When it is not (the guard reads the line as typed), a word whose meaning only the shell
+/// knows -- a `$`, a backquote, a backslash, a brace, `~user`, or a glob before the last
+/// name -- is None: unknown, never scratch.
+pub(crate) fn resolve_operand(
+    op: &str,
+    cwd: &std::path::Path,
+    home: Option<&std::path::Path>,
+    literal: bool,
+) -> Option<Resolved> {
+    use std::path::{Component, Path, PathBuf};
+    if op.is_empty() {
+        return None;
+    }
+    if !literal {
+        if op.contains(['$', '`', '\\', '{', '}']) {
+            return None;
+        }
+        let names: Vec<&str> = op.split('/').collect();
+        if names[..names.len() - 1]
+            .iter()
+            .any(|n| n.contains(['*', '?', '[']))
+        {
+            return None;
+        }
+    }
+    let path = if op == "~" {
+        home?.to_path_buf()
+    } else if let Some(rest) = op.strip_prefix("~/") {
+        home?.join(rest)
+    } else if op.starts_with('~') && !literal {
+        return None;
+    } else {
+        PathBuf::from(op)
+    };
+    let joined = if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    };
+    let mut lexical = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            Component::CurDir => {}
+            other => lexical.push(other.as_os_str()),
+        }
+    }
+    let last = Path::new(op).components().next_back();
+    let whole = op.ends_with('/') || matches!(last, Some(Component::ParentDir | Component::CurDir));
+    let canonical = if whole {
+        std::fs::canonicalize(&joined).ok()
+    } else {
+        joined
+            .parent()
+            .zip(joined.file_name())
+            .and_then(|(dir, name)| std::fs::canonicalize(dir).ok().map(|d| d.join(name)))
+    }
+    .unwrap_or_else(|| lexical.clone());
+    Some(Resolved { lexical, canonical })
+}
+
+/// INT-372: the old escape, per target. A target is scratch when it is SPELLED the way the old
+/// line check accepted ("/tmp/" or a name ending in "/tmp"; "target/" or "./target") AND it
+/// resolves there: strictly under /tmp, or at or under a directory named `target`. So no
+/// target is excused that main asked about, and a spelling that resolves elsewhere
+/// (`./tmp/x`, `target/../src`, `/tmp/../home`) is no longer excused.
+fn is_scratch(op: &str, r: &Resolved) -> bool {
+    let tmp = std::path::Path::new("/tmp");
+    let tmp_canonical = std::fs::canonicalize(tmp).unwrap_or_else(|_| tmp.to_path_buf());
+    let under_tmp = (op.contains("/tmp/") || op.ends_with("/tmp"))
+        && r.canonical.starts_with(&tmp_canonical)
+        && r.canonical != tmp_canonical;
+    let in_target = (op.contains("target/") || op.starts_with("./target"))
+        && r.canonical.components().any(|c| c.as_os_str() == "target");
+    under_tmp || in_target
+}
+
+/// INT-372: true when there is at least one target and every target is scratch.
+fn all_scratch(operands: &[String], cwd: Option<&std::path::Path>) -> bool {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    !operands.is_empty()
+        && operands.iter().all(|op| {
+            let op_cwd = match cwd {
+                Some(c) => c,
+                // No known directory: only an absolute path can be judged.
+                None if op.starts_with('/') => std::path::Path::new("/"),
+                None => return false,
+            };
+            resolve_operand(op, op_cwd, home.as_deref(), false).is_some_and(|r| is_scratch(op, &r))
+        })
+}
+
+/// INT-372: the line with an unquoted `#` comment removed. A `#` starts a comment only at the
+/// start of a word, as in sh; inside quotes or a word (`a#b`) it is text.
+fn strip_comment(line: &str) -> String {
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    let mut word_start = true;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' && q == '"' {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            } else if c == q {
+                quote = None;
+            }
+            word_start = false;
+            continue;
+        }
+        if c == '#' && word_start {
+            break;
+        }
+        out.push(c);
+        if c == '\\' {
+            if let Some(n) = chars.next() {
+                out.push(n);
+            }
+            word_start = false;
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            quote = Some(c);
+        }
+        word_start = c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')');
+    }
+    out
+}
+
+/// INT-372: the words of the first simple command of `line`, comment removed, with leading
+/// `NAME=value` words and redirects (`>f`, `2> f`, `<f`) taken out.
+fn first_command_words(line: &str) -> Vec<String> {
+    let text = strip_comment(&line.replace('\t', " "));
+    let first = crate::simple_commands_in(&text)
+        .into_iter()
+        .next()
+        .map(|(t, _)| t)
+        .unwrap_or(text);
+    let mut words = Vec::new();
+    let mut skip_next = false;
+    for w in crate::commands::tokenize(&first) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        let op = w.trim_start_matches(|c: char| c.is_ascii_digit());
+        let op = op.strip_prefix('&').unwrap_or(op);
+        if op.starts_with(['<', '>']) {
+            // `>` alone takes the next word as its file; `>f` carries it.
+            skip_next = op.trim_start_matches(['<', '>', '&', '|']).is_empty();
+            continue;
+        }
+        let assignment = words.is_empty()
+            && w.split_once('=').is_some_and(|(n, _)| {
+                !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+        if !assignment {
+            words.push(w);
+        }
+    }
+    words
+}
+
+/// INT-372: the base name a command word runs, the way main.rs policy_identity reads it.
+fn base_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// INT-372: does this line run a recursive force delete that is not wholly scratch?
+/// `first_word` is the caller's policy identity of the line's command word.
+fn recursive_delete_is_risky(cmd: &str, first_word: &str) -> bool {
+    if !matches!(first_word, "rm" | "env" | "xargs" | "find") {
+        return false;
+    }
+    let words = first_command_words(cmd);
+    let cwd = std::env::current_dir().ok();
+    // words[0] is the command word; when it cannot be found, fall back to the old reading.
+    let Some(rest) = words.split_first().map(|(_, r)| r) else {
+        let lower = cmd.to_lowercase();
+        return first_word == "rm" && (lower.contains("-rf") || lower.contains("-fr"));
+    };
+    // The old substring test, on this command's own words: a later `; rm -rf` is judged as
+    // its own segment.
+    let lower = rest.join(" ").to_lowercase();
+    match first_word {
+        "rm" => {
+            // The old substring test is kept beside the flag reading, so nothing main asked
+            // about stops being asked.
+            let rf = rm_is_recursive_force(rest) || lower.contains("-rf") || lower.contains("-fr");
+            rf && !all_scratch(&rm_operands(rest), cwd.as_deref())
+        }
+        "env" => {
+            // env [-i] [-0] [-v] [-u NAME] [-C DIR] [-S STRING] [NAME=value]... rm ...
+            // -C moves the directory, so relative targets are unknown; -S splits its string
+            // into the words that run. Any other option is skipped and also makes relative
+            // targets unknown.
+            let mut list: Vec<String> = rest.to_vec();
+            let mut i = 0;
+            let mut plain = true;
+            while let Some(w) = list.get(i).cloned() {
+                let split = if w == "-S" || w == "--split-string" {
+                    list.get(i + 1).cloned().map(|s| (s, i + 2))
+                } else if let Some(s) = w.strip_prefix("--split-string=") {
+                    Some((s.to_string(), i + 1))
+                } else if w.starts_with("-S") && w.len() > 2 {
+                    Some((w[2..].to_string(), i + 1))
+                } else {
+                    None
+                };
+                if let Some((text, next)) = split {
+                    let mut words = crate::commands::tokenize(&text);
+                    words.extend(list.get(next..).unwrap_or_default().iter().cloned());
+                    list = words;
+                    i = 0;
+                    plain = false;
+                    continue;
+                }
+                if matches!(w.as_str(), "-u" | "--unset" | "-C" | "--chdir") {
+                    plain &= w == "-u" || w == "--unset";
+                    i += 2;
+                    continue;
+                }
+                let assignment = w
+                    .split_once('=')
+                    .is_some_and(|(n, _)| !n.is_empty() && !n.starts_with('-'));
+                if assignment || w == "-" {
+                    i += 1;
+                    continue;
+                }
+                if w.starts_with('-') {
+                    let known = matches!(
+                        w.as_str(),
+                        "-i" | "-0" | "-v" | "--ignore-environment" | "--null" | "--debug"
+                    ) || w.starts_with("--unset=")
+                        || (w.starts_with("-u") && w.len() > 2);
+                    plain &= known;
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            match list.get(i) {
+                Some(w) if base_name(w) == "rm" => {
+                    let args = &list[i + 1..];
+                    rm_is_recursive_force(args)
+                        && !all_scratch(
+                            &rm_operands(args),
+                            if plain { cwd.as_deref() } else { None },
+                        )
+                }
+                _ => false,
+            }
+        }
+        "xargs" => {
+            // xargs adds words read from stdin, so the targets are never known here.
+            let mut i = 0;
+            while let Some(w) = rest.get(i) {
+                if !w.starts_with('-') {
+                    break;
+                }
+                let takes_next = matches!(
+                    w.as_str(),
+                    "-a" | "-d" | "-E" | "-I" | "-L" | "-n" | "-P" | "-s"
+                );
+                i += if takes_next { 2 } else { 1 };
+            }
+            match rest.get(i) {
+                Some(w) if base_name(w) == "rm" => rm_is_recursive_force(&rest[i + 1..]),
+                _ => false,
+            }
+        }
+        _ => {
+            // find [-H|-L|-P] [-D x] [-Olevel] [start...] expression. It deletes with -delete,
+            // or with -exec/-execdir/-ok/-okdir running a recursive force rm. The starts are
+            // the targets, `.` when none is given.
+            let mut i = 0;
+            while let Some(w) = rest.get(i) {
+                match w.as_str() {
+                    "-H" | "-L" | "-P" => i += 1,
+                    "-D" => i += 2,
+                    o if o.starts_with("-O") => i += 1,
+                    _ => break,
+                }
+            }
+            let mut starts = Vec::new();
+            while let Some(w) = rest.get(i) {
+                if w.starts_with('-') || w == "(" || w == "!" || w == "," {
+                    break;
+                }
+                starts.push(w.clone());
+                i += 1;
+            }
+            let expr = &rest[i..];
+            let deletes = expr.iter().enumerate().any(|(k, w)| {
+                w == "-delete"
+                    || (matches!(w.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")
+                        && expr.get(k + 1).is_some_and(|c| base_name(c) == "rm")
+                        && rm_is_recursive_force(&expr[k + 2..]))
+            });
+            if starts.is_empty() {
+                starts.push(".".to_string());
+            }
+            deletes && !all_scratch(&starts, cwd.as_deref())
+        }
+    }
 }
 
 /// INT-134: read the user-managed guard allow/deny list from state.db.
@@ -384,10 +753,18 @@ mod sudo_rule_tests {
 
 #[cfg(test)]
 mod int372 {
-    //! INT-372: nsh safety, truth-pass findings 1 to 4 (finding 5 is proved at G3: preexec reads
-    //! the real stdin, which a unit test cannot hand it without hanging). Each test fails on main
-    //! 6cff549c and passes with the fix.
-    use super::check;
+    //! INT-372: nsh safety, truth-pass findings 1 to 5. The first four tests were G1 and fail on
+    //! main 6cff549c; the rest test the helpers G2 adds. The -c DELETE refusal is tested on its
+    //! pure part in exec.rs and proved end to end at G3: preexec reads the real stdin.
+    use super::{
+        check, first_command_words, is_scratch, resolve_operand, rm_is_recursive_force,
+        rm_operands, strip_comment,
+    };
+    use std::path::{Path, PathBuf};
+
+    fn words(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
 
     /// check() reads the guard allow and deny lists from state.db first. A ZERO_STATE_DB that
     /// does not exist makes both lookups answer "could not read" (open_at refuses an absent file
@@ -498,5 +875,134 @@ mod int372 {
             assert_eq!(taken.ok(), Some(true), "panicked or not taken: {line}");
             assert_eq!(e.last_exit(), Some(1), "{line}");
         }
+    }
+
+    #[test]
+    fn int372_rm_flags_and_operands_are_read_as_words() {
+        for args in [
+            &["-rf"][..],
+            &["-r", "-f"],
+            &["-fR"],
+            &["--recursive", "--force"],
+            &["--rec", "--for"],
+            &["-R", "--force"],
+        ] {
+            assert!(rm_is_recursive_force(&words(args)), "{args:?}");
+        }
+        for args in [
+            &["-f"][..],
+            &["-r"],
+            &["--verbose", "--force"],
+            &["--", "x"],
+        ] {
+            assert!(!rm_is_recursive_force(&words(args)), "{args:?}");
+        }
+        assert_eq!(
+            rm_operands(&words(&["-rf", "a", "--", "-b", "-"])),
+            words(&["a", "-b", "-"])
+        );
+    }
+
+    #[test]
+    fn int372_an_operand_resolves_the_way_the_kernel_does() {
+        let base = std::env::temp_dir().join(format!("nsh-int372-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("real/inner")).expect("scratch");
+        std::os::unix::fs::symlink(base.join("real/inner"), base.join("link")).expect("link");
+        let canon = std::fs::canonicalize(&base).expect("canon");
+        let r = resolve_operand("link/../x", &base, None, true).expect("resolves");
+        assert_eq!(r.lexical, base.join("x"));
+        assert_eq!(r.canonical, canon.join("real/x"));
+        let r = resolve_operand("link", &base, None, true).expect("resolves");
+        assert_eq!(r.canonical, canon.join("link"));
+        let r = resolve_operand("link/", &base, None, true).expect("resolves");
+        assert_eq!(r.canonical, canon.join("real/inner"));
+        let home = Path::new("/int372-home");
+        let r = resolve_operand("~/a", &base, Some(home), false).expect("resolves");
+        assert_eq!(r.lexical, PathBuf::from("/int372-home/a"));
+        for unknown in [
+            "$X/a",
+            "`pwd`",
+            "a\\b",
+            "/tmp/{a,b}",
+            "/tmp/*/../a",
+            "~bob/a",
+        ] {
+            assert!(
+                resolve_operand(unknown, &base, Some(home), false).is_none(),
+                "{unknown}"
+            );
+        }
+        assert!(resolve_operand("/tmp/a*", &base, None, false).is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn int372_scratch_is_where_a_target_resolves_not_how_it_is_spelled() {
+        let at = |op: &str, cwd: &str| {
+            let r = resolve_operand(op, Path::new(cwd), None, false).expect("resolves");
+            is_scratch(op, &r)
+        };
+        assert!(at("/tmp/int372-none", "/"));
+        assert!(at("/tmp/int372-none/", "/"));
+        assert!(at("target/debug", "/int372-w"));
+        assert!(at("./target", "/int372-w"));
+        assert!(!at("/tmp", "/"));
+        assert!(!at("./tmp/x", "/int372-w"));
+        assert!(!at("/tmp/../int372-victim", "/"));
+        assert!(!at("target/../src", "/int372-w"));
+        assert!(!at("./targetx", "/int372-w"));
+        // A symlink in /tmp that points elsewhere: the link itself is scratch, its contents
+        // (a trailing slash) and a path through it are not.
+        let link = PathBuf::from(format!("/tmp/nsh-int372-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        let away = std::env::current_dir().expect("cwd");
+        std::os::unix::fs::symlink(&away, &link).expect("link");
+        let l = link.display().to_string();
+        assert!(at(&l, "/"));
+        assert!(!at(&format!("{l}/"), "/"));
+        assert!(!at(&format!("{l}/../x"), "/"));
+        let _ = std::fs::remove_file(&link);
+    }
+
+    #[test]
+    fn int372_a_comment_redirect_or_later_command_is_not_a_target() {
+        assert_eq!(strip_comment("rm -rf a # /tmp/"), "rm -rf a ");
+        assert_eq!(strip_comment("echo '#x' a#b # c"), "echo '#x' a#b ");
+        assert_eq!(
+            first_command_words("FOO=1 rm -rf a 2> /tmp/x b >/tmp/y; rm -rf /tmp/z"),
+            words(&["rm", "-rf", "a", "b"])
+        );
+    }
+
+    #[test]
+    fn int372_find_env_and_xargs_are_judged_by_the_rm_or_delete_they_run() {
+        with_no_state_db(|| {
+            for (line, word) in [
+                ("find /int372-victim -exec rm -rf {} +", "find"),
+                ("find . -name y -delete", "find"),
+                ("env -C /tmp rm -rf x", "env"),
+                ("env FOO=1 /bin/rm -rf /int372-victim", "env"),
+                ("env -u HOME rm --recursive --force /int372-victim", "env"),
+                ("env -S 'rm -rf' /int372-victim", "env"),
+                ("xargs -0 -n 1 rm -rf", "xargs"),
+                ("xargs -I {} /bin/rm -r -f {}", "xargs"),
+            ] {
+                assert!(check(line, word).is_some(), "not judged: {line}");
+            }
+            for (line, word) in [
+                ("find /tmp/int372-none -delete", "find"),
+                ("find /tmp/int372-none -exec rm -rf {} +", "find"),
+                ("find /int372-victim -exec rm {} +", "find"),
+                ("env -i rm -rf /tmp/int372-none", "env"),
+                ("env -C /int372-w rm -rf /tmp/int372-none", "env"),
+                ("xargs -I {} echo {}", "xargs"),
+                // The door reads the first command; a later `; rm -rf` is judged as its own
+                // segment by guard_segment, as on main.
+                ("rm x; rm -rf /int372-victim", "rm"),
+            ] {
+                assert!(check(line, word).is_none(), "asked: {line}");
+            }
+        });
     }
 }

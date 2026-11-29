@@ -291,24 +291,36 @@ fn preexec(ctx: &ExecContext, rules: &[BeforeRunRule]) -> Option<String> {
     // that happens to apply under the same condition, and it depends on zero_core::paths and the
     // filesystem -- folding it into the predicate above would make that predicate impure and
     // environment-dependent, which is the wrong trade for the thing it protects.
-    if cmd == "rm" {
-        let expanded_lower = expanded.to_lowercase();
-        if expanded_lower.contains("-rf") || expanded_lower.contains("-fr") {
-            // Block rm -rf on core source directories
-            // ⚠️ INT-230: `core_src` was unwrap_or_default(), so on a machine
-            // without 0-Core it was the EMPTY STRING -- and every string
-            // contains the empty string, so this guard BLOCKED EVERY rm -rf and
-            // named '' as the thing it was protecting. A protected list must
-            // hold paths that EXIST; an absent one is not an entry.
-            let guarded = crate::core_integration::rm_guarded_dirs();
-            for protected in guarded.iter().map(|s| s.as_str()) {
-                if expanded.contains(protected) {
-                    return Some(format!(
-                        "🛡  Blocked: rm -rf on repo source '{}' — use git to manage removals",
-                        protected
-                    ));
-                }
-            }
+    // INT-372: one reading of "is this a recursive force rm" for rules 1b and 4: the flags as
+    // argv (`-r -f` and `--recursive --force` count), plus the old substring test so nothing
+    // main asked about stops being asked. Every operand is resolved against ctx.cwd and HOME,
+    // the way rm will see it.
+    let expanded_lower = expanded.to_lowercase();
+    let recursive_force = runs_rm(ctx)
+        && (crate::safety_guard::rm_is_recursive_force(&ctx.args)
+            || expanded_lower.contains("-rf")
+            || expanded_lower.contains("-fr"));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let resolved: Vec<crate::safety_guard::Resolved> = if recursive_force {
+        crate::safety_guard::rm_operands(&ctx.args)
+            .iter()
+            .filter_map(|op| {
+                crate::safety_guard::resolve_operand(op, &ctx.cwd, home.as_deref(), true)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if recursive_force {
+        // Block rm -rf on core source directories
+        // ⚠️ INT-230: `core_src` was unwrap_or_default(), so on a machine
+        // without 0-Core it was the EMPTY STRING -- and every string
+        // contains the empty string, so this guard BLOCKED EVERY rm -rf and
+        // named '' as the thing it was protecting. A protected list must
+        // hold paths that EXIST; an absent one is not an entry.
+        let guarded = crate::core_integration::rm_guarded_dirs();
+        if let Some(reason) = repo_source_block(expanded, &resolved, &guarded) {
+            return Some(reason);
         }
     }
     // -- Safety Rule 3: hand-installing over a deployed binary ---------------
@@ -369,23 +381,21 @@ fn preexec(ctx: &ExecContext, rules: &[BeforeRunRule]) -> Option<String> {
     }
 
     // ── Safety Rule 4: Smarter DELETE confirmation for rm -rf (INT-194) ──────
-    if cmd == "rm" {
-        let expanded_lower = expanded.to_lowercase();
-        if expanded_lower.contains("-rf") || expanded_lower.contains("-fr") {
-            let target = ctx
-                .args
-                .iter()
-                .find(|a| !a.starts_with('-'))
-                .map(|s| s.as_str())
-                .unwrap_or(".");
-            let expanded = if target.starts_with("~/") {
-                let home = std::env::var("HOME").unwrap_or_default();
-                target.replacen("~/", &format!("{}/", home), 1)
-            } else {
-                target.to_string()
-            };
-            let path = std::path::Path::new(&expanded);
-            if path.exists() {
+    // INT-372: every operand that exists is shown and covered by the one DELETE; this read the
+    // first operand only, and only when it existed, so `rm -rf /tmp/none /real/dir` was never
+    // asked. With no operand it still looks at `.`, as before.
+    if recursive_force {
+        let targets = delete_targets(ctx, &resolved);
+        if !targets.is_empty() {
+            // INT-372: `-c` NEVER ASKS, the rule challenge_gate already keeps. This prompt read
+            // the caller's stdin, so `echo DELETE | nsh -c "rm -rf dir"` answered it.
+            if let Some(reason) = refuse_delete_on_dash_c(
+                &targets,
+                crate::IS_DASH_C.load(std::sync::atomic::Ordering::SeqCst),
+            ) {
+                return Some(reason);
+            }
+            for path in &targets {
                 let mut file_count: u64 = 0;
                 let mut total_bytes: u64 = 0;
                 let mut newest_file = String::new();
@@ -416,7 +426,11 @@ fn preexec(ctx: &ExecContext, rules: &[BeforeRunRule]) -> Option<String> {
                     format!("{:.1} KB", total_bytes as f64 / 1024.0)
                 };
                 println!();
-                println!("  {} {}", "⚠️ ".normal(), expanded.bright_red());
+                println!(
+                    "  {} {}",
+                    "⚠️ ".normal(),
+                    path.display().to_string().bright_red()
+                );
                 println!(
                     "  {} {} files, {}",
                     "→".bright_yellow(),
@@ -430,27 +444,76 @@ fn preexec(ctx: &ExecContext, rules: &[BeforeRunRule]) -> Option<String> {
                         newest_file.bright_white()
                     );
                 }
-                println!(
-                    "  {} Type {} to confirm, or Ctrl+C to cancel",
-                    "→".bright_yellow(),
-                    "DELETE".bright_red().bold()
-                );
-                println!();
-                use std::io::BufRead;
-                let stdin = std::io::stdin();
-                let input = stdin
-                    .lock()
-                    .lines()
-                    .next()
-                    .and_then(|l| l.ok())
-                    .unwrap_or_default();
-                if input.trim() != "DELETE" {
-                    return Some("🛡  Cancelled — type DELETE exactly to confirm".to_string());
-                }
+            }
+            println!(
+                "  {} Type {} to confirm, or Ctrl+C to cancel",
+                "→".bright_yellow(),
+                "DELETE".bright_red().bold()
+            );
+            println!();
+            use std::io::BufRead;
+            let stdin = std::io::stdin();
+            let input = stdin
+                .lock()
+                .lines()
+                .next()
+                .and_then(|l| l.ok())
+                .unwrap_or_default();
+            if input.trim() != "DELETE" {
+                return Some("🛡  Cancelled — type DELETE exactly to confirm".to_string());
             }
         }
     }
     None
+}
+
+/// INT-372: Safety Rule 1b's answer. A protected dir named anywhere in the executed text
+/// (the check main had), or an operand at or under a protected dir, as written or through a
+/// symlink. The text match alone missed a relative path: `cd zero && rm -rf engine`.
+fn repo_source_block(
+    expanded: &str,
+    resolved: &[crate::safety_guard::Resolved],
+    guarded: &[String],
+) -> Option<String> {
+    for protected in guarded.iter().map(|s| s.as_str()) {
+        let p = std::path::Path::new(protected);
+        let p_canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let hit = expanded.contains(protected)
+            || resolved
+                .iter()
+                .any(|r| r.lexical.starts_with(p) || r.canonical.starts_with(&p_canonical));
+        if hit {
+            return Some(format!(
+                "🛡  Blocked: rm -rf on repo source '{}' — use git to manage removals",
+                protected
+            ));
+        }
+    }
+    None
+}
+
+/// INT-372: what Safety Rule 4 asks about: every operand that exists (a symlink counts as
+/// itself), or the working directory when there is no operand, as before.
+fn delete_targets(ctx: &ExecContext, resolved: &[crate::safety_guard::Resolved]) -> Vec<PathBuf> {
+    let mut targets: Vec<PathBuf> = resolved.iter().map(|r| r.lexical.clone()).collect();
+    if crate::safety_guard::rm_operands(&ctx.args).is_empty() {
+        targets.push(ctx.cwd.clone());
+    }
+    targets.retain(|p| p.symlink_metadata().is_ok());
+    targets
+}
+
+/// INT-372: on `-c` the DELETE question is refused, never asked: stdin there belongs to the
+/// caller. None means ask (the interactive door) or nothing to ask about.
+fn refuse_delete_on_dash_c(targets: &[PathBuf], dash_c: bool) -> Option<String> {
+    if !dash_c || targets.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = targets.iter().map(|p| p.display().to_string()).collect();
+    Some(format!(
+        "Refused: rm -rf of {} needs DELETE typed at an interactive prompt; `-c` has no one to ask",
+        shown.join(", ")
+    ))
 }
 
 /// Postexec hook — runs after every command
@@ -1393,6 +1456,14 @@ pub fn try_execute_spine_source(
     }
 }
 
+/// INT-372: true when this command runs rm, read by base name the way the guard's
+/// policy_identity reads it: `rm`, `/bin/rm` and `/usr/bin/rm` are one command. Before this,
+/// preexec matched `rm` only, so `/bin/rm -rf` met none of the rm rules here.
+fn runs_rm(ctx: &ExecContext) -> bool {
+    let cmd = ctx.cmd.to_lowercase();
+    cmd.rsplit('/').next() == Some("rm")
+}
+
 /// INT-191: catastrophic `rm -rf` protection, evaluated over the EXECUTION CONTEXT.
 ///
 /// ⚠️ THE SIGNATURE IS THE POINT. A `(cmd: &str, expanded: &str)` helper would be purer and would
@@ -1409,7 +1480,8 @@ pub fn try_execute_spine_source(
 /// briefly during the endpoint split, compiled cleanly, and was caught by audit rather than by a
 /// test -- which is why it has one now.
 fn blocks_catastrophic_rm(ctx: &ExecContext) -> Option<String> {
-    if ctx.cmd.to_lowercase() != "rm" {
+    // INT-372: by base name, so `/bin/rm -rf /home` meets the same block as `rm -rf /home`.
+    if !runs_rm(ctx) {
         return None;
     }
     // INT-169 blocker 2 / INT-196: STRUCTURE, NOT TEXT. This predicate used to read
@@ -1425,29 +1497,9 @@ fn blocks_catastrophic_rm(ctx: &ExecContext) -> Option<String> {
     //
     // Reading `args` fixes both and makes the rule independent of whitespace, quoting, ordering,
     // and any future textual form of `expanded`.
-    let mut recursive = false;
-    let mut force = false;
-    for arg in &ctx.args {
-        // A flag-shaped argument only. `--` ends option parsing, and a bare `-` is stdin.
-        if !arg.starts_with('-') || arg == "--" || arg == "-" {
-            continue;
-        }
-        // ⚠️ SHORT options are a BUNDLE OF LETTERS; LONG options are a NAME. Scanning letters in
-        // a long option makes its spelling matter: `--verbose` contains an `r`, so
-        // `rm --verbose --force /home` would block a command that requested nothing recursive.
-        // A false positive in a guard is its own damage -- it teaches people to distrust the block.
-        if let Some(name) = arg.strip_prefix("--") {
-            let name = name.split('=').next().unwrap_or(name);
-            recursive |= name == "recursive";
-            force |= name == "force";
-        } else {
-            let letters = arg.trim_start_matches('-');
-            recursive |= letters.contains('r') || letters.contains('R');
-            force |= letters.contains('f');
-        }
-    }
-    // Both, gathered ACROSS arguments -- `-rf`, `-fr`, `-rRfF` and `-r -f` are the same command.
-    if !recursive || !force {
+    // INT-372: the flag reading moved to safety_guard::rm_is_recursive_force, so the guard
+    // and preexec read `-rf`, `-r -f`, `-rRfF` and `--recursive --force` one way.
+    if !crate::safety_guard::rm_is_recursive_force(&ctx.args) {
         return None;
     }
     // Absolute block -- these targets are never safe
@@ -1831,5 +1883,102 @@ mod execution_id_tests {
         assert_eq!(session_id(), session_id());
         assert!(!session_id().is_empty());
         assert!(session_id().contains('-'), "expected pid-nanos shape");
+    }
+}
+
+#[cfg(test)]
+mod int372 {
+    //! INT-372 G2: preexec's rm rules read every operand, by base name, and `-c` never asks.
+    use super::{
+        blocks_catastrophic_rm, delete_targets, refuse_delete_on_dash_c, repo_source_block,
+        ExecContext,
+    };
+    use crate::safety_guard::resolve_operand;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    fn ctx(argv: &[&str], cwd: &Path) -> ExecContext {
+        ExecContext {
+            raw: argv.join(" "),
+            expanded: argv.join(" "),
+            cmd: argv.first().copied().unwrap_or_default().to_string(),
+            args: argv.iter().skip(1).map(|s| s.to_string()).collect(),
+            cwd: cwd.to_path_buf(),
+            intent: None,
+            timestamp: SystemTime::now(),
+            execution_id: 1,
+            session_id: "test",
+            in_pipeline: false,
+        }
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("nsh-int372-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("scratch");
+        base
+    }
+
+    #[test]
+    fn int372_a_relative_target_in_repo_source_is_blocked() {
+        let base = scratch("repo");
+        let zero = base.join("0-core/zero");
+        std::fs::create_dir_all(zero.join("engine")).expect("tree");
+        std::os::unix::fs::symlink(&zero, base.join("lnk")).expect("link");
+        let guarded = vec![zero.join("engine").display().to_string()];
+        let block = |op: &str, cwd: &Path| {
+            let r = resolve_operand(op, cwd, None, true).expect("resolves");
+            repo_source_block(&format!("rm -rf {op}"), &[r], &guarded)
+        };
+        assert!(block("engine", &zero).is_some());
+        assert!(block("engine/src", &zero).is_some());
+        assert!(block("./zero/../zero/engine", &base.join("0-core")).is_some());
+        assert!(block("lnk/engine", &base).is_some());
+        assert!(block("engine-old", &zero).is_none());
+        assert!(block("/tmp/int372-none", &zero).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn int372_every_existing_operand_is_asked_about() {
+        let base = scratch("targets");
+        std::fs::create_dir_all(base.join("a")).expect("a");
+        std::fs::write(base.join("b"), "b").expect("b");
+        let c = ctx(&["rm", "-rf", "/tmp/int372-none", "a", "b"], &base);
+        let resolved: Vec<_> = crate::safety_guard::rm_operands(&c.args)
+            .iter()
+            .filter_map(|op| resolve_operand(op, &c.cwd, None, true))
+            .collect();
+        assert_eq!(
+            delete_targets(&c, &resolved),
+            vec![base.join("a"), base.join("b")]
+        );
+        let none = ctx(&["rm", "-rf"], &base);
+        assert_eq!(delete_targets(&none, &[]), vec![base.clone()]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn int372_dash_c_refuses_the_delete_question_without_reading_stdin() {
+        let p = vec![PathBuf::from("/int372-victim")];
+        let refused = refuse_delete_on_dash_c(&p, true).expect("refused on -c");
+        assert!(
+            refused.contains("/int372-victim") && refused.contains("-c"),
+            "{refused}"
+        );
+        assert_eq!(refuse_delete_on_dash_c(&p, false), None);
+        assert_eq!(refuse_delete_on_dash_c(&[], true), None);
+    }
+
+    #[test]
+    fn int372_bin_rm_meets_the_rm_rules() {
+        let here = Path::new("/");
+        assert!(blocks_catastrophic_rm(&ctx(&["/bin/rm", "-rf", "/home"], here)).is_some());
+        assert!(blocks_catastrophic_rm(&ctx(
+            &["/usr/bin/rm", "--recursive", "--force", "/"],
+            here
+        ))
+        .is_some());
+        assert!(blocks_catastrophic_rm(&ctx(&["/bin/rm", "-f", "/home"], here)).is_none());
     }
 }

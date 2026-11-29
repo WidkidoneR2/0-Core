@@ -476,6 +476,13 @@ impl Engine {
             (rest.trim(), "")
         };
         let expanded = crate::expand_vars(val, self.vars(), self.last_exit());
+        // INT-372: std::env::set_var panics on an empty name, an `=` in the name or a NUL, and
+        // that panic killed the shell (`export =x`). Refuse, status 1, as bash does.
+        if !env_name_is_settable(name) || expanded.contains('\0') {
+            eprintln!("  x export: '{}' is not a valid name", rest.trim());
+            self.set_last_exit(Some(1));
+            return Some(SegmentOutcome::Next);
+        }
         std::env::set_var(name, &expanded);
         self.set_var(name.to_string(), expanded.clone());
         println!(
@@ -490,6 +497,12 @@ impl Engine {
     /// `unset NAME` -- remove it from both the session and the environment.
     pub fn try_unset(&mut self, line: &str) -> Option<SegmentOutcome> {
         let name = line.trim().strip_prefix("unset ")?.trim().to_string();
+        // INT-372: std::env::remove_var panics on the same names set_var does (`unset =`).
+        if !env_name_is_settable(&name) {
+            eprintln!("  x unset: '{}' is not a valid name", name);
+            self.set_last_exit(Some(1));
+            return Some(SegmentOutcome::Next);
+        }
         let _ = self.remove_var(&name);
         std::env::remove_var(&name);
         println!(
@@ -2492,6 +2505,12 @@ fn restore_process_env(saved: &[(String, String)]) {
             std::env::set_var(key, value);
         }
     }
+}
+
+/// INT-372: a name the process environment accepts: not empty, no `=`, no NUL. std::env
+/// panics on any other, so export and unset check first.
+fn env_name_is_settable(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['=', '\0'])
 }
 
 #[cfg(test)]

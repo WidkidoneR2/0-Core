@@ -257,7 +257,10 @@ pub fn validate() -> zero_core::check::Checked<Vec<String>> {
                 errors.push(format!("  line {}: invalid set -- missing ' = '\n    got: {}\n    fix: set key = value", lineno+1, line));
             }
         } else if line != "before_run {" && line != "}" {
-            errors.push(format!("  line {}: unknown directive '{}'\n    fix: valid directives are: alias, set, before_run", lineno+1, &line[..line.len().min(40)]));
+            // INT-372: the first 40 CHARACTERS. `&line[..40]` cut bytes and panicked at startup
+            // when byte 40 fell inside a character such as an accented letter.
+            let shown: String = line.chars().take(40).collect();
+            errors.push(format!("  line {}: unknown directive '{}'\n    fix: valid directives are: alias, set, before_run", lineno+1, shown));
         }
     }
     Ok(errors)
