@@ -43,3 +43,4 @@ id	status	closed	last_commit	title	reason
 369	complete	2026-11-28	b1523d427b33c80783f3590f7b4fb255fac0ae7a	core writes the events table from fifteen places and the v2 table from two, so each table gets one writer
 370	complete	2026-11-29	20e44f919006e638d23e90834282f81814ffe399	nsh and four tools write the events table from seventeen places, so they get one writer in zero-core
 191	cancelled	2026-11-29	c37e3bc83b0fd5a5c0e265cfee3a328034938a3e	investigate and resolve duplicate shell history recording by defining the canonical shell history event model	superseded by INT-371 (the four ticked gates are not true on 44e25583; the July file planned a migration of old rows, and the fault is how new rows are written)
+371	complete	2026-11-29	eb475267802c6bd4f5d98b1e6d8d6c13e7853014	nsh writes each command to shell_history twice and leaves lifecycle rows open, so each entered line gets one history row and one closed record
