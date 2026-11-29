@@ -38,3 +38,4 @@ id	status	closed	last_commit	title	reason
 364	complete	2026-11-28	5520f8b3542c385d0b7d914fca399938a53fd7f1	the destructive-command guard does not look inside a ( ) group or a loop, so nsh judges every command in it
 365	complete	2026-11-28	0dd94c73b65d168dca21e488871adfedb1b6e100	the destructive-command guard does not judge the commands after a pipe, so nsh judges every stage of a pipeline
 366	complete	2026-11-28	879126b72439e89b5456d17b08d7ac266b4f0244	a brace group is cut at its semicolons and never runs, so nsh runs it in this shell and judges every command in it
+367	complete	2026-11-28	e45bde763ab2f40b301d8681015a81c7109461ff	the intent status line is read seven ways and they disagree, so every reader that decides uses one ledger field reader
