@@ -2392,6 +2392,56 @@ mod tests {
         );
     }
 
+    /// INT-367 G1. A quoted status is the status: `core intent validate` and
+    /// zero_core::ledger read `status: "in-progress"` as in-progress, so eight of
+    /// them are eight in progress.
+    #[test]
+    fn int367_inprogress_count_reads_a_quoted_status() {
+        let q = "\"in-progress\"";
+        let files = [
+            ("r1.md", q, "real"),
+            ("r2.md", q, "real"),
+            ("r3.md", q, "real"),
+            ("r4.md", q, "real"),
+            ("r5.md", q, "real"),
+            ("r6.md", q, "real"),
+            ("r7.md", q, "real"),
+            ("r8.md", q, "real"),
+        ];
+        let issues = int360_run("int367-a", &files);
+        assert_eq!(
+            issues.len(),
+            1,
+            "eight quoted in-progress files: {issues:?}"
+        );
+        assert!(
+            issues[0]
+                .description
+                .starts_with("8 intents marked in-progress"),
+            "{}",
+            issues[0].description
+        );
+    }
+
+    /// INT-367 G1, guard. A quoted planned status is not in progress.
+    #[test]
+    fn int367_inprogress_count_ignores_a_quoted_planned() {
+        let q = "\"planned\"";
+        let quote = "Body quote: status: in-progress";
+        let files = [
+            ("p1.md", q, quote),
+            ("p2.md", q, quote),
+            ("p3.md", q, quote),
+            ("p4.md", q, quote),
+            ("p5.md", q, quote),
+            ("p6.md", q, quote),
+            ("p7.md", q, quote),
+            ("p8.md", q, quote),
+        ];
+        let issues = int360_run("int367-b", &files);
+        assert!(issues.is_empty(), "quoted planned is planned: {issues:?}");
+    }
+
     #[test]
     fn int360_inprogress_count_alerts_on_eight_real() {
         let files = [

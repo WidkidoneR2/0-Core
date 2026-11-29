@@ -604,4 +604,38 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// INT-367 G1. The shell's parse gives the status zero_core::ledger gives,
+    /// for files `core intent validate` accepts.
+    #[test]
+    fn int367_nsh_reads_the_status_the_ledger_reads() {
+        let cases: &[(&str, &str)] = &[
+            ("901-plain.md", "---\nid: 901\ntitle: \"t\"\nstatus: in-progress\n---\nbody\n"),
+            ("902-quoted.md", "---\nid: 902\ntitle: \"t\"\nstatus: \"in-progress\"\n---\nbody\n"),
+            ("903-quoted-planned.md", "---\nid: 903\ntitle: \"t\"\nstatus: \"planned\"\n---\nbody\n"),
+            ("905-indented.md", "---\nid: 905\ntitle: \"t\"\n  status: in-progress\n---\nbody\n"),
+            ("906-no-space.md", "---\nid: 906\ntitle: \"t\"\nstatus:in-progress\n---\nbody\n"),
+            ("907-two-lines.md", "---\nid: 907\ntitle: \"t\"\nstatus: planned\nstatus: in-progress\n---\nbody\n"),
+            ("908-late.md", "---\nid: 908\ntitle: \"t\"\nn1: x\nn2: x\nn3: x\nn4: x\nn5: x\nn6: x\nn7: x\nn8: x\nn9: x\nn10: x\nn11: x\nn12: x\nn13: x\nn14: x\nn15: x\nn16: x\nn17: x\nn18: x\nn19: x\nstatus: in-progress\n---\nbody\n"),
+            ("909-body-quote.md", "---\nid: 909\ntitle: \"t\"\nstatus: planned\n---\nstatus: in-progress\n"),
+        ];
+        let dir = std::env::temp_dir().join(format!("nsh-int367-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("open")).unwrap();
+        for (name, content) in cases {
+            std::fs::write(dir.join("open").join(name), content).unwrap();
+        }
+        let mut want = Vec::new();
+        let mut got = Vec::new();
+        for file in zero_core::ledger::load_from(&dir) {
+            let name = file.path.file_name().unwrap().to_string_lossy().to_string();
+            want.push(format!("{name} {}", file.status));
+            got.push(format!("{name} {}", parse(&file.id, &file.content).status));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        want.sort();
+        got.sort();
+        assert_eq!(want.len(), cases.len());
+        assert_eq!(got, want, "nsh's parse and zero_core::ledger disagree");
+    }
 }

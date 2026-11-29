@@ -8022,3 +8022,89 @@ id\tstatus\tclosed\tlast_commit\ttitle
         let _ = std::fs::remove_dir_all(&home);
     }
 }
+
+/// INT-367 G1. The intent domain's readers give the status and id that
+/// zero_core::ledger gives, for files `core intent validate` accepts.
+#[cfg(test)]
+mod int367_one_reader_tests {
+    use std::path::{Path, PathBuf};
+
+    /// (file name, content). Every one passes `core intent validate`.
+    const CASES: &[(&str, &str)] = &[
+        ("901-plain.md", "---\nid: 901\ntitle: \"t\"\ndate: 2026-11-28\nstatus: in-progress\n---\nbody\n"),
+        ("902-quoted.md", "---\nid: 902\ntitle: \"t\"\ndate: 2026-11-28\nstatus: \"in-progress\"\n---\nbody\n"),
+        ("903-quoted-planned.md", "---\nid: 903\ntitle: \"t\"\ndate: 2026-11-28\nstatus: \"planned\"\n---\nbody\n"),
+        ("904-quoted-id.md", "---\nid: \"904\"\ntitle: \"t\"\ndate: 2026-11-28\nstatus: planned\n---\nbody\n"),
+        ("905-indented.md", "---\nid: 905\ntitle: \"t\"\ndate: 2026-11-28\n  status: in-progress\n---\nbody\n"),
+        ("906-no-space.md", "---\nid: 906\ntitle: \"t\"\ndate: 2026-11-28\nstatus:in-progress\n---\nbody\n"),
+        ("907-two-lines.md", "---\nid: 907\ntitle: \"t\"\ndate: 2026-11-28\nstatus: planned\nstatus: in-progress\n---\nbody\n"),
+        ("908-late.md", "---\nid: 908\ntitle: \"t\"\ndate: 2026-11-28\nn1: x\nn2: x\nn3: x\nn4: x\nn5: x\nn6: x\nn7: x\nn8: x\nn9: x\nn10: x\nn11: x\nn12: x\nn13: x\nn14: x\nn15: x\nn16: x\nn17: x\nn18: x\nstatus: in-progress\n---\nbody\n"),
+        ("909-body-quote.md", "---\nid: 909\ntitle: \"t\"\ndate: 2026-11-28\nstatus: planned\n---\nstatus: in-progress\n"),
+    ];
+
+    /// A scratch intents directory with CASES in open/.
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("int367-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("open")).unwrap();
+        for (name, content) in CASES {
+            std::fs::write(dir.join("open").join(name), content).unwrap();
+        }
+        dir
+    }
+
+    fn name_of(path: &Path) -> String {
+        path.file_name().unwrap().to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn int367_parse_intent_reads_what_the_ledger_reads() {
+        let dir = scratch("parse");
+        let mut want = Vec::new();
+        let mut got = Vec::new();
+        for file in zero_core::ledger::load_from(&dir) {
+            let name = name_of(&file.path);
+            want.push(format!("{name} id={} status={}", file.id, file.status));
+            match super::parse_intent(&file.path, &file.folder) {
+                Some(i) => got.push(format!("{name} id={} status={}", i.id, i.status)),
+                None => got.push(format!("{name} not read")),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        want.sort();
+        got.sort();
+        assert_eq!(want.len(), CASES.len());
+        assert_eq!(got, want, "parse_intent and zero_core::ledger disagree");
+    }
+
+    #[test]
+    fn int367_in_flight_files_are_the_ledgers_in_progress() {
+        let dir = scratch("flight");
+        let mut want: Vec<String> = zero_core::ledger::load_from(&dir)
+            .into_iter()
+            .filter(|file| file.status == "in-progress")
+            .map(|file| name_of(&file.path))
+            .collect();
+        let mut got: Vec<String> = super::finder::in_progress_files(&dir)
+            .iter()
+            .map(|p| name_of(p))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        want.sort();
+        got.sort();
+        assert_eq!(
+            want,
+            vec![
+                "901-plain.md",
+                "902-quoted.md",
+                "905-indented.md",
+                "906-no-space.md",
+                "908-late.md"
+            ]
+        );
+        assert_eq!(
+            got, want,
+            "in_progress_files and zero_core::ledger disagree"
+        );
+    }
+}
