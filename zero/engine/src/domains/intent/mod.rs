@@ -1357,7 +1357,7 @@ pub fn start(ctx: &AppContext, id: &str) -> CoreResult<()> {
     println!("  {} Auto-checkpointing before transition...", "→".dimmed());
     crate::domains::checkpoint::auto(ctx, &format!("intent-{}-start", id))?;
     // INT-251 v23: emit to unified event bus
-    let _ = crate::domains::friday::events::emit(
+    let _ = crate::domains::events::emit(
         ctx,
         "intent",
         "intent_started",
@@ -3354,7 +3354,13 @@ mod int271_close_tests {
     }
 }
 
-pub fn complete_intent(ctx: &AppContext, id: &str, flags: &BumpFlags) -> CoreResult<()> {
+/// Ok(Some(title)) when this call completed the intent, Ok(None) when it was already
+/// complete. The dispatcher hands the title to Friday (INT-368); Core does not call it.
+pub fn complete_intent(
+    ctx: &AppContext,
+    id: &str,
+    flags: &BumpFlags,
+) -> CoreResult<Option<String>> {
     ctx.capabilities.require(
         "intent",
         &[
@@ -3371,7 +3377,7 @@ pub fn complete_intent(ctx: &AppContext, id: &str, flags: &BumpFlags) -> CoreRes
 
     if intent.status == "complete" {
         println!("  {} Intent {} is already complete", "✅".green(), id);
-        return Ok(());
+        return Ok(None);
     }
 
     // INT-332: block cicomplete if open gates exist without formal deferral
@@ -3455,7 +3461,7 @@ pub fn complete_intent(ctx: &AppContext, id: &str, flags: &BumpFlags) -> CoreRes
 
     // INT-251 v23: emit to unified event bus. INT-271: after the move, so a close that stopped
     // on a failed bump never announces a completion.
-    let _ = crate::domains::friday::events::emit(
+    let _ = crate::domains::events::emit(
         ctx,
         "intent",
         "intent_completed",
@@ -3560,10 +3566,8 @@ pub fn complete_intent(ctx: &AppContext, id: &str, flags: &BumpFlags) -> CoreRes
         }
         println!("    {} Run: core intent next", "◦".dimmed());
     }
-    // INT-217 -- Friday speaks on cicomplete
-    let _ = crate::domains::friday::speak_on_complete(ctx, &intent.title);
     crate::domains::notify::desktop(&format!("Intent {} complete", id), &intent.title, false);
-    Ok(())
+    Ok(Some(intent.title.clone()))
 }
 /// A category IS a directory. Nothing outside this list is creatable.
 /// `banana` was accepted for months because `new_intent` matched templates, not categories,

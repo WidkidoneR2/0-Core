@@ -14,9 +14,20 @@ use crate::cli::commands::{
 use crate::errors::CoreResult;
 use colored::*;
 
+/// INT-368: Friday is optional. A Friday step runs after the Core step it follows has
+/// finished, and a panic inside it is caught, so it never changes a Core result or the
+/// exit code. Its own errors are already ignored at each call.
+fn optional_friday(step: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step));
+}
+
 pub fn dispatch(cmd: Command, ctx: &AppContext) -> CoreResult<()> {
     match cmd {
-        Command::Status => crate::domains::status::run(ctx),
+        Command::Status => {
+            // INT-368: Friday's reasoning is read here and handed to the Core report.
+            let observations = crate::domains::friday::reasoning::reason(ctx).unwrap_or_default();
+            crate::domains::status::run(ctx, &observations)
+        }
         Command::Fingerprint(c) => crate::domains::fingerprint::run(c),
         Command::Version => {
             let intel_ver: String = ctx.runtime.db.query_row(
@@ -75,7 +86,15 @@ pub fn dispatch(cmd: Command, ctx: &AppContext) -> CoreResult<()> {
                 ],
             )?;
             match c {
-                DoctorCommand::Run { preflight } => crate::domains::doctor::run(ctx, preflight),
+                DoctorCommand::Run { preflight } => {
+                    // INT-368: health, the report, the cache and the event are decided and
+                    // written first; Friday's section follows and cannot change them.
+                    let checks = crate::domains::doctor::run(ctx, preflight)?;
+                    optional_friday(|| {
+                        crate::domains::friday::after_doctor::after_doctor(ctx, &checks)
+                    });
+                    Ok(())
+                }
                 DoctorCommand::Aliases { subcmd } => {
                     crate::domains::doctor::aliases(ctx, subcmd.as_deref())
                 }
@@ -135,14 +154,23 @@ pub fn dispatch(cmd: Command, ctx: &AppContext) -> CoreResult<()> {
                     id,
                     bump,
                     skip_bumps,
-                } => crate::domains::intent::complete_intent(
-                    ctx,
-                    &id,
-                    &crate::domains::intent::BumpFlags {
-                        bumps: bump,
-                        skip_rest: skip_bumps,
-                    },
-                ),
+                } => {
+                    let completed = crate::domains::intent::complete_intent(
+                        ctx,
+                        &id,
+                        &crate::domains::intent::BumpFlags {
+                            bumps: bump,
+                            skip_rest: skip_bumps,
+                        },
+                    )?;
+                    // INT-217's line on cicomplete, after the close (INT-368).
+                    if let Some(title) = completed {
+                        optional_friday(|| {
+                            let _ = crate::domains::friday::speak_on_complete(ctx, &title);
+                        });
+                    }
+                    Ok(())
+                }
                 IntentCommand::Add {
                     smart,
                     category,
@@ -742,7 +770,17 @@ pub fn dispatch(cmd: Command, ctx: &AppContext) -> CoreResult<()> {
                 outcome,
                 duration_ms,
                 intent: _,
-            } => crate::domains::deploy::record(ctx, &tool, &version, &outcome, duration_ms),
+            } => {
+                crate::domains::deploy::record(ctx, &tool, &version, &outcome, duration_ms)?;
+                // INT-218: on failure, Friday checks the knowledge engine (INT-368: from here).
+                if outcome != "success" {
+                    optional_friday(|| {
+                        let msg = format!("build failed {}", tool);
+                        let _ = crate::domains::friday_arch::speak_on_error(ctx, &msg);
+                    });
+                }
+                Ok(())
+            }
             DeployCommand::Log => crate::domains::deploy::log(ctx),
             DeployCommand::Rollback { tool, dry_run } => {
                 crate::domains::deploy::rollback(ctx, tool.as_deref(), dry_run)

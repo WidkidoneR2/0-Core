@@ -13,8 +13,10 @@ fn now_ts() -> i64 {
         .unwrap_or(0)
 }
 
-/// The one-mind answer: synthesize the current state into a single readable narrative
-pub fn run(ctx: &AppContext) -> CoreResult<()> {
+/// The one-mind answer: synthesize the current state into a single readable narrative.
+/// `observations` is Friday's reasoning, handed in by the dispatcher (INT-368), so this
+/// Core report never calls Friday; an empty slice prints no observation block.
+pub fn run(ctx: &AppContext, observations: &[(String, f64, String)]) -> CoreResult<()> {
     let db = &ctx.runtime.db;
     let now = now_ts();
     let day_ago = now - 86400;
@@ -29,7 +31,9 @@ pub fn run(ctx: &AppContext) -> CoreResult<()> {
     let integrity_str = "100%";
 
     // ── Active intents ──
-    let intents = crate::domains::friday::planning::active_intents();
+    // INT-368: the intent domain's reader, the one d's "In progress" line uses.
+    let mut intents = crate::domains::intent::in_progress_ids(ctx);
+    intents.sort();
     let intent_count = intents.len();
 
     // ── Today's activity ──
@@ -60,7 +64,6 @@ pub fn run(ctx: &AppContext) -> CoreResult<()> {
         .unwrap_or(0);
 
     // ── Reasoning observations ──
-    let observations = crate::domains::friday::reasoning::reason(ctx).unwrap_or_default();
     let anomalies: Vec<_> = observations
         .iter()
         .filter(|(_, _, k)| k == "anomaly")

@@ -281,15 +281,6 @@ severities = ["pass", "warn"]
 recovery = "Review them: pacman -Qdtq"
 
 [[check]]
-id = "friday"
-name = "Friday"
-section = "\U0001F4CB Internals"
-tier = "user"
-probe = "friday"
-severities = ["pass", "warn"]
-recovery = "Friday learns from use; patterns build over time"
-
-[[check]]
 id = "network"
 name = "Network"
 section = "\U0001F5A5  Runtime"

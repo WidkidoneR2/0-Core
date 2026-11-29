@@ -266,8 +266,7 @@ pub fn rebuild(ctx: &AppContext) -> CoreResult<()> {
     // Emit event
     let payload = r#"{"actor":"core","result":"ok","detail":{"command":"doctor.rebuild"}}"#;
     // INT-251 v23: use canonical event bus
-    let _ =
-        crate::domains::friday::events::emit(ctx, "doctor", "health_check", payload, "core", None);
+    let _ = crate::domains::events::emit(ctx, "doctor", "health_check", payload, "core", None);
 
     Ok(())
 }
@@ -282,7 +281,9 @@ pub(crate) fn health_percent(passed: u32, determinable: u32, critical_broken: bo
     Some(if critical_broken { raw.min(50) } else { raw })
 }
 
-pub fn run(ctx: &AppContext, _preflight: bool) -> CoreResult<()> {
+/// Runs the checks, prints the report and returns the results, so the dispatcher can
+/// hand them to Friday (INT-368). Health, the cache and the event are written here.
+pub fn run(ctx: &AppContext, _preflight: bool) -> CoreResult<Vec<CheckResult>> {
     ctx.capabilities.require(
         "doctor",
         &[
@@ -292,11 +293,6 @@ pub fn run(ctx: &AppContext, _preflight: bool) -> CoreResult<()> {
     )?;
 
     let checks = from_engine();
-    // INT-316: one friday_knowledge row per probe, from these results. A write
-    // problem is logged and does not change the doctor's result.
-    if let Err(err) = crate::domains::friday::record_probe_facts(ctx, &checks) {
-        tracing::debug!("friday: probe facts were not recorded: {err}");
-    }
 
     let scored: Vec<_> = checks.iter().collect();
     let total = scored.len() as u32;
@@ -313,7 +309,7 @@ pub fn run(ctx: &AppContext, _preflight: bool) -> CoreResult<()> {
         .count() as u32;
     // INT-342: emit health_check_failed events for each failing check
     for check in scored.iter().filter(|r| r.status == Status::Fail) {
-        let _ = crate::domains::friday::events::emit(
+        let _ = crate::domains::events::emit(
             ctx,
             "doctor",
             "health_check_failed",
@@ -374,7 +370,7 @@ pub fn run(ctx: &AppContext, _preflight: bool) -> CoreResult<()> {
                     passed, warnings, failed
                 )),
             );
-            return Ok(());
+            return Ok(checks);
         }
     };
 
@@ -585,159 +581,8 @@ pub fn run(ctx: &AppContext, _preflight: bool) -> CoreResult<()> {
             );
         }
     }
-    // INT-217 -- Friday voice: surface brief when thresholds met
-    {
-        let pats: i64 = ctx
-            .runtime
-            .db
-            .query_row("SELECT COUNT(*) FROM friday_patterns", [], |r| r.get(0))
-            .unwrap_or(0);
-        let facts: i64 = ctx
-            .runtime
-            .db
-            .query_row("SELECT COUNT(*) FROM friday_knowledge", [], |r| r.get(0))
-            .unwrap_or(0);
-        // Write daily journal entry (no-op if already written today)
-        let _ = crate::domains::friday::write_journal_entry(ctx);
-        // INT-237 -- Friday Easter Eggs: check milestones
-        if let Some(celebration) = crate::domains::friday::check_milestones(ctx) {
-            println!();
-            println!(
-                "  {} {}",
-                "Friday milestone:".bright_yellow().bold(),
-                celebration.bright_white()
-            );
-            println!();
-        }
-        match crate::domains::friday::voice(ctx) {
-            crate::domains::friday::Voice::Speak(brief, confidence) => {
-                println!(
-                    "  Friday: {} · {} patterns · {} facts",
-                    "active".bright_green(),
-                    pats.to_string().bright_cyan(),
-                    facts.to_string().bright_white()
-                );
-                println!();
-                if confidence >= 0.85 {
-                    println!("  Friday: {}", brief.bright_white().bold());
-                } else {
-                    println!(
-                        "  Friday: {} (not enough signal yet -- {:.0}% confidence)",
-                        brief.dimmed(),
-                        confidence * 100.0
-                    );
-                }
-                if let Some(commands) =
-                    crate::domains::friday_arch::room::command_count(&ctx.runtime.db)
-                {
-                    println!(
-                        "  {}",
-                        crate::domains::friday_arch::room::source_line(commands).dimmed()
-                    );
-                }
-            }
-            crate::domains::friday::Voice::Cooldown(seconds) => {
-                if pats > 0 || facts > 0 {
-                    println!(
-                        "  Friday: {} · {} patterns · {} facts",
-                        "active".dimmed(),
-                        pats.to_string().bright_cyan(),
-                        facts.to_string().bright_white()
-                    );
-                }
-                println!(
-                    "  {}",
-                    crate::domains::friday::cooldown_line(seconds).dimmed()
-                );
-            }
-            crate::domains::friday::Voice::Quiet => {
-                let status: String = ctx
-                    .runtime
-                    .db
-                    .query_row(
-                        "SELECT status FROM engine_registry WHERE name = 'friday'",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .unwrap_or_else(|_| "dormant".to_string());
-                if pats > 0 || facts > 0 {
-                    println!(
-                        "  Friday: {} · {} patterns · {} facts",
-                        status.dimmed(),
-                        pats.to_string().bright_cyan(),
-                        facts.to_string().bright_white()
-                    );
-                } else {
-                    println!("  Friday: {}", "dormant".dimmed());
-                }
-            }
-        }
-    }
-    // INT-246 -- Friday usefulness score in d output
-    {
-        let _ = crate::domains::friday_arch::ensure_usefulness_table(ctx);
-        let total: i64 = ctx
-            .runtime
-            .db
-            .query_row("SELECT COUNT(*) FROM friday_usefulness", [], |r| r.get(0))
-            .unwrap_or(0);
-        if total > 0 {
-            let accepted: i64 = ctx
-                .runtime
-                .db
-                .query_row(
-                    "SELECT COUNT(*) FROM friday_usefulness WHERE accepted = 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            let rate = accepted as f64 / total as f64 * 100.0;
-            let rate_str = if rate >= 75.0 {
-                format!("{:.0}% useful ({}/{})", rate, accepted, total)
-                    .bright_green()
-                    .to_string()
-            } else if rate >= 50.0 {
-                format!("{:.0}% useful ({}/{})", rate, accepted, total)
-                    .bright_yellow()
-                    .to_string()
-            } else {
-                format!("{:.0}% useful ({}/{})", rate, accepted, total)
-                    .bright_red()
-                    .to_string()
-            };
-            let calibration = if rate >= 75.0 {
-                "trust well-calibrated"
-            } else if rate >= 50.0 {
-                "trust building"
-            } else {
-                "trust needs improvement"
-            };
-            println!("  Friday: {} · {}", rate_str, calibration.dimmed());
-        }
-    }
-    // INT-216 -- Friday meta-interpretation brief
-    {
-        let patterns = crate::domains::friday_arch::detect_patterns(ctx).unwrap_or_default();
-        let contradictions =
-            crate::domains::friday_arch::detect_contradictions(ctx).unwrap_or_default();
-        if !contradictions.is_empty() {
-            for (a, b, desc) in contradictions.iter().take(1) {
-                println!(
-                    "  🧠  ⚠ {} ↔ {}: {}",
-                    a.bright_red(),
-                    b.bright_red(),
-                    desc.chars().take(55).collect::<String>().bright_yellow()
-                );
-            }
-        } else if !patterns.is_empty() {
-            if let Some(p) = patterns.first() {
-                println!(
-                    "  🧠  {}",
-                    p.chars().take(70).collect::<String>().bright_white()
-                );
-            }
-        }
-    }
+    // INT-368: Friday's lines (voice, milestone, journal, usefulness, brief) are printed by
+    // friday::after_doctor, which the dispatcher calls after this returns.
     // INT-207 L1 — Emit health signal to engine_signals
     {
         let now = std::time::SystemTime::now()
@@ -817,7 +662,7 @@ pub fn run(ctx: &AppContext, _preflight: bool) -> CoreResult<()> {
         )),
     );
 
-    Ok(())
+    Ok(checks)
 }
 
 pub fn aliases(_ctx: &AppContext, subcmd: Option<&str>) -> CoreResult<()> {

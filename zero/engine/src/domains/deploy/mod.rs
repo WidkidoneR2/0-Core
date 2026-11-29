@@ -170,7 +170,7 @@ pub fn record(
         "rollback" => "deploy_rolled_back",
         _ => "deploy_failed",
     };
-    let _ = crate::domains::friday::events::emit(ctx, "deploy", event_kind, &payload, "core", None);
+    let _ = crate::domains::events::emit(ctx, "deploy", event_kind, &payload, "core", None);
 
     let icon = outcome_icon(outcome);
     println!(
@@ -181,10 +181,8 @@ pub fn record(
         outcome,
         duration_ms
     );
-    // INT-218: on failure, Friday checks knowledge engine for known patterns
-    if outcome != "success" {
-        let _ = crate::domains::friday_arch::speak_on_error(ctx, &format!("build failed {}", tool));
-    }
+    // INT-218's Friday hint on a failed deploy is called by the dispatcher after this
+    // returns (INT-368): Core records, Friday may speak.
     Ok(())
 }
 /// core deploy log -- recent deploy history

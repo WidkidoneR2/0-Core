@@ -496,6 +496,6 @@ fn emit_event(ctx: &AppContext, action: &str) {
         action
     );
     // INT-251 v23: use canonical event bus
-    let _ = crate::domains::friday::events::emit(ctx, "snapshot", action, &payload, "core", None);
+    let _ = crate::domains::events::emit(ctx, "snapshot", action, &payload, "core", None);
     crate::runtime::write_event_log("snapshot", action, &payload, ts);
 }

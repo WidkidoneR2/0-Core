@@ -1,7 +1,9 @@
 //! events domain -- query the event ledger
+mod bus;
 pub mod signal;
 use crate::app::context::AppContext;
 use crate::capabilities::Capability;
+pub use bus::emit;
 extern crate flate2;
 use crate::errors::CoreResult;
 use colored::*;
