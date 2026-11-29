@@ -147,3 +147,118 @@ pub fn restore_sigpipe() {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 }
+
+/// INT-370: one writer of the events table in the workspace. Outside Core, every INSERT into
+/// events goes through src/events.rs here; inside Core, through domains/events/bus.rs (INT-369).
+/// A source scan of every crate under zero/, so a new hand-rolled insert fails here first.
+#[cfg(test)]
+mod int370_one_writer_tests {
+    use std::path::{Path, PathBuf};
+
+    /// The two files allowed to insert into events, relative to zero/.
+    const ALLOWED: [&str; 2] = [
+        "tools/zero-core/src/events.rs",
+        "engine/src/domains/events/bus.rs",
+    ];
+
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read dir").flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if path.is_dir() {
+                if name != "target" && !name.starts_with('.') {
+                    rust_files(&path, out);
+                }
+            } else if name.ends_with(".rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// (line number, line) of every line that is production code: not a comment and not inside
+    /// a #[cfg(test)] item. Such an item ends at its header when the header ends in ';', or else
+    /// at the first line that is its own indentation followed by '}' (rustfmt's closing brace),
+    /// so a brace inside a string cannot end it early.
+    fn production_lines(text: &str) -> Vec<(usize, &str)> {
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < lines.len() {
+            let line = lines[i];
+            let t = line.trim_start();
+            if t.starts_with("#[cfg(test)]") {
+                let close = format!("{}}}", &line[..line.len() - t.len()]);
+                let mut j = i;
+                while j < lines.len() {
+                    let e = lines[j].trim_end();
+                    if e.ends_with('{') || e.ends_with(';') {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j < lines.len() && lines[j].trim_end().ends_with('{') {
+                    j += 1;
+                    while j < lines.len() && lines[j].trim_end() != close {
+                        j += 1;
+                    }
+                }
+                i = j + 1;
+                continue;
+            }
+            if !t.starts_with("//") {
+                out.push((i + 1, line));
+            }
+            i += 1;
+        }
+        out
+    }
+
+    /// zero/-relative file:line of every production line that inserts into events (not
+    /// events_v2 or any other events_ table), outside the two allowed files.
+    fn inserts_outside_the_writers() -> Vec<String> {
+        let zero = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let zero = zero.canonicalize().expect("zero/ dir");
+        let into = ["into", " events"].concat();
+        let mut files = Vec::new();
+        rust_files(&zero, &mut files);
+        files.sort();
+        let mut found = Vec::new();
+        for file in files {
+            let rel = file.strip_prefix(&zero).unwrap_or(&file).to_path_buf();
+            if ALLOWED.iter().any(|a| rel == Path::new(a)) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            for (n, line) in production_lines(&text) {
+                let lower = line.to_lowercase();
+                let hit = lower.contains("insert") && lower.contains(&into);
+                let other = lower.contains(&format!("{into}_"));
+                if hit && !other {
+                    found.push(format!("{}:{}", rel.display(), n));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn int370_only_zero_core_and_the_core_bus_insert_into_events() {
+        assert_eq!(
+            inserts_outside_the_writers(),
+            Vec::<String>::new(),
+            "lines outside zero_core::events and Core's bus that write the events table by hand; \
+             call zero_core::events (or, in Core, domains::events::emit or record)"
+        );
+    }
+
+    #[test]
+    fn int370_test_items_and_comments_are_not_production_lines() {
+        let text = "fn a() {}\n// x\n#[cfg(test)]\nmod t {\n    fn b() { \"}\" }\n}\nfn c() {}\n\
+                    #[cfg(test)]\nmod u;\nfn d() {}\n";
+        let kept: Vec<usize> = production_lines(text).iter().map(|(n, _)| *n).collect();
+        assert_eq!(kept, vec![1, 7, 10]);
+    }
+}
