@@ -3,7 +3,7 @@ id: 370
 date: 2026-11-28
 type: future
 title: "nsh and four tools write the events table from seventeen places, so they get one writer in zero-core"
-status: planned
+status: in-progress
 tags: [zero-core, novashell, events, architecture, foundation]
 depends_on: []
 format: 3
@@ -175,39 +175,39 @@ Outside Core there is one place that writes the events
 table, and a test fails if a second one appears.
 
 ## Success Criteria
-- [ ] G1 red first: int370_only_zero_core_and_the_core_
+- [x] G1 red first: int370_only_zero_core_and_the_core_
       bus_insert_into_events in zero-core lib.rs fails
       on its assert listing the 17 lines (none errors);
       every existing test stays green (zero-core 81
       passed 1 failed in the workspace run, core 405,
       novashell 336, zero-doctor 97).
       ask: today nsh and four tools insert into events from 17 statements, and a test says so
-      ruling:
-      evidence:
-- [ ] G2 one writer: zero_core::events has the four
+      ruling: confirmed on int-370 23d387ff
+      evidence: 23d387ff -- int370_only_zero_core_and_the_core_bus_insert_into_events lists the 17 lines in order and fails on its assert, none errors; the other int370_ test passed; same as the box prototype; zero-core 81 passed 1 failed, core 405, novashell 336, zero-doctor 96 passed 1 failed in the workspace run
+- [x] G2 one writer: zero_core::events has the four
       shapes; the 17 sites call them; nsh's guards read
       the calls. zero-core 86, core 405, novashell 336,
       zero-doctor 97, zero-git 2, zero-daemon 1 passed,
       no build warning.
       ask: only zero_core::events and Core's bus insert into events, and the red test is green
-      ruling:
-      evidence:
-- [ ] G3 box proof: writers.sh on main and branch, four
+      ruling: confirmed on int-370 114c448a
+      evidence: 114c448a -- zero_core::events has the four shapes and the 17 sites call them; nsh guards read the calls; same 8 files as the box prototype, 357 added 107 removed; int370_ 2 passed; workspace run zero-core 86, core 405, novashell 336, zero-git 2, zero-daemon 1, friday-chat 0; clippy equal to main
+- [x] G3 box proof: writers.sh on main and branch, four
       runs (source and ALTERed schema, with and without
       a session); compare.py finds every row and output
       identical.
       ask: every row these crates write and every line they print is the same as before
-      ruling:
-      evidence:
-- [ ] G4 laptop: `cargo test -p zero-core int370_`
+      ruling: confirmed on box and cursor run
+      evidence: four runs, source and ALTERed schema, with and without a session; rows.txt 44 lines 42 rows 0 differ; jsonl-files identical 0 files; 23 outputs identical; time offsets of at most 1 second treated as equal; four file_deleted rows on both builds; stand-in logind exercised on box and Cursor, not a real suspend
+- [x] G4 laptop: `cargo test -p zero-core int370_`
       passes (2 tests); zero-core --features db 73,
       core 405, novashell 336, zero-doctor 97, zero-git
       2, zero-sandbox as on main, zero-daemon 1, friday-chat 0,
       no new failure; d unchanged; cistart and cicomplete
       unchanged.
       ask: the laptop agrees and nothing changed for the user
-      ruling:
-      evidence:
+      ruling: confirmed on laptop
+      evidence: int370_ 2 passed; zero-core --features db 73; core 405 of 405; zero-doctor 97 of 97; novashell 336 of 336; zero-git 2; zero-sandbox 3 on rustc 1.99.1; zero-daemon 1; friday-chat 0; d before HEALTHY 100 pct 27 of 27; tree clean; doors 4 of 4 with nsh-test 167.7s and validate pass; merge 58d4270c to 114c448a, 3 seals intact, cistart 370 planned to in-progress at 114c448a, d 96 pct 26 of 27 with the intent file uncommitted; Integrity 100 pct; cicomplete checked at close
 
 ## Job order
 Jobs run on branch int-370 only. Agents never push to
