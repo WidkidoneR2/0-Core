@@ -199,6 +199,20 @@ mod tests {
         assert_eq!(r.checks.len(), 28, "all 28 registered checks are declared");
     }
 
+    /// INT-368: Friday is not a doctor check. Its learning state is Friday's own section
+    /// of `d`, printed after the health is decided, so it can never move the health.
+    #[test]
+    fn int368_friday_is_not_a_doctor_check() {
+        let r = Registry::parse(REAL, "checks.toml").unwrap();
+        let friday: Vec<&str> = r
+            .checks
+            .iter()
+            .filter(|d| d.id == "friday" || d.probe.as_ref().map(|p| p.as_str()) == Some("friday"))
+            .map(|d| d.id.as_str())
+            .collect();
+        assert_eq!(friday, Vec::<&str>::new(), "a doctor check reads Friday");
+    }
+
     #[test]
     fn labels_are_excluded_from_the_denominator() {
         let r = Registry::parse(REAL, "checks.toml").unwrap();
