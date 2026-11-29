@@ -3,7 +3,7 @@ id: 369
 date: 2026-11-28
 type: future
 title: "core writes the events table from fifteen places and the v2 table from two, so each table gets one writer"
-status: planned
+status: in-progress
 tags: [core, events, architecture, foundation]
 depends_on: []
 format: 3
@@ -169,37 +169,37 @@ Inside Core there is one place that writes each event
 table, and a test fails if a second one appears.
 
 ## Success Criteria
-- [ ] G1 red first: int369_only_the_bus_inserts_into_
+- [x] G1 red first: int369_only_the_bus_inserts_into_
       events and int369_only_signal_inserts_into_
       events_v2 in events/mod.rs fail on their assert
       (none errors); every existing test stays green
       (core 403 passed 2 failed, zero-doctor 97,
       novashell 336, zero-core 80).
       ask: today Core inserts into events from 15 statements and into events_v2 from 2, and tests say so
-      ruling:
-      evidence:
-- [ ] G2 one writer per table: record and EventWriter in
+      ruling: confirmed on int-369 b2d20358
+      evidence: b2d20358 -- int369_only_the_bus_inserts_into_events lists 14 lines and int369_only_signal_inserts_into_events_v2 lists domains/friday/mod.rs:1679; both fail on their assert, none errors; same 67 lines as the box prototype; core 403 passed 2 failed, novashell 336, zero-core 80, zero-doctor same as base
+- [x] G2 one writer per table: record and EventWriter in
       events/bus.rs, insert in events/signal.rs; the
       thirteen raw sites and Friday's first speech call
       them. core 405, zero-doctor 97, novashell 336,
       zero-core 80 passed, no build warning.
       ask: only bus.rs inserts into events and only signal.rs into events_v2, and the red tests are green
-      ruling:
-      evidence:
-- [ ] G3 box proof: writers.sh on main and branch, four
+      ruling: confirmed on int-369 3ce669d6
+      evidence: 3ce669d6 -- record and EventWriter in events/bus.rs, insert in events/signal.rs; the thirteen raw sites and Friday first speech call them; same 19 files and 352 lines as the box prototype; int369_ 2 passed; core 405, novashell 336, zero-core 80, zero-doctor 97 on the laptop, no build warning
+- [x] G3 box proof: writers.sh on main and branch, four
       runs (source and ALTERed schema, with and without
       a session); compare.py finds every events row,
       events_v2 row, JSONL line and output identical.
       ask: every row Core writes and every line it prints is the same as before
-      ruling:
-      evidence:
-- [ ] G4 laptop: `cargo test -p core int369_` passes (2
+      ruling: confirmed on box and cursor run
+      evidence: four runs, source and ALTERed schema, with and without a session; rows.txt 44 lines 0 differ; jsonl.txt 12 lines 0 differ; 31 outputs identical; time offsets of at most 1 second treated as equal; 535 events rows and 3 events_v2 rows including friday_first_speech; left in the tables events 29, events_v2 3, zero_events 30; snapshot panics on both builds
+- [x] G4 laptop: `cargo test -p core int369_` passes (2
       tests); core 405 of 405, zero-doctor 97 of 97,
       novashell 336 of 336; d unchanged; cistart and
       cicomplete unchanged.
       ask: the laptop agrees and nothing changed for the user
-      ruling:
-      evidence:
+      ruling: confirmed on laptop
+      evidence: int369_ 2 passed; core 405 of 405, zero-doctor 97 of 97, novashell 336 of 336; d 100 pct 27 of 27 before and after; tree clean; doors  ind4 of 4 with nsh-test 148.1s; merge 2f63e7e9 to 3ce669d6, 3 seals intact, cistart 369 normal, d 96 pct with only the status line uncommitted; cicomplete checked at close
 
 ## Job order
 Jobs run on branch int-369 only. Agents never push to
