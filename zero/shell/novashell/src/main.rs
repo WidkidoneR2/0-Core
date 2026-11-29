@@ -5267,3 +5267,110 @@ mod int365_pipeline_stages {
         assert_eq!(words("echo dd | grep dd"), vec!["grep"]);
     }
 }
+
+#[cfg(test)]
+mod int366_brace_group_tests {
+    use crate::db::StateDb;
+    use crate::engine::Engine;
+
+    /// The INT-364 scratch: `sudo` in a scratch dir is a symlink to touch. safety_guard refuses
+    /// `.../sudo rm` as FORBIDDEN on every door without asking and before it reads any list, so
+    /// no stdin and no state.db are needed. If the guard misses, touch only creates files here.
+    fn scratch(tag: &str) -> (std::path::PathBuf, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("nsh-int366-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let touch = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("command -v touch")
+            .output()
+            .expect("sh");
+        let touch = String::from_utf8_lossy(&touch.stdout).trim().to_string();
+        std::os::unix::fs::symlink(&touch, dir.join("sudo")).expect("symlink");
+        let marker = dir.join("marker");
+        let cmd = format!(
+            "{}/sudo {}/rm {}",
+            dir.display(),
+            dir.display(),
+            marker.display()
+        );
+        (dir, cmd, marker)
+    }
+
+    /// One line through run_input on `e`, as `nsh -c` runs it after the line-level guard.
+    fn run(e: &mut Engine, line: &str) {
+        let _ = crate::run_input(
+            e,
+            line,
+            &mut crate::jobs::JobTable::new(),
+            &mut std::collections::HashSet::new(),
+            &mut None,
+            0,
+        );
+    }
+
+    fn engine() -> Engine {
+        let db = StateDb::open_in_memory().expect("in-memory db");
+        Engine::new(db, "/tmp".to_string(), Vec::new())
+    }
+
+    #[test]
+    fn int366_a_brace_group_runs_in_this_session() {
+        let (dir, _, _) = scratch("run");
+        let f = dir.join("f.txt");
+        let f = f.display();
+        let cases = [
+            (format!("{{ ZZ366A=kept; }}; echo $ZZ366A > {f}"), "kept\n"),
+            (
+                format!("{{ echo a; echo b; }} > /dev/null; echo b > {f}"),
+                "b\n",
+            ),
+            (
+                format!("false && {{ echo no > {f}; }} || {{ echo yes > {f}; }}"),
+                "yes\n",
+            ),
+            (format!("{{ false; true; }}; echo $? > {f}"), "0\n"),
+            (format!("{{ {{ echo deep > {f}; }}; }}"), "deep\n"),
+        ];
+        for (line, want) in cases {
+            let mut e = engine();
+            let _ = std::fs::write(dir.join("f.txt"), "");
+            run(&mut e, &line);
+            let got = std::fs::read_to_string(dir.join("f.txt")).unwrap_or_default();
+            assert_eq!(
+                got, want,
+                "the brace group did not run in this session: {line}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn int366_every_command_in_a_brace_group_is_judged() {
+        let (dir, cmd, marker) = scratch("guard");
+        let lines = [
+            format!("{{ {cmd}; }}"),
+            format!("{{ echo a; {cmd}; }}"),
+            format!("{{ true && {cmd}; }}"),
+            format!("true && {{ {cmd}; }}"),
+            format!("{{ {{ {cmd}; }}; }}"),
+            format!("( {{ {cmd}; }} )"),
+            format!("{{ echo x | {cmd}; }}"),
+        ];
+        for line in &lines {
+            let mut e = engine();
+            let _ = std::fs::remove_file(&marker);
+            run(&mut e, line);
+            assert!(
+                !marker.exists(),
+                "the guard let a brace group command run: {line}"
+            );
+            assert_eq!(
+                e.last_exit(),
+                Some(1),
+                "a brace group with a guarded command did not end refused: {line}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
