@@ -227,11 +227,18 @@ fn authorization_at(input: &str, i: usize) -> Option<SecretSpan> {
         return None;
     }
     const NAME: &str = "authorization";
-    let rest = &input[i..];
-    if rest.len() < NAME.len() + 1 || !rest[..NAME.len()].eq_ignore_ascii_case(NAME) {
+    // INT-373 G4: a stored line can hold a multi-byte character inside the next 13 bytes (the
+    // laptop had a U+2500 dash at bytes 11..14). Those bytes cannot spell the ASCII name, so a
+    // non-boundary end is no match, and the compare is on bytes so nothing is sliced mid-char.
+    let end = i + NAME.len();
+    if end >= input.len() || !input.is_char_boundary(end) {
         return None;
     }
-    if rest.as_bytes()[NAME.len()] != b':' {
+    let bytes = input.as_bytes();
+    if !bytes[i..end].eq_ignore_ascii_case(NAME.as_bytes()) {
+        return None;
+    }
+    if bytes[end] != b':' {
         return None;
     }
     let first_at = skip_ascii_ws(input, i + NAME.len() + 1);
@@ -1335,7 +1342,10 @@ pub fn spawn_sh_with_leak_check(cmd: &str) -> std::io::Result<std::process::Exit
 mod int315 {
     use std::borrow::Cow;
 
-    use super::{redact_secrets, ExecutionCompletion, ExecutionStart, StateDb, EXEC_OK};
+    use super::{
+        holds_redacted_secret, redact_secrets, repair_recorded_rows, ExecutionCompletion,
+        ExecutionStart, StateDb, EXEC_OK, RECORDED_ROWS_REPAIR_KEY,
+    };
 
     #[test]
     fn flag_values_in_space_and_equals_form() {
@@ -1513,6 +1523,150 @@ mod int315 {
             "expected dummy secrets redacted at insert and the rest of the command kept; observed {}",
             problems.join(" | ")
         );
+    }
+
+    /// INT-373 G4: the laptop repair panicked in authorization_at on a stored line with 11
+    /// ASCII bytes and then a U+2500 box-drawing dash, because it cut 13 bytes without asking
+    /// whether byte 13 is a char boundary. None of these may panic, and none holds a secret.
+    #[test]
+    fn int373_redact_survives_a_multibyte_char_inside_the_first_thirteen_bytes() {
+        for line in [
+            "abcdefghijk\u{2500}rest",
+            "x=1 abcdefghijk\u{2500}rest",
+            "abcdefghijkl\u{2500}",
+            "abcdefghij\u{2500}",
+            "a\u{2500}bcdefghijklmnop",
+            "Authorizatio\u{2500}n: fake-zz",
+            "Author\u{2500}ization: Bearer fake-zz",
+            "Authorization\u{2500}: fake-zz",
+            "authorizatio\u{2500}",
+            "--tok\u{2500}en=x",
+            "let MY\u{2500} = x",
+            "\u{2500}\u{2500}\u{2500} section \u{2500}\u{2500}\u{2500}",
+        ] {
+            match redact_secrets(line) {
+                Cow::Borrowed(same) => assert_eq!(same, line),
+                Cow::Owned(owned) => panic!("rewrote {line:?} into {owned:?}"),
+            }
+            assert!(!holds_redacted_secret(line), "{line:?}");
+        }
+    }
+
+    /// The shapes still redact next to a multi-byte character, and the ASCII lines G3 used
+    /// redact exactly as before.
+    #[test]
+    fn int373_redact_keeps_every_secret_shape() {
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "echo --token=abc123 done",
+                "echo --token=*** done",
+                "abc123",
+            ),
+            (
+                "export MY_PASSWORD=hunter2xyz",
+                "export MY_PASSWORD=***",
+                "hunter2xyz",
+            ),
+            (
+                "curl -H 'Authorization: Bearer sk-live-FAKE123' http://127.0.0.1:9",
+                "curl -H 'Authorization: Bearer ***' http://127.0.0.1:9",
+                "sk-live-FAKE123",
+            ),
+            (
+                "let MY_TOKEN = fake-lettok",
+                "let MY_TOKEN = ***",
+                "fake-lettok",
+            ),
+            (
+                "Authorization: fake-bare",
+                "Authorization: ***",
+                "fake-bare",
+            ),
+            (
+                "curl https://fake_user:fake_pass@example.com/x",
+                "curl https://***@example.com/x",
+                "fake_pass",
+            ),
+            (
+                "\u{2500}Authorization: Bearer fake-boxtok",
+                "\u{2500}Authorization: Bearer ***",
+                "fake-boxtok",
+            ),
+            (
+                "echo \u{2500}\u{2500} --token=fake-after-dash",
+                "echo \u{2500}\u{2500} --token=***",
+                "fake-after-dash",
+            ),
+            (
+                "abcdefghijk\u{2500}rest MY_PASSWORD=fake-pw",
+                "abcdefghijk\u{2500}rest MY_PASSWORD=***",
+                "fake-pw",
+            ),
+        ];
+        for (line, want, secret) in cases {
+            let got = redact_secrets(line);
+            assert_eq!(got.as_ref(), *want, "{line:?}");
+            assert!(!got.contains(secret), "{secret} survived in {got:?}");
+            // URL userinfo leaves no colon behind, so holds_redacted_secret does not see it;
+            // that is unchanged here.
+            if !line.contains("://") {
+                assert!(holds_redacted_secret(&got), "{got:?}");
+            }
+        }
+    }
+
+    /// The repair walks old stored rows; a row shaped like the laptop one must not stop it.
+    #[test]
+    fn int373_repair_survives_a_multibyte_row_and_still_redacts() {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        db.conn
+            .execute(
+                "DELETE FROM shell_state WHERE key = ?1",
+                [RECORDED_ROWS_REPAIR_KEY],
+            )
+            .unwrap();
+        for cmd in [
+            "abcdefghijk\u{2500}rest x=1",
+            "export MY_PASSWORD=fake-hunter2",
+        ] {
+            db.conn
+                .execute(
+                    "INSERT INTO shell_history (command, timestamp, cwd) VALUES (?1, 1, '/w')",
+                    [cmd],
+                )
+                .unwrap();
+        }
+        let counts = repair_recorded_rows(&db.conn)
+            .unwrap()
+            .expect("first run repairs");
+        assert_eq!(counts.history_redacted, 1);
+        assert_eq!(counts.audit_redacted, 1);
+        let rows: Vec<String> = {
+            let mut st = db
+                .conn
+                .prepare("SELECT command FROM shell_history ORDER BY id")
+                .unwrap();
+            st.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            rows,
+            vec![
+                "abcdefghijk\u{2500}rest x=1".to_string(),
+                "export MY_PASSWORD=***".to_string()
+            ]
+        );
+        let key: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM shell_state WHERE key = ?1",
+                [RECORDED_ROWS_REPAIR_KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(key, 1);
     }
 }
 
