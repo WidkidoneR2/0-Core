@@ -3,7 +3,7 @@ id: 373
 date: 2026-11-29
 type: fix
 title: "nsh leaves reload and exec rows open, records no row for builtins, stores secrets and expanded history, and gives wrong statuses, so each entered line is recorded once as typed, redacted, and closed with the status bash gives"
-status: planned
+status: in-progress
 tags: [novashell, history, status, foundation]
 depends_on: []
 format: 3
@@ -222,7 +222,7 @@ written (see Limits).
   not complete.
 
 ## Success Criteria
-- [ ] G1 red first: nine int373_ tests in main.rs
+- [x] G1 red first: nine int373_ tests in main.rs
       fail on main and nothing else changes. They
       cover a closed row per segment, assignment
       status 0, export and unset of every word, exit
@@ -232,9 +232,9 @@ written (see Limits).
       `!` rows.
       ask: the nine tests fail on main and nothing
       else changes
-      ruling:
-      evidence:
-- [ ] G2 the fix: the contract above, plus nine
+      ruling: confirmed on int-373 548ef95c
+      evidence: 548ef95c adds 267 lines to main.rs and removes none, no production change; the added lines equal the nine int373_ tests in g1-tests.rs; on a fresh archive of main c206bb57 with those tests added, 0 passed 9 failed 354 filtered; the nine failed tests are every segment that runs gets one closed row, an assignment that worked is status zero, export and unset take every word, exit without a number keeps the last status, a stopped job is status 148, timing is not written to shell_history, history and audit hold the redacted line, failure memory holds no secret, and history lookups skip history references
+- [x] G2 the fix: the contract above, plus nine
       int373_contract and seven int373_repair tests
       (they do not compile on main: the helpers are
       new), and the record.rs owner tests, including
@@ -252,9 +252,9 @@ written (see Limits).
       strings moved unchanged.
       ask: each finding closed in code and unit
       tests, and nothing else moved
-      ruling:
-      evidence:
-- [ ] G3 box proof: the same -c and pty scripts on
+      ruling: confirmed on int-373 0f2b8d15, with the follow-up 028a0359
+      evidence: 0f2b8d15 changes commands/mod.rs db.rs engine.rs error.rs exec.rs jobs.rs main.rs and adds record.rs, 3134 added 1364 removed; blobs record.rs d37534c9, main.rs 9f1e70dd, engine.rs d2f69140, db.rs da198002, exec.rs e7ba3028, commands/mod.rs 48438471, error.rs 2266cec2, jobs.rs 378bab46; safety_guard.rs 0d8cffc0 and Cargo.toml 89fa932b, version 6.2.4, unchanged. Box, rustc 1.88.0, env -i cargo test -p novashell on a tree with those blobs: 386 passed 0 failed, including 9 int373, 9 int373_contract, 7 int373_repair, 7 record.rs owner tests with only_the_owner_writes_the_record, 4 int371 and 14 int372. Box clippy on the owner tree with the same blobs: 0 novashell warnings; rustfmt hunks equal to main. 028a0359 changes only db.rs, 158 added 4 removed: authorization_at no longer slices a stored line mid-character, the laptop G4c panic at db.rs:231 with exit 101; it adds three int373 tests in db.rs; db.rs blob e4010b06 equals the box prototype; box cargo test -p novashell 389 passed 0 failed on that tree; rustfmt --check on db.rs clean; box cargo clippy -p novashell --all-targets on that same tree of blobs, 0 novashell warnings, exit 0. The filed ask says novashell 386: that is 0f2b8d15. 389 is 028a0359. Job order said G2 is one commit; the fix is 0f2b8d15 plus 028a0359
+- [x] G3 box proof: the same -c and pty scripts on
       main and the branch, scratch HOME under /tmp.
       Main shows The Problem. The branch: one history
       row per line, as typed and redacted; no row
@@ -269,9 +269,9 @@ written (see Limits).
       else.
       ask: the same scripts, main against branch,
       show the bug then the fix
-      ruling:
-      evidence:
-- [ ] G4 laptop: novashell tests, doors and d as on
+      ruling: confirmed on box, main c206bb57 against branch 0f2b8d15
+      evidence: same -c and pty scripts, sets A to L and N, scratch HOME under /tmp, both binaries built with rustc 1.88.0 from git archives; branch dumps equal the owner logs and main dumps equal the r2 logs, 0 differing lines. Main shows the problem: the four fake secrets 14 times in history, audit and failure memory; TIMING rows; reload and exec rows left started; no row from export, let, unset, a shell loop, flow or persist; a question-mark line writes a second history row; sleep 20 then Ctrl-Z recorded ok 0; false then exit leaves 0 and exit abc 0; export A=1 B=2 sets A to 1 B=2. Branch: one history row per line, as typed; the fake secrets 0 times; no TIMING row; reload and exec closed as exit, no row left started; every builtin that ran has a row; a question-mark line one history row; sleep 20 then Ctrl-Z stopped 148, and in set L fg closes a stopped row ok 0 and kill closes one error 143; false then exit leaves 1 and exit abc 2; export A=1 B=2 sets both; -c of a question-mark line with no input cancels, exit 1, recorded blocked with exit NULL. Copies of six databases main wrote, A D E F H K, opened once by the branch with -c true: the repair counts in g3-migrate, audit trigger SQL unchanged, update on audit still refused, no audit row deleted, the only other new row the -c true. G3 ran on 0f2b8d15, db.rs da198002, not on 028a0359. The 028a0359 fix was proven on box apart from G3: a synthetic db with a row of 11 ASCII bytes then U+2500 made the unfixed branch nsh -c true exit 101 with no key, and the fixed nsh exit 0 with recorded_rows_repair_v1 history_redacted=1 audit_redacted=1
+- [x] G4 laptop: novashell tests, doors and d as on
       main. Before the branch nsh first opens the
       live state.db, a copy is kept outside the repo.
       The branch build opens a /tmp copy first; its
@@ -281,8 +281,8 @@ written (see Limits).
       with fake secret values are checked in a
       scratch shell.
       ask: the laptop agrees
-      ruling:
-      evidence:
+      ruling: confirmed on laptop
+      evidence: first run on 0f2b8d15: cargo test -p novashell 386 passed 0 failed; the live state.db, its wal and shm copied outside the repo to /home/christian/int373-live-state-db-copy/state-20261129-214452.db, sha16 3ce91d7fb6616c23, before any branch nsh opened it; the checker stopped on its own scratch env check before any nsh ran. G4c on 0f2b8d15: the branch nsh -c true on the /tmp work copy panicked at db.rs:231, exit 101, no key written, live not opened; fixed by 028a0359. G4d, ff from 0f2b8d15 to 028a0359: cargo test -p novashell 389 passed 0 failed, build ok, nsh 6.2.4; /tmp work copy quick_check ok, key absent before, nsh -c true exit 0, recorded_rows_repair_v1 history_redacted=481 audit_redacted=303 executions_redacted=187 state_redacted=3 snapshots_redacted=1 sessions_redacted=0 timing_deleted=8530 nl_copies_deleted=6 exec_rows_closed=212; history 254808 to 246272, audit 157763 unchanged, one new ce row from -c true, started 961 to 749, reload and exec started 212 to 0; fake secret lines in a different scratch db all redacted, 0 fake values stored; checker RESULT RULE. Live open on 028a0359: nsh -c true exit 0, the same eight counts and timing_deleted=8535. Eric ruled the 5 extra TIMING deletes: the installed nsh still writes TIMING rows, and it wrote them to the live database after the 21:44 copy and before this open; the repair deletes every TIMING row present at open. Those 5 rows were not individually dumped. doors on 028a0359: 4 passed 0 failed, core 0.3s, shell 1.2s, nsh-test 149.7s, validate 0.0s. d HEALTHY 100 pct 27 of 27, Warnings 0, Failed 0, Integrity 100 pct, Intent Ledger All 77 valid, tree clean, all pushed. nsh still 6.2.4 until close
 
 ## Job order
 Jobs run on branch int-373 only. Agents never push to
