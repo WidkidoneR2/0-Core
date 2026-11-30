@@ -77,7 +77,10 @@ pub enum CommandResult {
     /// builtin and `fsh -c 'exit 3'` answered 0. Widened for the same reason Error above was: a new
     /// variant would be swallowed by the `_` arms, while widening this one makes every construction
     /// and every explicit match a compile error, so completeness is proven rather than audited.
-    Exit(i32),
+    ///
+    /// Finding 13: widened again the same way. `None` is `exit` with no number, which leaves
+    /// with the last command's status; only the engine knows that, so it resolves it.
+    Exit(Option<i32>),
     /// INT-143: "this command is not an fsh builtin" -- an ANSWER, not an action.
     ///
     /// INT-201 (2026-08-05): produced by execute_impl's `!allow_external` arms and consumed by
@@ -1403,13 +1406,12 @@ fn execute_dispatch(
         "on" => on_cmd(db, args),
         "help" | "h" => help(),
         "?" => CommandResult::Output(crate::nl::render_pattern_list()),
-        // INT-201: `exit N` means exit WITH N. A non-numeric or absent argument is 0, which is
-        // what every other shell does -- `exit` alone succeeds.
-        "exit" | "quit" | "q" => CommandResult::Exit(
-            args.first()
-                .and_then(|a| a.parse::<i32>().ok())
-                .unwrap_or(0),
-        ),
+        // INT-201: `exit N` means exit WITH N.
+        // Finding 13: `exit` alone leaves with the status of the last command (None here: the
+        // engine that absorbs this knows it, dispatch does not). The old comment said 0 is what
+        // every other shell does; bash, dash and zsh all keep the last status. A word that is not
+        // a number is an error that still leaves, with 2, and two words do not leave at all.
+        "exit" | "quit" | "q" => exit_builtin(&cmd, args),
         // INT-174 — Structured Errors
         "last_error" | "last-error" => last_error_cmd(db, args),
         "errors" => error_history_cmd(db, args),
@@ -1651,14 +1653,14 @@ fn execute_dispatch(
         "tree" => tree_cmd(args),
         "fstat" | "stat" => stat_cmd(args),
         "peek" | "preview" => preview_cmd(args),
-        "exec" => exec_cmd(args),
+        "exec" => exec_cmd(args, db, core_root),
         "realpath" | "rp" => realpath_cmd(args),
         // INT-143 case 3: `time` must be able to time fsh's OWN commands.
         // `time` sits before the fallthrough, so it needs its own allow_external handling --
         // otherwise `time cmd > file` runs twice. That lesson cost a git regression earlier.
         "time" if !args.is_empty() && !allow_external => CommandResult::NotBuiltin,
         "time" => time_cmd(line, args, db, core_root),
-        "reload" => reload_nsh(),
+        "reload" => reload_nsh(db),
         "source" => source_cmd(args),
         "net" | "network" => sys_network(),
         "power" | "pwr" => power_cmd(db, args),
@@ -2119,11 +2121,16 @@ fn execute_dispatch(
                     // session-specific system noise (DBUS addr, XDG runtime paths, PID vars)
                     // that would be wrong to restore into a different session. PATH plus any
                     // ZERO_*/NSH_* project vars are what "reproducible" actually needs.
+                    // Finding 9: a secret-named variable is kept by name with its value as ***.
                     let env_map: std::collections::BTreeMap<String, String> = std::env::vars()
                         .filter(|(k, _)| {
                             k == "PATH"
                                 || k.starts_with("ZERO_")
                                 || k.starts_with("NSH_")
+                        })
+                        .map(|(k, v)| {
+                            let v = if crate::db::is_secret_name(&k) { "***".to_string() } else { v };
+                            (k, v)
                         })
                         .collect();
                     let env_json = serde_json::to_string(&env_map).unwrap_or_else(|_| "{}".to_string());
@@ -2165,8 +2172,12 @@ fn execute_dispatch(
                             let env_map: std::collections::BTreeMap<String, String> =
                                 serde_json::from_str(&env_json).unwrap_or_default();
                             let env_count = env_map.len();
+                            // Finding 9: a secret was saved as ***; restoring that would replace the
+                            // real value in this session, so a *** value is skipped.
                             for (k, v) in &env_map {
-                                std::env::set_var(k, v);
+                                if v != "***" {
+                                    std::env::set_var(k, v);
+                                }
                             }
                             let cmds: Vec<String> = serde_json::from_str(&cmds_json).unwrap_or_default();
                             let mut out = format!(
@@ -6763,11 +6774,12 @@ fn fsh_diag(db: &StateDb) -> CommandResult {
         )
         .unwrap_or(None)
         .unwrap_or(0.0);
-    // Error rate (commands with TIMING: that ran long)
+    // Commands that ran long (over 500 ms). Finding 23: counted on command_execution, which has
+    // every duration; the TIMING: rows this counted are no longer written.
     let slow_cmds: i64 = db
         .conn
         .query_row(
-            "SELECT COUNT(*) FROM shell_history WHERE command LIKE 'TIMING:%'",
+            "SELECT COUNT(*) FROM command_execution WHERE duration_ms > 500",
             [],
             |r| r.get(0),
         )
@@ -9500,7 +9512,10 @@ fn spawn_with_tee_jc(
     let captured_stderr = tee.join().unwrap_or_default();
     let _ = db.conn.execute(
         "INSERT OR REPLACE INTO shell_state (key, value) VALUES ('last_stderr', ?1)",
-        rusqlite::params![String::from_utf8_lossy(&captured_stderr).to_string()],
+        // Finding 9: stderr can repeat a secret-shaped argument; store it redacted.
+        rusqlite::params![
+            crate::db::redact_secrets(&String::from_utf8_lossy(&captured_stderr)).into_owned()
+        ],
     );
     status
 }
@@ -11271,6 +11286,11 @@ fn last_command_cmd(db: &StateDb, args: &[&str]) -> CommandResult {
     match last_failed {
         None => CommandResult::Output("  ○ No failed commands recorded this session".to_string()),
         Some(cmd) => match sub {
+            // Finding 9: the stored line is redacted. Running it would pass `***` as the secret.
+            "retry" if crate::db::holds_redacted_secret(&cmd) => CommandResult::Error(
+                format!("last_command retry: `{cmd}` had a secret removed when it was stored -- type it again").into(),
+                1,
+            ),
             "retry" => {
                 println!("  {} Retrying: {}", "↺".bright_cyan(), cmd.bright_white());
                 println!();
@@ -12885,6 +12905,22 @@ fn time_cmd(line: &str, args: &[&str], db: &StateDb, core_root: &str) -> Command
     CommandResult::Empty { suspension: None }
 }
 
+/// Finding 13: what `exit [N]` asks for, as bash answers it. The status is taken modulo 256,
+/// which is what the process will report anyway (`exit 300` leaves with 44).
+fn exit_builtin(name: &str, args: &[&str]) -> CommandResult {
+    match args {
+        [] => CommandResult::Exit(None),
+        [n] => match n.parse::<i64>() {
+            Ok(code) => CommandResult::Exit(Some(code.rem_euclid(256) as i32)),
+            Err(_) => {
+                eprintln!("nsh: {name}: {n}: numeric argument required");
+                CommandResult::Exit(Some(2))
+            }
+        },
+        _ => CommandResult::Error(format!("{name}: too many arguments").into(), 1),
+    }
+}
+
 fn resolve_nsh_binary() -> String {
     // ship installs nsh into paths::bin_dir(), so that is asked for first.
     let deployed = zero_core::paths::bin_dir().join("nsh");
@@ -12903,7 +12939,23 @@ fn resolve_nsh_binary() -> String {
 // "is there a newer nsh?" directly. No marker file: the old one lived in /tmp, every nsh process
 // (nsh-test starts hundreds) rewrote it, and on Omarchy the deployed path never changes, so
 // comparing paths could not see a new build (INT-247, 2026-09-29).
-fn reload_nsh() -> CommandResult {
+/// Finding 6: nothing runs after a successful exec(), so the row of the line that replaces the
+/// process is closed first, as `exit`, by the record owner (record.rs); if exec() comes back it
+/// recloses the row with the error. `exec` of another program ends the session, so session
+/// memory is saved as the exit path saves it; `reload` and `exec nsh` keep the session and do
+/// not rewrite it.
+fn close_row_before_exec(
+    db: &StateDb,
+    core_root: Option<&str>,
+) -> Option<crate::record::ExecClose> {
+    let closed = crate::record::close_as_exit_before_exec(db);
+    if let Some(root) = core_root {
+        crate::session::SessionMemory::save(root, None, db);
+    }
+    closed
+}
+
+fn reload_nsh(db: &StateDb) -> CommandResult {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
     let target = resolve_nsh_binary();
@@ -12916,11 +12968,13 @@ fn reload_nsh() -> CommandResult {
         ));
     }
     println!("  New nsh build -- reloading: {}", target);
+    let closed = close_row_before_exec(db, None);
     let err = std::process::Command::new(&target).exec();
+    crate::record::reclose_if_exec_failed(db, closed, 1);
     CommandResult::Error(format!("reload: {}: {}", target, err).into(), 1)
 }
 
-fn exec_cmd(args: &[&str]) -> CommandResult {
+fn exec_cmd(args: &[&str], db: &StateDb, core_root: &str) -> CommandResult {
     let home = std::env::var("HOME").unwrap_or_default();
     // Special case: exec nsh or exec fsh → re-exec current binary
     let cmd = match args.first() {
@@ -12939,9 +12993,11 @@ fn exec_cmd(args: &[&str]) -> CommandResult {
         // The nsh and shell names never reach this branch, so its last resort was dead code.
         cmd.to_string()
     };
+    let closed = close_row_before_exec(db, (!is_self).then_some(core_root));
     let err = std::process::Command::new(&resolved)
         .args(&args[1..])
         .exec();
+    crate::record::reclose_if_exec_failed(db, closed, 1);
     CommandResult::Error(format!("exec: {}: {}", cmd, err).into(), 1)
 }
 fn source_cmd(args: &[&str]) -> CommandResult {

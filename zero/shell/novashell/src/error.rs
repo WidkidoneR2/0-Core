@@ -164,14 +164,15 @@ pub fn make_error(
     // Store in shell_state as last_error
     let _ = db.conn.execute(
         "INSERT OR REPLACE INTO shell_state (key, value) VALUES ('last_error', ?1)",
-        rusqlite::params![err.to_storage()],
+        // Finding 9: the stored error carries the command line; redact it like history.
+        rusqlite::params![crate::db::redact_secrets(&err.to_storage())],
     );
     // Append to session error log
     let ts = err.timestamp;
     let log_key = format!("error_log_{}", ts);
     let _ = db.conn.execute(
         "INSERT OR REPLACE INTO shell_state (key, value) VALUES (?1, ?2)",
-        rusqlite::params![log_key, err.to_storage()],
+        rusqlite::params![log_key, crate::db::redact_secrets(&err.to_storage())],
     );
     err.display()
 }

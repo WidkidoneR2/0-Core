@@ -28,6 +28,7 @@ mod output;
 /// INT-227: platform facts, answered once.
 mod platform;
 mod pty_exec;
+mod record;
 mod registry;
 mod safety_guard;
 #[cfg(test)]
@@ -1174,6 +1175,58 @@ fn run_parallel(commands: &[String]) -> bool {
 
 /// INT-268: Natural language translation for ? prefix
 /// Pattern-based translation without LLM -- Project 0-specific rules
+/// What the REPL `?` prefix decided. Finding 7 and finding 8: only Run executes, and it
+/// executes through run_input; every other answer is recorded with its own status.
+enum NlAnswer {
+    Usage,
+    Unknown,
+    Declined,
+    Run(String),
+}
+
+impl NlAnswer {
+    /// The status and record state of a `?` line that ran nothing.
+    fn outcome(&self) -> (i32, Option<&'static str>) {
+        match self {
+            NlAnswer::Usage => (2, None),
+            NlAnswer::Unknown => (1, None),
+            // Declined, as a DELETE answered no is: blocked, nothing ran.
+            NlAnswer::Declined => (1, Some(crate::db::EXEC_BLOCKED)),
+            NlAnswer::Run(_) => (0, None),
+        }
+    }
+}
+
+/// Translate a `?` query and ask before running it. End of input is a no.
+fn ask_natural_language(query: &str) -> NlAnswer {
+    if query.is_empty() {
+        println!("  usage: ? <natural language query>");
+        println!("  examples: ? show health | ? what changed today | ? deploy everything");
+        return NlAnswer::Usage;
+    }
+    let Some((cmd, confidence)) = translate_natural_language(query) else {
+        println!("  Friday doesn't know how to translate: {}", query);
+        println!("  Try: core friday ask \"{}\"", query);
+        return NlAnswer::Unknown;
+    };
+    println!(
+        "  Friday translates ({:.0}% confidence):",
+        confidence * 100.0
+    );
+    println!("    -> {}", cmd);
+    print!("  Run this? (y/N): ");
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    if answer.trim().to_lowercase() == "y" {
+        NlAnswer::Run(cmd)
+    } else {
+        println!("  Cancelled");
+        NlAnswer::Declined
+    }
+}
+
 fn translate_natural_language(input: &str) -> Option<(String, f64)> {
     let q = input.trim().to_lowercase();
     // Rule table: (pattern_words, command, confidence)
@@ -1750,6 +1803,8 @@ fn main() -> Result<()> {
                 if let Some(word) = guard_command_word(&guard_line).map(|w| policy_identity(&w)) {
                     if let Some(warning) = safety_guard::check(&guard_line, &word) {
                         if !safety_guard::challenge_gate(&warning) {
+                            // Finding 7: refused on this door too is an outcome: blocked.
+                            crate::record::line(&mut engine, &cmd_str, |e| e.set_blocked());
                             std::process::exit(1);
                         }
                     }
@@ -2143,52 +2198,59 @@ fn keep_launch_cwd() -> bool {
 /// The engine is the eventual owner. It is not the owner yet because four main.rs free
 /// functions -- split_into_segments, detect_redirect, expand_vars and
 /// friday_next_cmd_hint -- would have to cross the crate boundary in the same change.
-/// INT-371: the command_execution row run_input opened for the segment now running, held until
-/// something closes it. Executors that know the outcome close it themselves; whatever is still
-/// open when the next segment starts, or when run_input returns, is closed once from here.
-pub(crate) struct OpenRecord {
-    execution_id: u64,
-    started: std::time::Instant,
+/// Finding 10: what a typed line asks of history.
+#[derive(Debug, PartialEq)]
+enum HistoryRef {
+    /// Not `!!` or `!pattern`: the line runs as typed.
+    NotARef,
+    /// The command it names, to run.
+    Found(String),
+    /// It names nothing, or only a line stored with its secret removed. The message says which.
+    Refused(String),
 }
 
-/// Close the open row if no executor did. Only a row still `started` changes (see
-/// `close_command_execution_if_open`), so a row the spine or legacy path closed is left alone.
-/// `executed_text` stays empty: this point does not know what ran, and guessing is not recording.
-fn close_open_record(
-    engine: &crate::engine::Engine,
-    open: &mut Option<OpenRecord>,
-    state: &str,
-    exit_code: Option<i32>,
-) {
-    if let Some(rec) = open.take() {
-        let finished_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        if let Err(e) =
-            engine
-                .db()
-                .close_command_execution_if_open(&crate::db::ExecutionCompletion {
-                    session_id: crate::exec::session_id(),
-                    execution_id: rec.execution_id,
-                    executed_text: None,
-                    state,
-                    exit_code,
-                    duration_ms: Some(rec.started.elapsed().as_millis() as u64),
-                    finished_at,
-                })
-        {
-            eprintln!("warning: failed to close command_execution record: {e}");
-        }
-    }
-}
-
-/// The state a finished segment gets from the exit status the shell recorded for it.
-fn state_from_exit(exit: Option<i32>) -> &'static str {
-    if exit.unwrap_or(0) == 0 {
-        crate::db::EXEC_OK
+/// Finding 10: resolve `!!` and `!pattern` for running only; the history row keeps what was typed.
+/// This session's lines come first, newest first, as bash keeps them: they are the lines as run,
+/// held in memory and never written. Older lines come from shell_history, where a secret is
+/// stored redacted (finding 9), so a line that lost its secret is refused rather than run with
+/// `***` in its place.
+fn resolve_history_ref(
+    typed: &str,
+    session_lines: &[String],
+    db: &crate::db::StateDb,
+) -> HistoryRef {
+    let t = typed.trim();
+    let (found, missing) = if t == "!!" {
+        (
+            session_lines
+                .last()
+                .cloned()
+                .or_else(|| db.get_last_command()),
+            "  nsh: no previous command".to_string(),
+        )
+    } else if t.starts_with('!') && t.len() > 1 && !t.starts_with("!!") {
+        let pattern = &t[1..];
+        (
+            session_lines
+                .iter()
+                .rev()
+                .find(|l| l.contains(pattern))
+                .cloned()
+                .or_else(|| db.get_command_matching(pattern)),
+            format!("  nsh: no history match for: {}", pattern),
+        )
     } else {
-        crate::db::EXEC_ERROR
+        return HistoryRef::NotARef;
+    };
+    match found {
+        None => HistoryRef::Refused(missing),
+        Some(cmd) if !session_lines.contains(&cmd) && crate::db::holds_redacted_secret(&cmd) => {
+            HistoryRef::Refused(format!(
+                "  nsh: `{}` had a secret removed when it was stored -- type it again",
+                cmd
+            ))
+        }
+        Some(cmd) => HistoryRef::Found(cmd),
     }
 }
 
@@ -2199,41 +2261,6 @@ pub(crate) fn run_input(
     shown_friday_suggestions: &mut std::collections::HashSet<String>,
     last_friday_intent: &mut Option<String>,
     session_commands: usize,
-) -> crate::engine::SegmentOutcome {
-    let mut open: Option<OpenRecord> = None;
-    let outcome = run_input_segments(
-        engine,
-        line,
-        job_table,
-        shown_friday_suggestions,
-        last_friday_intent,
-        session_commands,
-        &mut open,
-    );
-    // INT-371: ONE CLOSE FOR EVERY WAY OUT. run_input has a few dozen `continue`s and `return`s
-    // below the point where the row opens, and most of them never closed it: `exit` and a bare
-    // `FOO=1` stayed `started` forever. Closing here covers every return without touching them.
-    match outcome {
-        crate::engine::SegmentOutcome::ExitShell => {
-            close_open_record(engine, &mut open, crate::db::EXEC_EXIT, None)
-        }
-        crate::engine::SegmentOutcome::Next => {
-            let exit = engine.last_exit();
-            close_open_record(engine, &mut open, state_from_exit(exit), exit)
-        }
-    }
-    outcome
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_input_segments(
-    mut engine: &mut crate::engine::Engine,
-    line: &str,
-    mut job_table: &mut jobs::JobTable,
-    mut shown_friday_suggestions: &mut std::collections::HashSet<String>,
-    mut last_friday_intent: &mut Option<String>,
-    _session_commands: usize,
-    open: &mut Option<OpenRecord>,
 ) -> crate::engine::SegmentOutcome {
     let segments: Vec<(String, Option<bool>)> = split_into_segments(&line);
     // INT-201 ownership: owned by the current command line execution.
@@ -2249,11 +2276,6 @@ fn run_input_segments(
         ));
     }
     for (seg_idx, (segment, op)) in segments.iter().enumerate() {
-        // INT-371: the previous segment's row, if the path it took did not close it.
-        {
-            let exit = engine.last_exit();
-            close_open_record(engine, open, state_from_exit(exit), exit);
-        }
         // INT-307: restore power profile after compilation
         if seg_idx == 0 {
             if let Ok(prev) = engine.db().conn.query_row(
@@ -2312,986 +2334,946 @@ fn run_input_segments(
             continue;
         }
         prev_op = *op;
-        let line = segment.as_str();
-        // INT-191: the USER BOUNDARY, captured once and never mutated. Everything
-        // below rebinds `line` -- vars, subshells, globs, then aliases -- and Rust
-        // shadowing creates NEW bindings rather than rewriting this one, so this value
-        // survives intact to the execution boundary.
-        // ⚠️ Deliberately NOT named `original_line`: that name is already taken at ~2472
-        // by a value captured AFTER all four expansions, and its drift from "original"
-        // to "original relative to what follows" is the exact confusion this records
-        // against. `raw` means exactly what the user typed, including any FOO=1 prefix,
-        // because that is what the ExecContext field it feeds is documented to hold.
-        let raw_line = segment.to_string();
-        // INT-322 Phase 4: auto-snapshot before destructive commands
+        // Findings 6 to 14 and 23: the record owner opens this segment's row before anything
+        // can claim it and closes it once, from the engine, however run_segment returns.
+        let outcome = crate::record::segment(engine, segment, |engine| {
+            run_segment(
+                engine,
+                segment,
+                segment_count,
+                job_table,
+                shown_friday_suggestions,
+                last_friday_intent,
+            )
+        });
+        if let crate::engine::SegmentOutcome::ExitShell = outcome {
+            return outcome;
+        }
+        let _ = session_commands;
+    }
+    crate::engine::SegmentOutcome::Next
+}
+
+/// One segment of run_input. Findings 6 to 14 and 23: it records nothing itself; the record
+/// owner (record.rs) wraps it. Every early return is `Next` (the old loop `continue`) or
+/// `ExitShell`.
+#[allow(clippy::too_many_arguments)]
+fn run_segment(
+    mut engine: &mut crate::engine::Engine,
+    segment: &str,
+    segment_count: usize,
+    mut job_table: &mut jobs::JobTable,
+    mut shown_friday_suggestions: &mut std::collections::HashSet<String>,
+    mut last_friday_intent: &mut Option<String>,
+) -> crate::engine::SegmentOutcome {
+    let line = segment;
+    // INT-191: the USER BOUNDARY, captured once and never mutated. Everything
+    // below rebinds `line` -- vars, subshells, globs, then aliases -- and Rust
+    // shadowing creates NEW bindings rather than rewriting this one, so this value
+    // survives intact to the execution boundary.
+    // ⚠️ Deliberately NOT named `original_line`: that name is already taken at ~2472
+    // by a value captured AFTER all four expansions, and its drift from "original"
+    // to "original relative to what follows" is the exact confusion this records
+    // against. `raw` means exactly what the user typed, including any FOO=1 prefix,
+    // because that is what the ExecContext field it feeds is documented to hold.
+    let raw_line = segment.to_string();
+    // INT-167 P0 / INT-191 / finding 7: the lifecycle row is opened above every path that can
+    // claim the segment, by the record owner (record.rs) in run_input, before this runs.
+    // The timer feeds record_timing on the spine path.
+    let spine_timer = std::time::Instant::now();
+    // INT-322 Phase 4: auto-snapshot before destructive commands
+    {
+        // INT-195: canonical, quote-aware derivation. `"rmdir" /path` used to
+        // present `"rmdir`, which is absent from the destructive list below, so NO
+        // snapshot was captured. Witnessed on gen 432 against command_snapshots:
+        // the bare form produced auto-rmdir, the quoted form produced no row.
+        let snap_word = commands::command_word(line);
+        let _snap_tok = snap_word.as_str();
+        let _is_destructive = [
+            "rm",
+            "rmdir",
+            "mv",
+            "deploy",
+            "cicomplete",
+            "dc",
+            "sudo",
+            "dd",
+        ]
+        .contains(&_snap_tok)
+            || (_snap_tok == "git" && (line.contains(" push") || line.contains(" reset")));
+        if _is_destructive {
+            let _iid = engine.db().get_focus_intent();
+            engine.db().capture_snapshot(line, _iid.as_deref());
+        }
+        // INT-307 Phase 2: Friday power switching on compilation
         {
-            // INT-195: canonical, quote-aware derivation. `"rmdir" /path` used to
-            // present `"rmdir`, which is absent from the destructive list below, so NO
-            // snapshot was captured. Witnessed on gen 432 against command_snapshots:
-            // the bare form produced auto-rmdir, the quoted form produced no row.
-            let snap_word = commands::command_word(line);
-            let _snap_tok = snap_word.as_str();
-            let _is_destructive = [
-                "rm",
-                "rmdir",
-                "mv",
-                "deploy",
-                "cicomplete",
-                "dc",
-                "sudo",
-                "dd",
-            ]
-            .contains(&_snap_tok)
-                || (_snap_tok == "git" && (line.contains(" push") || line.contains(" reset")));
-            if _is_destructive {
-                let _iid = engine.db().get_focus_intent();
-                engine.db().capture_snapshot(line, _iid.as_deref());
+            let _compile_tok_owned = commands::command_word(line);
+            let _compile_tok = _compile_tok_owned.as_str();
+            let _is_compile = _compile_tok == "cargo"
+                && (line.contains(" build")
+                    || line.contains(" check")
+                    || line.contains(" test")
+                    || line.contains(" nextest"));
+            if _is_compile {
+                let _prev = engine
+                    .db()
+                    .conn
+                    .query_row(
+                        "SELECT value FROM shell_state WHERE key = 'power_profile'",
+                        [],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .unwrap_or_else(|_| "balanced".to_string());
+                let _ = engine.db().conn.execute(
+                            "INSERT OR REPLACE INTO shell_state (key, value) VALUES ('power_profile_prev', ?1)",
+                            rusqlite::params![_prev],
+                        );
+                let _ = std::process::Command::new("powerprofilesctl")
+                    .args(["set", "performance"])
+                    .status();
+                eprintln!("  Friday: switching to performance for compilation");
             }
-            // INT-307 Phase 2: Friday power switching on compilation
+        }
+    }
+    // Phase 18b — Flow mode: earliest intercept
+    {
+        // INT-195: canonical, quote-aware derivation -- see the census in 195.
+        let ftok_owned = commands::command_word(line);
+        let ftok = ftok_owned.as_str();
+        if ftok == "flow" {
+            let sub = line.split_whitespace().nth(1).unwrap_or("");
+            let arg = line.split_whitespace().nth(2).unwrap_or("");
             {
-                let _compile_tok_owned = commands::command_word(line);
-                let _compile_tok = _compile_tok_owned.as_str();
-                let _is_compile = _compile_tok == "cargo"
-                    && (line.contains(" build")
-                        || line.contains(" check")
-                        || line.contains(" test")
-                        || line.contains(" nextest"));
-                if _is_compile {
-                    let _prev = engine
-                        .db()
-                        .conn
-                        .query_row(
-                            "SELECT value FROM shell_state WHERE key = 'power_profile'",
-                            [],
-                            |r| r.get::<_, String>(0),
-                        )
-                        .unwrap_or_else(|_| "balanced".to_string());
-                    let _ = engine.db().conn.execute(
-                                "INSERT OR REPLACE INTO shell_state (key, value) VALUES ('power_profile_prev', ?1)",
-                                rusqlite::params![_prev],
+                let fdb = engine.db();
+                match sub {
+                    "focus" => {
+                        if arg.is_empty() {
+                            println!("  {} usage: flow focus INT-NNN", "\u{2717}".bright_red());
+                        } else if !arg.starts_with("INT-") {
+                            println!("  {} must be INT-NNN format", "\u{2717}".bright_red());
+                        } else {
+                            if let Err(e) = fdb.set_focus_intent(arg) {
+                                eprintln!("warning: failed to set focus intent: {}", e);
+                            }
+                            println!(
+                                "  {} focus set -> {}",
+                                "\u{1f332}".normal(),
+                                arg.bright_green().bold()
                             );
-                    let _ = std::process::Command::new("powerprofilesctl")
-                        .args(["set", "performance"])
-                        .status();
-                    eprintln!("  Friday: switching to performance for compilation");
-                }
-            }
-        }
-        // Phase 18b — Flow mode: earliest intercept
-        {
-            // INT-195: canonical, quote-aware derivation -- see the census in 195.
-            let ftok_owned = commands::command_word(line);
-            let ftok = ftok_owned.as_str();
-            if ftok == "flow" {
-                let sub = line.split_whitespace().nth(1).unwrap_or("");
-                let arg = line.split_whitespace().nth(2).unwrap_or("");
-                {
-                    let fdb = engine.db();
-                    match sub {
-                        "focus" => {
-                            if arg.is_empty() {
-                                println!("  {} usage: flow focus INT-NNN", "\u{2717}".bright_red());
-                            } else if !arg.starts_with("INT-") {
-                                println!("  {} must be INT-NNN format", "\u{2717}".bright_red());
-                            } else {
-                                if let Err(e) = fdb.set_focus_intent(arg) {
-                                    eprintln!("warning: failed to set focus intent: {}", e);
-                                }
-                                println!(
-                                    "  {} focus set -> {}",
-                                    "\u{1f332}".normal(),
-                                    arg.bright_green().bold()
-                                );
-                            }
-                        }
-                        "clear" => {
-                            if let Err(e) = fdb.clear_focus_intent() {
-                                eprintln!("warning: failed to clear focus intent: {}", e);
-                            }
-                            println!("  {} focus cleared", "\u{25cb}".dimmed());
-                        }
-                        "status" | "" => match fdb.get_focus_intent() {
-                            Some(intent) => {
-                                println!();
-                                println!(
-                                    "  {} {}",
-                                    "Active focus:".dimmed(),
-                                    intent.bright_green().bold()
-                                );
-                                println!("  {} flow clear  to release", "hint:".dimmed());
-                                println!();
-                            }
-                            None => {
-                                println!(
-                                    "  {} no active focus -- use: flow focus INT-NNN",
-                                    "\u{25cb}".dimmed()
-                                );
-                            }
-                        },
-                        _ => {
-                            println!("  {} unknown subcommand: {}", "\u{2717}".bright_red(), sub);
-                            println!("  usage: flow | flow focus INT-NNN | flow clear");
                         }
                     }
-                }
-                // INT-169: record the status rather than leaving the PREVIOUS command's.
-                // the flow command completed. A stale code here is invisible today, but `&&`
-                // is about to read this value to decide whether the next part runs.
-                engine.set_last_exit(Some(0));
-                continue;
-            }
-        }
-
-        // INT-220 Gate 11 -- friday dismiss: negative learning
-        if let Some(outcome) = engine.try_friday_dismiss(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        // INT-203 fix -- route friday subcommands to core friday
-        if let Some(outcome) = engine.try_friday_subcommand(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        // INT-220 -- friday <question>: ask Friday about Project 0
-        // INT-342: db-browse -- launch state.db TUI browser
-        if let Some(outcome) = engine.try_db_browse(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        // INT-279 FQL: friday where/show/explain/recall direct queries
-        if let Some(outcome) = engine.try_friday_query(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        // INT-278 -- friday chat: launch Friday Chat TUI (intercept first)
-        if let Some(outcome) = engine.try_friday_chat(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        if let Some(outcome) = engine.try_friday_ask(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-
-        // Natural language ?prefix
-        if let Some(outcome) = engine.try_nl_query(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-
-        // Execute
-        // `trimmed` moved into the engine with the assignment body, but the spine-exec
-        // debug entry below still wants it. A one-line derivation is cheaper to repeat
-        // than to thread back out, and it cannot drift from what the method computes.
-        let trimmed = line.trim();
-        if let Some(outcome) = engine.try_let(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        if let Some(outcome) = engine.try_export(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-
-        if let Some(outcome) = engine.try_unset(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        // persist VAR — save variable to state.db for cross-session persistence
-        if let Some(outcome) = engine.try_persist(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        // INT-262: unpersist NAME -- the inverse of persist; removes the stored entry only.
-        if let Some(outcome) = engine.try_unpersist(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        // INT-169 DEBUG ENTRY: run one line through the SPINE path end to end --
-        // parse, lower with the real session variables, then execute with the SAME
-        // preexec/postexec hooks the text path gets.
-        //
-        // DELIBERATELY OPT-IN. The REPL still routes every normal command through
-        // the text path. Whether to route user commands through the spine is a
-        // MIGRATION decision, separate from proving the path works, and the first
-        // real flip should be a one-line routing change rather than a discovery
-        // exercise.
-        //
-        // PLACED HERE ON PURPOSE: above expand_vars, so the line arrives UNEXPANDED
-        // and the spine's own resolver actually does the work. Below it, $MY_VAR
-        // would already be a literal and the test would prove nothing -- the same
-        // way `spine parse` cannot demonstrate variable recognition.
-        //
-        // Hyphenated because `spine exec` (with a space) is caught by the builtin
-        // dispatch in commands/mod.rs, which has no session state. Two entry points,
-        // two capabilities: `spine exec` = no vars, no hooks; `spine-exec` = the
-        // full path. The former becomes redundant once the flip lands.
-        if let Some(outcome) = engine.try_spine_exec(trimmed) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-
-        // INT-285 BUG 2 FIX: shell control structures bypass fsh expansion
-        // for/while/until/if/case go to sh with variables unexpanded
-        // INT-195: canonical, quote-aware derivation. Bound first because a String
-        // will not match &str literal patterns inside matches!.
-        if let Some(outcome) = engine.try_shell_construct(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        // BUG-298-2: heredoc — route << blocks to sh -c before
-        // alias expansion or any other processing touches the line.
-        if let Some(outcome) = engine.try_heredoc(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        // INT-169 blocker 6: MOVED ABOVE THE EXPANSIONS. This ran last, AFTER
-        // vars, substitutions and globs -- so an alias BODY was a separate,
-        // entirely unexpanded language fragment. Measured on the deployed shell:
-        // `alias t='echo [$HOME]'; t` printed [$HOME] literally, and the same for
-        // $(...) and *.md. The typed line was expanded before the alias was even
-        // known, and the body it produced was never expanded at all.
-        //
-        // ⚠️ Placed BELOW the two sh -c escape hatches on purpose: shell
-        // constructs and heredocs both inspect the RAW line and delegate before
-        // any processing, so moving above them would change what they catch.
-        //
-        // ⚠️ The cat_with_redirect decision travels WITH the call because the
-        // bypass mechanism IS not-expanding: leaving it below would leave nothing
-        // to bypass and would reintroduce BUG-298-4.
-        // Expand aliases before pipeline parsing
-        // INT-171 gate 2: command word is quote-aware (`"ll" foo` -> ll), so the
-        // alias lookup below resolves a quoted command instead of missing it.
-        mark("aliases expanded");
-        // ⭐ RESERVED NAMES WIN OVER ALIASES, AND THIS IS THE PRECEDENCE POINT.
-        //
-        // `fg` was an alias for zero-git, so `fg 1` became `zero-git 1` HERE --
-        // and try_fg below then asked `command_word`, got `zero-git`, and declined.
-        // The job control builtin was unreachable by name. Measured 2026-09-13:
-        // `fg 1` -> `error: unrecognized subcommand '1'` from git.
-        //
-        // ⚠️ RENAMING THE ALIAS WOULD NOT FIX THIS. It would remove one collision and
-        // leave the shape intact: any user aliasing `fg`, `bg` or `jobs` would make the
-        // shell's own job control disappear. Reserved names must be a property of the
-        // SHELL, not of a config file.
-        //
-        // ⭐ AND THE TEST IS THE RAW LINE, NOT THE EXPANDED ONE. Once expansion has run the
-        // evidence is gone -- which is why the question is asked first.
-        //
-        // Scoped to what is_repl_state_command actually claims, so `fg commit` and
-        // `fg push` still expand to the git alias. ONLY `fg <n>`, bare `fg`, `jobs` and
-        // `kill %N` are reserved.
-        let line = if is_repl_state_command(line) {
-            line.to_string()
-        } else {
-            engine.expand_aliases(line)
-        };
-        let line = line.as_str();
-        // INT-169 blocker 6: THE ROUTING POINT. Placed HERE, above expand_vars,
-        // because the spine performs variable, substitution and glob expansion
-        // ITSELF -- routing below these would hand it text legacy had already
-        // transformed, making its three capabilities dead code and rebuilding the
-        // string re-inspection the spine exists to end. Aliases are already
-        // resolved above, which is what the alias-order move earlier today was for.
-        //
-        // `None` means NOT MINE: fall through with the source untouched, exactly as
-        // if routing did not exist. Legacy must receive what it would have received.
-        // INT-169: DEFAULT ON, and INT-201 (2026-08-05) settled what the variable MEANS. It is not a
-        // fallback shell and cannot be one: the inline redirect and pipeline executors were deleted
-        // once the spine claimed every form of both, so legacy no longer implements them. NSH_SPINE=0
-        // is a MIGRATION AID -- a way to compare routing -- and lines legacy cannot run are refused
-        // with a message naming what is missing. Generation rollback is the real escape hatch.
-        // Flipped once the evidence stopped improving from testing: 107/107 through the
-        // router, the migration audit at zero unexpected and zero feature gaps, and the
-        // counters showing the spine claims what it owns and declines what it refuses.
-        // What remains is answerable only by real use, which needs the default to be on.
-        // ⚠️ REPL-STATE COMMANDS ARE NOT ROUTABLE. `jobs`, `fg <n>` and `kill %n` read and mutate
-        // the JobTable that lives in this loop, which spine dispatch has no path to -- so the
-        // spine can PARSE them and can never RUN them. Excluded before the attempt rather than
-        // handled inside it: the router's contract is that a claim means ownership.
-        // INT-167 P0 / INT-191: THE LIFECYCLE RECORD OPENS ABOVE THE FORK.
-        //
-        // Measured 2026-08-21 with NSH_TRACE: command_execution held 2,419 rows and
-        // stopped around 2026-08-18. Nothing broke -- the TRAFFIC MOVED. A spine-handled
-        // command hits `continue` below and never reaches execute_and_record, so the
-        // recorder that INT-191 built lives on the legacy path only, and the shell has
-        // been executing commands with no lifecycle row for three days.
-        //
-        // Opening it here means the record exists regardless of which executor claims
-        // the line, which is what INT-191's own rule demands: postexec cannot own this,
-        // because it never runs for a blocked command. One owner, above the fork.
-        let lifecycle_exec_id = crate::exec::next_execution_id();
-        let spine_timer = std::time::Instant::now();
-        {
-            let started_at = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let cwd = std::env::current_dir().unwrap_or_default();
-            // INT-371: the active intent, as shell_history and July's producer recorded it.
-            let focus_intent = engine.db().get_focus_intent();
-            if let Err(e) = engine
-                .db()
-                .begin_command_execution(&crate::db::ExecutionStart {
-                    session_id: crate::exec::session_id(),
-                    execution_id: lifecycle_exec_id,
-                    // INT-371: what the user typed for this segment, BEFORE alias expansion.
-                    // `line` here is already expanded (a few lines up), which made `gs` record
-                    // typed_text = 'git status' from 2026-08-22 on. raw_line is the user boundary.
-                    typed_text: &raw_line,
-                    cwd: &cwd.to_string_lossy(),
-                    intent_id: focus_intent.as_deref(),
-                    started_at,
-                })
-            {
-                eprintln!("warning: failed to open command_execution record: {e}");
-            }
-            *open = Some(OpenRecord {
-                execution_id: lifecycle_exec_id,
-                started: spine_timer,
-            });
-        }
-        // THE SEGMENT BOUNDARY IS A SECURITY BOUNDARY, and it was not one until now.
-        //
-        // Measured 2026-09-02: `alias zzc3 = 'rm -rf /nonexistent'` then `zzc3` CHALLENGES,
-        // and `true && zzc3` runs SILENTLY. The line-level guard judges the whole line, so
-        // guard_command_word answers `true` -- the first word -- and the rm rule needs the
-        // word AND the flags. Neither half arrives. Every segment after the first was
-        // outside the gate.
-        //
-        // ⭐ FOUR CONSTRAINTS, EACH FROM THE CODE RATHER THAN CHOSEN:
-        //
-        // 1. split_into_segments STAYS THE SOLE SEGMENTER. The guard consumes its output and
-        //    does not learn about `&&`. The ast.rs note at AstNode::Background already ruled
-        //    that a second reading of the language is how a scope gets claimed that was never
-        //    observed; the earlier objection here declined a second SEGMENTER, not a second
-        //    call site.
-        //
-        // 2. AFTER chain_skips, so only segments that WILL RUN are judged. `false && rm -rf x`
-        //    never reaches this line for the rm, and a challenge for a command that cannot
-        //    execute is the loud-shell failure the philosophy names -- an alarm answered yes
-        //    every time teaches the answer.
-        //
-        // 3. AFTER expand_aliases at ~1492, because INT-197 ruled the guard judges what WILL
-        //    RUN rather than what was typed. That is the same three-step shape both existing
-        //    call sites use: expand, derive the word from the expansion, judge the expansion.
-        //
-        // 4. ONLY WHEN segment_count > 1. A single-segment line was already judged by the
-        //    line-level guard above run_input, and asking twice would challenge the same word
-        //    twice for no reason other than passing through two layers.
-        //
-        // ⚠️ THE OUTER GUARD IS NOT REDUNDANT AND MUST STAY. It sits ABOVE the multi-line
-        // branch, so it covers a pasted block that never reaches run_input at all -- the
-        // property INT-196 M8 proved holds. This closes the compound gap; it does not replace
-        // what already works.
-        //
-        // INT-364: AND INSIDE A GROUP. try_grouping runs `( ... )` through run_input, and the
-        // line-level guard judged the `(`, which is no word at all. So a single piece inside a
-        // group was never judged: `(rm -rf /x)` and `true && (dd of=f)` ran ungated.
-        //
-        // INT-365: AND AFTER EVERY `|`. A pipeline is one segment, and both the door and the
-        // check above read its first word only, so `echo x | dd of=f` ran ungated. Every stage
-        // after the first is judged here on every line; the first word still only when the door
-        // did not judge it, so `dd | cat` is asked once, not twice.
-        if let Some(warning) = guard_segment(line, segment_count > 1 || engine.in_group()) {
-            if !safety_guard::challenge_gate(&warning) {
-                engine.set_last_exit(Some(1));
-                // INT-371: a refusal is an outcome, not an absence: blocked, no process ran.
-                close_open_record(engine, open, crate::db::EXEC_BLOCKED, None);
-                continue;
-            }
-        }
-        // WHICH EXECUTOR CLAIMED THIS LINE? The question cost hours on 2026-08-21, when a
-        // command's path could only be inferred from which side effects appeared. There are
-        // three answers -- spine, legacy, or sh -- and nothing reported them.
-        mark("about to route");
-        match engine.route_through_spine(line, &mut job_table) {
-            crate::engine::RouteOutcome::Handled => {
-                crate::observe::emit(crate::observe::Event {
-                    level: crate::observe::Level::Debug,
-                    target: crate::observe::Target::Router,
-                    message: "spine ran (post-alias)",
-                    fields: &[("line", format!("{:?}", line))],
-                });
-                // CLOSE THE RECORD WHERE IT WAS OPENED. The opening moved above this fork
-                // earlier today so every executor is recorded, but the COMPLETION stayed in
-                // execute_and_record, which a spine-claimed line skips. Measured: 339 rows
-                // left in state started, which db.rs documents as the shell dying mid-command.
-                // Every healthy spine command looked like a crash.
-                //
-                // Uses lifecycle_exec_id, the id this loop minted, so it closes its OWN row
-                // rather than ExecContext's, which belongs to the legacy path.
-                let finished_at = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                let st = if engine.last_exit().unwrap_or(0) == 0 {
-                    crate::db::EXEC_OK
-                } else {
-                    crate::db::EXEC_ERROR
-                };
-                if let Err(e) =
-                    engine
-                        .db()
-                        .complete_command_execution(&crate::db::ExecutionCompletion {
-                            session_id: crate::exec::session_id(),
-                            execution_id: lifecycle_exec_id,
-                            executed_text: Some(line),
-                            state: st,
-                            exit_code: engine.last_exit(),
-                            duration_ms: Some(spine_timer.elapsed().as_millis() as u64),
-                            finished_at,
-                        })
-                {
-                    eprintln!("warning: failed to close command_execution record: {e}");
-                }
-                // INT-247: the timing intelligence execute_and_record owned, on the path commands take
-                crate::engine::record_timing(
-                    &engine,
-                    line,
-                    spine_timer.elapsed().as_millis() as i64,
-                );
-
-                // INT-251: WRITE THE CARET STATUS HERE TOO, for exactly the reason the lifecycle
-                // close above sits here rather than in execute_and_record.
-                //
-                // ⚠️ THE CARET FILE HAD ONE WRITER, INSIDE execute_and_record, WHICH THIS BRANCH
-                // SKIPS VIA THE `continue` BELOW. So the caret only ever reflected legacy-routed
-                // commands, and a spine-claimed `false` left whatever the previous legacy command
-                // had written. Measured 2026-09-18: the prompt showed [✗ 1] while the file still
-                // said "success" -- the shell KNEW, and the file disagreed.
-                //
-                // This is the same two-door split that cost 339 lifecycle rows and three days of
-                // records, found again in a second piece of state. The lesson the comment above
-                // states -- ONE OWNER, ABOVE OR BESIDE THE FORK, NEVER INSIDE ONE BRANCH -- was
-                // applied to the record and not to the caret.
-                //
-                // The VALUE is unchanged: engine.last_exit(), the same source execute_and_record
-                // reads, with the same unwrap_or(true) meaning. INT-251 does not decide pipeline
-                // semantics -- measured against bash, nsh already agrees (`false | true` -> 0 in
-                // both), so there was nothing to decide, only something to reach.
-                {
-                    let exit_ok = engine.last_exit().map(|c| c == 0).unwrap_or(true);
-                    let status_val = if exit_ok { "success" } else { "failure" };
-                    let status_file = zero_core::paths::last_exit_status_file();
-                    if let Some(dir) = status_file.parent() {
-                        let _ = std::fs::create_dir_all(dir);
+                    "clear" => {
+                        if let Err(e) = fdb.clear_focus_intent() {
+                            eprintln!("warning: failed to clear focus intent: {}", e);
+                        }
+                        println!("  {} focus cleared", "\u{25cb}".dimmed());
                     }
-                    let _ = std::fs::write(&status_file, status_val);
+                    "status" | "" => match fdb.get_focus_intent() {
+                        Some(intent) => {
+                            println!();
+                            println!(
+                                "  {} {}",
+                                "Active focus:".dimmed(),
+                                intent.bright_green().bold()
+                            );
+                            println!("  {} flow clear  to release", "hint:".dimmed());
+                            println!();
+                        }
+                        None => {
+                            println!(
+                                "  {} no active focus -- use: flow focus INT-NNN",
+                                "\u{25cb}".dimmed()
+                            );
+                        }
+                    },
+                    _ => {
+                        println!("  {} unknown subcommand: {}", "\u{2717}".bright_red(), sub);
+                        println!("  usage: flow | flow focus INT-NNN | flow clear");
+                    }
                 }
-                continue;
             }
-            crate::engine::RouteOutcome::ExitShell => {
+            // INT-169: record the status rather than leaving the PREVIOUS command's.
+            // the flow command completed. A stale code here is invisible today, but `&&`
+            // is about to read this value to decide whether the next part runs.
+            engine.set_last_exit(Some(0));
+            return crate::engine::SegmentOutcome::Next;
+        }
+    }
+
+    // INT-220 Gate 11 -- friday dismiss: negative learning
+    if let Some(outcome) = engine.try_friday_dismiss(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
                 return crate::engine::SegmentOutcome::ExitShell
             }
-            crate::engine::RouteOutcome::Declined => {
-                crate::observe::emit(crate::observe::Event {
-                    level: crate::observe::Level::Debug,
-                    target: crate::observe::Target::Router,
-                    message: "spine declined, legacy takes it (post-alias)",
-                    fields: &[("line", format!("{:?}", line))],
-                });
+        }
+    }
+    // INT-203 fix -- route friday subcommands to core friday
+    if let Some(outcome) = engine.try_friday_subcommand(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
             }
         }
-        // INT-169 INCREMENT 3: THE ASSIGNMENT PREFIX MOVED BELOW THE ROUTER.
-        //
-        // This ran at the TOP of the loop, so `VAR=x cmd` never reached the spine -- the last
-        // demonstrated route to legacy on this build. The spine now owns the common form and puts
-        // the value on the CHILD, so nothing global is mutated and nothing needs restoring.
-        //
-        // THE HANDLER STAYS, AND IS NOT A DUPLICATE. The spine deliberately refuses two shapes and
-        // legacy is the right owner of both: a BARE `FOO=1`, which persists for the session and
-        // describes no process, and a value expanding to several words, which bash keeps as a
-        // literal pattern. Deleting this would break the first and silently change the second.
-        //
-        // EXACTLY ONE BEHAVIOUR CHANGES, and it was ruled before the move rather than discovered
-        // after it: `FOO=1 echo $FOO` now prints the OLD value, matching bash. Expansion happens
-        // in the shell before the child exists, which is what a prefix assignment means. Legacy
-        // set the variables first and expanded afterwards, so it printed the new one.
-        //
-        // AN ALIAS CHANGE WAS EXPECTED HERE AND DOES NOT HAPPEN, which is worth recording because
-        // the reasoning that predicted it was wrong. `expand_aliases` looks up
-        // `command_word(line)`, and for `FOO=1 ll` that word is `FOO=1` -- so the prefix hides the
-        // alias from the LOOKUP, not from the routing. Measured on gen 484 and on this tree:
-        // unexpanded on both. fsh therefore still diverges from bash here, for a reason that has
-        // nothing to do with where this handler sits, and closing it is its own question.
-        if let Some(outcome) = engine.try_inline_assignment(line, &raw_line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
+    }
+    // INT-220 -- friday <question>: ask Friday about Project 0
+    // INT-342: db-browse -- launch state.db TUI browser
+    if let Some(outcome) = engine.try_db_browse(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
             }
         }
-        // INT-201: the expansion pipeline moved to the engine; the REPL keeps the
-        // continue, because a failglob refusal is control flow and this loop owns it.
-        let line = match engine.expand_line(line) {
-            Some(l) => l,
-            None => continue,
-        };
-        let line = line.as_str();
+    }
+    // INT-279 FQL: friday where/show/explain/recall direct queries
+    if let Some(outcome) = engine.try_friday_query(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    // INT-278 -- friday chat: launch Friday Chat TUI (intercept first)
+    if let Some(outcome) = engine.try_friday_chat(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    if let Some(outcome) = engine.try_friday_ask(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
 
-        // INT-265: value/query pipelines. Moved into the engine 2026-08-05 (INT-201) --
-        // dispatch deliberately unchanged; the REPL still asks, the engine now answers.
-        if let Some(outcome) = engine.try_query_executor(line) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
+    // Natural language ?prefix
+    if let Some(outcome) = engine.try_nl_query(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
             }
         }
+    }
 
-        // Parse pipeline — only split on | when NOT inside quotes
-        // Helper: check if ANY pipe is outside quotes
-        let has_unquoted_pipe = || -> bool {
-            let mut inside = false;
-            let bytes = line.as_bytes();
-            for i in 0..bytes.len().saturating_sub(2) {
-                if bytes[i] == b'"' {
-                    inside = !inside;
-                }
-                if !inside
-                    && bytes[i] == b' '
-                    && bytes[i + 1] == b'|'
-                    && bytes.get(i + 2) == Some(&b' ')
-                {
-                    return true;
-                }
-            }
-            false
-        };
-        let in_quotes = !has_unquoted_pipe();
-        // Save original line (with quotes) before redirect stripping
-        let original_line = line;
-        // Handle redirects natively — no sh delegation
-        let (line_stripped, redirect_info) = detect_redirect(line);
-
-        // A TRAILING `&` CANNOT SURVIVE detect_redirect. It splits at the last unquoted `>`
-        // and takes everything right of it as the TARGET, so `cmd > f &` yields a target of
-        // `f &` -- a file whose NAME ends in an ampersand. The stripped line then no longer
-        // ends with ` &`, so try_background never fires: the command runs in the FOREGROUND,
-        // registers no job, writes to the junk filename, and reports nothing. Four wrong
-        // things, all silent. Same family as the quoted-`>` bug that created a file named `b"`.
-        //
-        // REFUSE RATHER THAN GUESS. Fixing it here would mean teaching the legacy background
-        // path to apply redirects, duplicating configure_file_io -- the second owner that
-        // background_command's doc exists to prevent. The real fix is the spine backgrounding
-        // a pipeline, which deletes the decline that sends these lines here at all.
-        //
-        // SAFE BY CONSTRUCTION: the spine's background attempt sits ~200 lines above and
-        // `continue 'segments` on success, so this can only ever see a line the spine declined.
-        if let Some((ref t, _)) = redirect_info {
-            if t.trim_end().ends_with('&') {
-                eprintln!(
-                                "{} backgrounding a redirected command is not supported here -- the `&` was absorbed into the redirect target ({:?})",
-                                "x".bright_red(),
-                                t
-                            );
-                eprintln!("  the spine handles `cmd > file &`; a backgrounded PIPELINE is not supported yet");
-                engine.set_last_exit(Some(1));
-                continue;
+    // Execute
+    // `trimmed` moved into the engine with the assignment body, but the spine-exec
+    // debug entry below still wants it. A one-line derivation is cheaper to repeat
+    // than to thread back out, and it cannot drift from what the method computes.
+    let trimmed = line.trim();
+    if let Some(outcome) = engine.try_let(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
             }
         }
-        // EXECUTOR (a) WAS HERE -- two hundred and one lines of file opening, append handling, a
-        // hundred-and-nineteen-line match over the opened file, and INT-172's sh delegation for `2>`.
-        // The spine claims every redirect form probed with the router trace on: `> f`, `>> f`, `2> f`,
-        // `2>&1`, `> f 2>&1`, `< f`, and a pipe into a file. `echo a >` is reported by the spine itself
-        // since 23a6e306. So under default routing nothing arrives here.
-        //
-        // ⚠️ AND IT TOOK A DEAD PARAMETER WITH IT. This block ended in an unconditional
-        // `continue 'segments`, so the `redirect` handed to execute_and_record was permanently None and
-        // the write hoisted into it never ran. Deleting the block is what makes that visible.
-        //
-        // NSH_SPINE=0 still arrives, and says what it does not implement rather than half-doing it --
-        // the migration-aid contract, same as pipelines.
-        if redirect_info.is_some() {
-            engine.refuse_unimplemented("redirects");
-            continue;
+    }
+    if let Some(outcome) = engine.try_export(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
         }
-        let line = line_stripped.as_str();
-        let has_pipe = !in_quotes && line.contains(" | ");
-        let pipeline_ops = if has_pipe {
-            value::parse_pipeline(line)
-        } else {
-            vec![]
-        };
-        // If any pipeline op is external (e.g. head, tail, wc),
-        // pass the entire command to sh instead of handling natively
-        let has_external_op = pipeline_ops
-            .iter()
-            .any(|op| matches!(op, value::PipeOp::External(_)));
+    }
 
-        // A BACKGROUNDED PIPELINE IS REFUSED, NOT HALF-RUN. The spine claims `cmd &` and runs it
-        // correctly, but try_spine_background_command returns None for a MULTI-STAGE pipeline --
-        // "a pipeline cannot be backgrounded yet: it needs every stage spawned and only the LAST
-        // child registered, which is a different executor" -- and AstNode::Background refuses at
-        // both lowering entries. So the line lands here, where the pipeline executor splits on
-        // " | " and hands the final stage its arguments with the `&` still attached.
-        //
-        // Measured 2026-08-05 on the deployed shell: `echo hi | cat &` printed
-        // `cat: '&': No such file or directory`, ran in the FOREGROUND, and registered no job,
-        // while `sleep 4 &` was claimed by the spine and registered correctly. The boundary is
-        // exactly "the spine will not background a pipeline".
-        //
-        // Refusing trades a confusing half-result for a stated limitation. The repair is the
-        // spine learning to background a pipeline -- spawn every stage, register only the last
-        // child -- which deletes both this branch and the decline that routes here.
-        //
-        // SAFE BY CONSTRUCTION: has_pipe is already `!in_quotes && contains(" | ")`, so
-        // `echo "a | b" &` cannot reach it, and anything the spine CLAIMED left the segment
-        // loop some four hundred lines above.
-        if has_pipe && line.trim_end().ends_with(" &") {
+    if let Some(outcome) = engine.try_unset(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    // persist VAR — save variable to state.db for cross-session persistence
+    if let Some(outcome) = engine.try_persist(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    // INT-262: unpersist NAME -- the inverse of persist; removes the stored entry only.
+    if let Some(outcome) = engine.try_unpersist(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    // INT-169 DEBUG ENTRY: run one line through the SPINE path end to end --
+    // parse, lower with the real session variables, then execute with the SAME
+    // preexec/postexec hooks the text path gets.
+    //
+    // DELIBERATELY OPT-IN. The REPL still routes every normal command through
+    // the text path. Whether to route user commands through the spine is a
+    // MIGRATION decision, separate from proving the path works, and the first
+    // real flip should be a one-line routing change rather than a discovery
+    // exercise.
+    //
+    // PLACED HERE ON PURPOSE: above expand_vars, so the line arrives UNEXPANDED
+    // and the spine's own resolver actually does the work. Below it, $MY_VAR
+    // would already be a literal and the test would prove nothing -- the same
+    // way `spine parse` cannot demonstrate variable recognition.
+    //
+    // Hyphenated because `spine exec` (with a space) is caught by the builtin
+    // dispatch in commands/mod.rs, which has no session state. Two entry points,
+    // two capabilities: `spine exec` = no vars, no hooks; `spine-exec` = the
+    // full path. The former becomes redundant once the flip lands.
+    if let Some(outcome) = engine.try_spine_exec(trimmed) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+
+    // INT-285 BUG 2 FIX: shell control structures bypass fsh expansion
+    // for/while/until/if/case go to sh with variables unexpanded
+    // INT-195: canonical, quote-aware derivation. Bound first because a String
+    // will not match &str literal patterns inside matches!.
+    if let Some(outcome) = engine.try_shell_construct(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    // BUG-298-2: heredoc — route << blocks to sh -c before
+    // alias expansion or any other processing touches the line.
+    if let Some(outcome) = engine.try_heredoc(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    // INT-169 blocker 6: MOVED ABOVE THE EXPANSIONS. This ran last, AFTER
+    // vars, substitutions and globs -- so an alias BODY was a separate,
+    // entirely unexpanded language fragment. Measured on the deployed shell:
+    // `alias t='echo [$HOME]'; t` printed [$HOME] literally, and the same for
+    // $(...) and *.md. The typed line was expanded before the alias was even
+    // known, and the body it produced was never expanded at all.
+    //
+    // ⚠️ Placed BELOW the two sh -c escape hatches on purpose: shell
+    // constructs and heredocs both inspect the RAW line and delegate before
+    // any processing, so moving above them would change what they catch.
+    //
+    // ⚠️ The cat_with_redirect decision travels WITH the call because the
+    // bypass mechanism IS not-expanding: leaving it below would leave nothing
+    // to bypass and would reintroduce BUG-298-4.
+    // Expand aliases before pipeline parsing
+    // INT-171 gate 2: command word is quote-aware (`"ll" foo` -> ll), so the
+    // alias lookup below resolves a quoted command instead of missing it.
+    mark("aliases expanded");
+    // ⭐ RESERVED NAMES WIN OVER ALIASES, AND THIS IS THE PRECEDENCE POINT.
+    //
+    // `fg` was an alias for zero-git, so `fg 1` became `zero-git 1` HERE --
+    // and try_fg below then asked `command_word`, got `zero-git`, and declined.
+    // The job control builtin was unreachable by name. Measured 2026-09-13:
+    // `fg 1` -> `error: unrecognized subcommand '1'` from git.
+    //
+    // ⚠️ RENAMING THE ALIAS WOULD NOT FIX THIS. It would remove one collision and
+    // leave the shape intact: any user aliasing `fg`, `bg` or `jobs` would make the
+    // shell's own job control disappear. Reserved names must be a property of the
+    // SHELL, not of a config file.
+    //
+    // ⭐ AND THE TEST IS THE RAW LINE, NOT THE EXPANDED ONE. Once expansion has run the
+    // evidence is gone -- which is why the question is asked first.
+    //
+    // Scoped to what is_repl_state_command actually claims, so `fg commit` and
+    // `fg push` still expand to the git alias. ONLY `fg <n>`, bare `fg`, `jobs` and
+    // `kill %N` are reserved.
+    let line = if is_repl_state_command(line) {
+        line.to_string()
+    } else {
+        engine.expand_aliases(line)
+    };
+    let line = line.as_str();
+    // INT-169 blocker 6: THE ROUTING POINT. Placed HERE, above expand_vars,
+    // because the spine performs variable, substitution and glob expansion
+    // ITSELF -- routing below these would hand it text legacy had already
+    // transformed, making its three capabilities dead code and rebuilding the
+    // string re-inspection the spine exists to end. Aliases are already
+    // resolved above, which is what the alias-order move earlier today was for.
+    //
+    // `None` means NOT MINE: fall through with the source untouched, exactly as
+    // if routing did not exist. Legacy must receive what it would have received.
+    // INT-169: DEFAULT ON, and INT-201 (2026-08-05) settled what the variable MEANS. It is not a
+    // fallback shell and cannot be one: the inline redirect and pipeline executors were deleted
+    // once the spine claimed every form of both, so legacy no longer implements them. NSH_SPINE=0
+    // is a MIGRATION AID -- a way to compare routing -- and lines legacy cannot run are refused
+    // with a message naming what is missing. Generation rollback is the real escape hatch.
+    // Flipped once the evidence stopped improving from testing: 107/107 through the
+    // router, the migration audit at zero unexpected and zero feature gaps, and the
+    // counters showing the spine claims what it owns and declines what it refuses.
+    // What remains is answerable only by real use, which needs the default to be on.
+    // ⚠️ REPL-STATE COMMANDS ARE NOT ROUTABLE. `jobs`, `fg <n>` and `kill %n` read and mutate
+    // the JobTable that lives in this loop, which spine dispatch has no path to -- so the
+    // spine can PARSE them and can never RUN them. Excluded before the attempt rather than
+    // handled inside it: the router's contract is that a claim means ownership.
+    // THE SEGMENT BOUNDARY IS A SECURITY BOUNDARY, and it was not one until now.
+    //
+    // Measured 2026-09-02: `alias zzc3 = 'rm -rf /nonexistent'` then `zzc3` CHALLENGES,
+    // and `true && zzc3` runs SILENTLY. The line-level guard judges the whole line, so
+    // guard_command_word answers `true` -- the first word -- and the rm rule needs the
+    // word AND the flags. Neither half arrives. Every segment after the first was
+    // outside the gate.
+    //
+    // ⭐ FOUR CONSTRAINTS, EACH FROM THE CODE RATHER THAN CHOSEN:
+    //
+    // 1. split_into_segments STAYS THE SOLE SEGMENTER. The guard consumes its output and
+    //    does not learn about `&&`. The ast.rs note at AstNode::Background already ruled
+    //    that a second reading of the language is how a scope gets claimed that was never
+    //    observed; the earlier objection here declined a second SEGMENTER, not a second
+    //    call site.
+    //
+    // 2. AFTER chain_skips, so only segments that WILL RUN are judged. `false && rm -rf x`
+    //    never reaches this line for the rm, and a challenge for a command that cannot
+    //    execute is the loud-shell failure the philosophy names -- an alarm answered yes
+    //    every time teaches the answer.
+    //
+    // 3. AFTER expand_aliases at ~1492, because INT-197 ruled the guard judges what WILL
+    //    RUN rather than what was typed. That is the same three-step shape both existing
+    //    call sites use: expand, derive the word from the expansion, judge the expansion.
+    //
+    // 4. ONLY WHEN segment_count > 1. A single-segment line was already judged by the
+    //    line-level guard above run_input, and asking twice would challenge the same word
+    //    twice for no reason other than passing through two layers.
+    //
+    // ⚠️ THE OUTER GUARD IS NOT REDUNDANT AND MUST STAY. It sits ABOVE the multi-line
+    // branch, so it covers a pasted block that never reaches run_input at all -- the
+    // property INT-196 M8 proved holds. This closes the compound gap; it does not replace
+    // what already works.
+    //
+    // INT-364: AND INSIDE A GROUP. try_grouping runs `( ... )` through run_input, and the
+    // line-level guard judged the `(`, which is no word at all. So a single piece inside a
+    // group was never judged: `(rm -rf /x)` and `true && (dd of=f)` ran ungated.
+    //
+    // INT-365: AND AFTER EVERY `|`. A pipeline is one segment, and both the door and the
+    // check above read its first word only, so `echo x | dd of=f` ran ungated. Every stage
+    // after the first is judged here on every line; the first word still only when the door
+    // did not judge it, so `dd | cat` is asked once, not twice.
+    if let Some(warning) = guard_segment(line, segment_count > 1 || engine.in_group()) {
+        if !safety_guard::challenge_gate(&warning) {
+            // INT-371 / finding 7: a refusal is an outcome, not an absence: blocked, status 1,
+            // no process ran. The record owner writes it from the engine.
+            engine.set_blocked();
+            return crate::engine::SegmentOutcome::Next;
+        }
+    }
+    // WHICH EXECUTOR CLAIMED THIS LINE? The question cost hours on 2026-08-21, when a
+    // command's path could only be inferred from which side effects appeared. There are
+    // three answers -- spine, legacy, or sh -- and nothing reported them.
+    mark("about to route");
+    match engine.route_through_spine(line, &mut job_table) {
+        crate::engine::RouteOutcome::Handled => {
+            crate::observe::emit(crate::observe::Event {
+                level: crate::observe::Level::Debug,
+                target: crate::observe::Target::Router,
+                message: "spine ran (post-alias)",
+                fields: &[("line", format!("{:?}", line))],
+            });
+            // CLOSE THE RECORD: a spine-claimed line once left 339 rows `started`. Findings 6
+            // to 14 and 23: the record owner (record.rs) closes the row when this segment
+            // returns, from what this reports (finding 12: `stopped` when suspended).
+            engine.report_outcome(Some(line.to_string()));
+            // INT-247: the timing intelligence execute_and_record owned, on the path commands take
+            crate::engine::record_timing(&engine, line, spine_timer.elapsed().as_millis() as i64);
+
+            // INT-251: WRITE THE CARET STATUS HERE TOO, for exactly the reason the lifecycle
+            // close above sits here rather than in execute_and_record.
+            //
+            // ⚠️ THE CARET FILE HAD ONE WRITER, INSIDE execute_and_record, WHICH THIS BRANCH
+            // SKIPS VIA THE `continue` BELOW. So the caret only ever reflected legacy-routed
+            // commands, and a spine-claimed `false` left whatever the previous legacy command
+            // had written. Measured 2026-09-18: the prompt showed [✗ 1] while the file still
+            // said "success" -- the shell KNEW, and the file disagreed.
+            //
+            // This is the same two-door split that cost 339 lifecycle rows and three days of
+            // records, found again in a second piece of state. The lesson the comment above
+            // states -- ONE OWNER, ABOVE OR BESIDE THE FORK, NEVER INSIDE ONE BRANCH -- was
+            // applied to the record and not to the caret.
+            //
+            // The VALUE is unchanged: engine.last_exit(), the same source execute_and_record
+            // reads, with the same unwrap_or(true) meaning. INT-251 does not decide pipeline
+            // semantics -- measured against bash, nsh already agrees (`false | true` -> 0 in
+            // both), so there was nothing to decide, only something to reach.
+            {
+                let exit_ok = engine.last_exit().map(|c| c == 0).unwrap_or(true);
+                let status_val = if exit_ok { "success" } else { "failure" };
+                let status_file = zero_core::paths::last_exit_status_file();
+                if let Some(dir) = status_file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(&status_file, status_val);
+            }
+            return crate::engine::SegmentOutcome::Next;
+        }
+        crate::engine::RouteOutcome::ExitShell => return crate::engine::SegmentOutcome::ExitShell,
+        crate::engine::RouteOutcome::Declined => {
+            crate::observe::emit(crate::observe::Event {
+                level: crate::observe::Level::Debug,
+                target: crate::observe::Target::Router,
+                message: "spine declined, legacy takes it (post-alias)",
+                fields: &[("line", format!("{:?}", line))],
+            });
+        }
+    }
+    // INT-169 INCREMENT 3: THE ASSIGNMENT PREFIX MOVED BELOW THE ROUTER.
+    //
+    // This ran at the TOP of the loop, so `VAR=x cmd` never reached the spine -- the last
+    // demonstrated route to legacy on this build. The spine now owns the common form and puts
+    // the value on the CHILD, so nothing global is mutated and nothing needs restoring.
+    //
+    // THE HANDLER STAYS, AND IS NOT A DUPLICATE. The spine deliberately refuses two shapes and
+    // legacy is the right owner of both: a BARE `FOO=1`, which persists for the session and
+    // describes no process, and a value expanding to several words, which bash keeps as a
+    // literal pattern. Deleting this would break the first and silently change the second.
+    //
+    // EXACTLY ONE BEHAVIOUR CHANGES, and it was ruled before the move rather than discovered
+    // after it: `FOO=1 echo $FOO` now prints the OLD value, matching bash. Expansion happens
+    // in the shell before the child exists, which is what a prefix assignment means. Legacy
+    // set the variables first and expanded afterwards, so it printed the new one.
+    //
+    // AN ALIAS CHANGE WAS EXPECTED HERE AND DOES NOT HAPPEN, which is worth recording because
+    // the reasoning that predicted it was wrong. `expand_aliases` looks up
+    // `command_word(line)`, and for `FOO=1 ll` that word is `FOO=1` -- so the prefix hides the
+    // alias from the LOOKUP, not from the routing. Measured on gen 484 and on this tree:
+    // unexpanded on both. fsh therefore still diverges from bash here, for a reason that has
+    // nothing to do with where this handler sits, and closing it is its own question.
+    if let Some(outcome) = engine.try_inline_assignment(line, &raw_line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    // INT-201: the expansion pipeline moved to the engine; the REPL keeps the
+    // continue, because a failglob refusal is control flow and this loop owns it.
+    let line = match engine.expand_line(line) {
+        Some(l) => l,
+        None => return crate::engine::SegmentOutcome::Next,
+    };
+    let line = line.as_str();
+
+    // INT-265: value/query pipelines. Moved into the engine 2026-08-05 (INT-201) --
+    // dispatch deliberately unchanged; the REPL still asks, the engine now answers.
+    if let Some(outcome) = engine.try_query_executor(line) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+
+    // Parse pipeline — only split on | when NOT inside quotes
+    // Helper: check if ANY pipe is outside quotes
+    let has_unquoted_pipe = || -> bool {
+        let mut inside = false;
+        let bytes = line.as_bytes();
+        for i in 0..bytes.len().saturating_sub(2) {
+            if bytes[i] == b'"' {
+                inside = !inside;
+            }
+            if !inside
+                && bytes[i] == b' '
+                && bytes[i + 1] == b'|'
+                && bytes.get(i + 2) == Some(&b' ')
+            {
+                return true;
+            }
+        }
+        false
+    };
+    let in_quotes = !has_unquoted_pipe();
+    // Save original line (with quotes) before redirect stripping
+    let original_line = line;
+    // Handle redirects natively — no sh delegation
+    let (line_stripped, redirect_info) = detect_redirect(line);
+
+    // A TRAILING `&` CANNOT SURVIVE detect_redirect. It splits at the last unquoted `>`
+    // and takes everything right of it as the TARGET, so `cmd > f &` yields a target of
+    // `f &` -- a file whose NAME ends in an ampersand. The stripped line then no longer
+    // ends with ` &`, so try_background never fires: the command runs in the FOREGROUND,
+    // registers no job, writes to the junk filename, and reports nothing. Four wrong
+    // things, all silent. Same family as the quoted-`>` bug that created a file named `b"`.
+    //
+    // REFUSE RATHER THAN GUESS. Fixing it here would mean teaching the legacy background
+    // path to apply redirects, duplicating configure_file_io -- the second owner that
+    // background_command's doc exists to prevent. The real fix is the spine backgrounding
+    // a pipeline, which deletes the decline that sends these lines here at all.
+    //
+    // SAFE BY CONSTRUCTION: the spine's background attempt sits ~200 lines above and
+    // `continue 'segments` on success, so this can only ever see a line the spine declined.
+    if let Some((ref t, _)) = redirect_info {
+        if t.trim_end().ends_with('&') {
             eprintln!(
-                            "{} backgrounding a pipeline is not supported yet -- the `&` would reach the last stage as an argument",
-                            "x".bright_red()
+                            "{} backgrounding a redirected command is not supported here -- the `&` was absorbed into the redirect target ({:?})",
+                            "x".bright_red(),
+                            t
                         );
-            eprintln!("  the spine backgrounds a single command (`cmd &`); a PIPELINE cannot be backgrounded yet");
-            engine.set_last_exit(Some(1));
-            continue;
-        }
-        // Native pipe execution -- no sh fallback for external pipe chains
-        // If any pipe stage is a shell construct (while/for/if/until), pass to sh
-        let has_shell_construct = has_pipe
-            && original_line.split(" | ").skip(1).any(|stage| {
-                let s = stage.trim();
-                s.starts_with("while ")
-                    || s.starts_with("for ")
-                    || s.starts_with("if ")
-                    || s.starts_with("until ")
-            });
-        if has_shell_construct {
-            // INT-189: sh ran this; sh knows how it ended. The status was discarded.
-            engine.set_last_exit(
-                match std::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(segment.as_str()) // use raw unexpanded segment
-                    .stdin(std::process::Stdio::inherit())
-                    .stdout(std::process::Stdio::inherit())
-                    .stderr(std::process::Stdio::inherit())
-                    .envs(std::env::vars())
-                    .status()
-                {
-                    Ok(status) => Some(crate::exit_status_code(&status)),
-                    Err(_) => Some(1),
-                },
+            eprintln!(
+                "  the spine handles `cmd > file &`; a backgrounded PIPELINE is not supported yet"
             );
-            continue;
+            engine.set_last_exit(Some(1));
+            return crate::engine::SegmentOutcome::Next;
         }
-        // EXECUTOR (b) WAS HERE -- two hundred and forty-seven lines that built a child chain by
-        // splitting the raw line on " | " and wiring the pipes by hand. The spine owns pipelines now:
-        // two and a half thousand of them in the migration audit, every form probed with the router
-        // trace was claimed, and backgrounded pipelines joined them at bb4adb88.
-        //
-        // SO THIS POINT IS UNREACHABLE UNDER DEFAULT ROUTING -- a claimed line left the segment loop
-        // four hundred lines above. Only NSH_SPINE=0 arrives here, and that variable is a MIGRATION
-        // AID rather than a fallback shell: its job is to let you compare routing, not to be a second
-        // implementation of the shell. So legacy names what it no longer implements instead of
-        // splitting text and hoping, which is how `echo hi | cat &` came to hand `cat` an ampersand.
-        //
-        // ⚠️ THE CONDITION IS EXACTLY THE ONE THE EXECUTOR USED. execute_and_record still receives
-        // pipeline_ops and has_external_op, so refusing on any pipe would take work that still runs.
-        if has_external_op {
-            engine.refuse_unimplemented("pipelines");
-            continue;
-        }
-        let base_cmd = if has_pipe {
-            line.split(" | ").next().unwrap_or(line).to_string()
-        } else {
-            line.to_string()
-        };
+    }
+    // EXECUTOR (a) WAS HERE -- two hundred and one lines of file opening, append handling, a
+    // hundred-and-nineteen-line match over the opened file, and INT-172's sh delegation for `2>`.
+    // The spine claims every redirect form probed with the router trace on: `> f`, `>> f`, `2> f`,
+    // `2>&1`, `> f 2>&1`, `< f`, and a pipe into a file. `echo a >` is reported by the spine itself
+    // since 23a6e306. So under default routing nothing arrives here.
+    //
+    // ⚠️ AND IT TOOK A DEAD PARAMETER WITH IT. This block ended in an unconditional
+    // `continue 'segments`, so the `redirect` handed to execute_and_record was permanently None and
+    // the write hoisted into it never ran. Deleting the block is what makes that visible.
+    //
+    // NSH_SPINE=0 still arrives, and says what it does not implement rather than half-doing it --
+    // the migration-aid contract, same as pipelines.
+    if redirect_info.is_some() {
+        engine.refuse_unimplemented("redirects");
+        return crate::engine::SegmentOutcome::Next;
+    }
+    let line = line_stripped.as_str();
+    let has_pipe = !in_quotes && line.contains(" | ");
+    let pipeline_ops = if has_pipe {
+        value::parse_pipeline(line)
+    } else {
+        vec![]
+    };
+    // If any pipeline op is external (e.g. head, tail, wc),
+    // pass the entire command to sh instead of handling natively
+    let has_external_op = pipeline_ops
+        .iter()
+        .any(|op| matches!(op, value::PipeOp::External(_)));
 
-        // Phase 9: a `| watch` pipeline streams until interrupted. INT-201 moved the
-        // body into the engine; the caller keeps the continue.
-        if let Some(outcome) = engine.try_streaming(&base_cmd, &pipeline_ops) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-
-        // Phase 8 — Job control commands
-        // INT-195: canonical, quote-aware derivation.
-        if let Some(outcome) = engine.try_jobs(line, Some(&mut job_table)) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        if let Some(outcome) = engine.try_fg(line, Some(&mut job_table)) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        if let Some(outcome) = engine.try_bg(line, Some(&mut job_table)) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-        if let Some(outcome) = engine.try_kill(line, Some(&mut job_table)) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-
-        // Phase 8 — Background job: detect trailing &
-        if let Some(outcome) = engine.try_background(line, Some(&mut job_table)) {
-            match outcome {
-                crate::engine::SegmentOutcome::Next => continue,
-                crate::engine::SegmentOutcome::ExitShell => {
-                    return crate::engine::SegmentOutcome::ExitShell
-                }
-            }
-        }
-
-        // Phase 13 — Redirection: already done early, use redirect_early
-        let line = line;
-        // Re-parse pipeline after stripping redirect
-        // Helper: check if ANY pipe is outside quotes
-        let has_unquoted_pipe2 = || -> bool {
-            let mut inside = false;
-            let bytes = line.as_bytes();
-            for i in 0..bytes.len().saturating_sub(2) {
-                if bytes[i] == b'"' {
-                    inside = !inside;
-                }
-                if !inside
-                    && bytes[i] == b' '
-                    && bytes[i + 1] == b'|'
-                    && bytes.get(i + 2) == Some(&b' ')
-                {
-                    return true;
-                }
-            }
-            false
-        };
-        let in_quotes2 = !has_unquoted_pipe2();
-        let has_pipe2 = !in_quotes2 && line.contains(" | ");
-        let pipeline_ops = if has_pipe2 {
-            value::parse_pipeline(line)
-        } else {
-            pipeline_ops
-        };
-        let base_cmd = if has_pipe2 {
-            line.split(" | ").next().unwrap_or(line).to_string()
-        } else {
-            // Use redirect-stripped line as base_cmd
-            line.to_string()
-        };
-
-        // Resolve join ops — execute right-side tables before pipeline runs
-        let pipeline_ops: Vec<value::PipeOp> = pipeline_ops
-            .into_iter()
-            .map(|op| {
-                if let value::PipeOp::Join { table, on } = op {
-                    let right_result = commands::execute(&table, engine.db(), engine.core_root());
-                    if let commands::CommandResult::Value(value::Value::Table(rows)) = right_result
-                    {
-                        value::PipeOp::JoinData { rows, on }
-                    } else {
-                        value::PipeOp::JoinData { rows: vec![], on }
-                    }
-                } else {
-                    op
-                }
-            })
-            .collect();
-
-        // Phase 20b: inject --cwd-file for yazi before execute
-        let yazi_cwd_file = std::env::temp_dir().join("nsh-cwd.tmp");
-        let is_yazi_cmd = {
-            // INT-195: canonical command derivation. Lowercasing is intentionally
-            // preserved until flip blocker 8 revisits normalization policy.
-            let fc = commands::command_word(&base_cmd).to_lowercase();
-            fc == "yazi"
-        };
-        let base_cmd = if is_yazi_cmd {
-            format!("{} --cwd-file {}", base_cmd, yazi_cwd_file.display())
-        } else {
-            base_cmd
-        };
-        // Raw shell pipe (not value pipe ops) — run entire line via sh
-        // This prevents E_EXIT_NONZERO noise when left side of pipe fails
-        if has_pipe2 && pipeline_ops.is_empty() {
-            // INT-189: this is THE path for an ordinary shell pipeline -- `ls | wc`,
-            // `false | cat` -- and it short-circuits before the CommandResult match, so
-            // none of the arms below ever see it. `spawn_sh_with_leak_check` returns
-            // io::Result<ExitStatus>; the call site used to discard it with `let _ =`,
-            // leaving `last_exit_code` carrying the PREVIOUS command's result on the
-            // most common pipeline form in the shell.
-            engine.set_last_exit(match crate::db::spawn_sh_with_leak_check(line) {
-                Ok(status) => Some(crate::exit_status_code(&status)),
-                // sh could not be launched. Same reasoning as the pipeline arms below:
-                // leaving the code untouched recreates the stale-state bug.
-                Err(_) => Some(1),
-            });
-            continue;
-        }
-        // BUG-298-1: expand tilde in base_cmd before dispatch.
-        let base_cmd = expand_tilde(&base_cmd);
-        // INT-201: per-execution work. Advisories stay BELOW, in their current order.
-        crate::observe::emit(crate::observe::Event {
-            level: crate::observe::Level::Debug,
-            target: crate::observe::Target::Router,
-            message: "entering execute_and_record",
-            fields: &[],
+    // A BACKGROUNDED PIPELINE IS REFUSED, NOT HALF-RUN. The spine claims `cmd &` and runs it
+    // correctly, but try_spine_background_command returns None for a MULTI-STAGE pipeline --
+    // "a pipeline cannot be backgrounded yet: it needs every stage spawned and only the LAST
+    // child registered, which is a different executor" -- and AstNode::Background refuses at
+    // both lowering entries. So the line lands here, where the pipeline executor splits on
+    // " | " and hands the final stage its arguments with the `&` still attached.
+    //
+    // Measured 2026-08-05 on the deployed shell: `echo hi | cat &` printed
+    // `cat: '&': No such file or directory`, ran in the FOREGROUND, and registered no job,
+    // while `sleep 4 &` was claimed by the spine and registered correctly. The boundary is
+    // exactly "the spine will not background a pipeline".
+    //
+    // Refusing trades a confusing half-result for a stated limitation. The repair is the
+    // spine learning to background a pipeline -- spawn every stage, register only the last
+    // child -- which deletes both this branch and the decline that routes here.
+    //
+    // SAFE BY CONSTRUCTION: has_pipe is already `!in_quotes && contains(" | ")`, so
+    // `echo "a | b" &` cannot reach it, and anything the spine CLAIMED left the segment
+    // loop some four hundred lines above.
+    if has_pipe && line.trim_end().ends_with(" &") {
+        eprintln!(
+                        "{} backgrounding a pipeline is not supported yet -- the `&` would reach the last stage as an argument",
+                        "x".bright_red()
+                    );
+        eprintln!("  the spine backgrounds a single command (`cmd &`); a PIPELINE cannot be backgrounded yet");
+        engine.set_last_exit(Some(1));
+        return crate::engine::SegmentOutcome::Next;
+    }
+    // Native pipe execution -- no sh fallback for external pipe chains
+    // If any pipe stage is a shell construct (while/for/if/until), pass to sh
+    let has_shell_construct = has_pipe
+        && original_line.split(" | ").skip(1).any(|stage| {
+            let s = stage.trim();
+            s.starts_with("while ")
+                || s.starts_with("for ")
+                || s.starts_with("if ")
+                || s.starts_with("until ")
         });
-        let outcome = engine::execute_and_record(
-            &mut engine,
-            &raw_line,
-            &base_cmd,
-            original_line,
-            &pipeline_ops,
-            has_external_op,
-            is_yazi_cmd,
-            &yazi_cwd_file,
+    if has_shell_construct {
+        // INT-189: sh ran this; sh knows how it ended. The status was discarded.
+        engine.set_last_exit(
+            match std::process::Command::new("sh")
+                .arg("-c")
+                .arg(segment) // use raw unexpanded segment
+                .stdin(std::process::Stdio::inherit())
+                .stdout(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::inherit())
+                .envs(std::env::vars())
+                .status()
+            {
+                Ok(status) => Some(crate::exit_status_code(&status)),
+                Err(_) => Some(1),
+            },
         );
-        if outcome == engine::SegmentOutcome::ExitShell {
-            return crate::engine::SegmentOutcome::ExitShell;
-        }
-        // INT-194 — Prediction-aware suggestions (pattern detection)
-        // INT-191: THE NEXT-COMMAND HINT IS GONE, and the measurement is why.
-        //
-        // It asked "what usually follows this?" by self-joining shell_history on id + 1.
-        // Measured 2026-08-22 across real history, its qualifying pairs at freq >= 3 were:
-        //   c -> clear 21,339 · cd ~/0-core -> cd /home/christian/0-core 2,768
-        //   d -> core doctor run 612 · fg commit -> the old git script's commit 370
-        //
-        // Those are TYPED -> EXECUTED pairs: the two halves of one command, not a workflow.
-        // INT-191 already documents this failure mode for zero-daemon -- "it is learning
-        // the alias table" -- and this consumer had the same defect at a WEAKER threshold.
-        // The rest of the top twelve were fsh-test artefacts, including the suite's own
-        // exit -> echo loop boundary.
-        //
-        // A second predictor in postexec was deleted the same day for the same reason. Two
-        // owners of one idea, both learning the alias table.
-        //
-        // NOT DEFERRED, DELETED. Lacking a trustworthy sequence source is a reason not to
-        // implement the feature, not a reason to keep an incorrect one. When id + 1 is
-        // replaced by an explicit execution sequence, prediction returns as a NEW
-        // implementation with its own evidence -- not as this machinery reconnected.
-        // INT-296 Phase 5 (pre-migration citation): consecutive failure detection.
-        friday_failure_hint(&engine, &base_cmd, &mut shown_friday_suggestions);
-        // Phase 17 — evaluate triggers after every command
-        triggers::ensure_schema(engine.db());
-        let health = engine.db().health_score();
-        let trigger_ctx = triggers::TriggerContext {
-            last_command: base_cmd.clone(),
-            health_score: health,
-            last_domain: None,
-        };
-        triggers::evaluate(engine.db(), &trigger_ctx, engine.core_root());
-        // INT-220 -- Send FridayEvent to daemon socket (fire and forget)
-        friday_daemon_event(
-            &mut engine,
-            &base_cmd,
-            health,
-            &mut shown_friday_suggestions,
-            &mut last_friday_intent,
-        );
-        // Surface insightd insights after every command
-        {
-            let insight: Option<(i64, String, String, f64)> = engine
-                .db()
-                .conn
-                .query_row(
-                    "SELECT id, signal, detail, importance FROM insights
-                             WHERE shown = 0 AND importance >= 0.65
-                             ORDER BY importance DESC, created_at DESC LIMIT 1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .ok();
-            if let Some((id, _signal, detail, importance)) = insight {
-                use colored::Colorize;
-                let icon = if importance >= 0.85 { "⚡" } else { "💬" };
-                println!();
-                println!(
-                    "  {} {} {}",
-                    icon,
-                    "insight:".bright_cyan().dimmed(),
-                    detail.bright_white()
-                );
-                let _ = engine.db().conn.execute(
-                    "UPDATE insights SET shown = 1 WHERE id = ?1",
-                    rusqlite::params![id],
-                );
+        return crate::engine::SegmentOutcome::Next;
+    }
+    // EXECUTOR (b) WAS HERE -- two hundred and forty-seven lines that built a child chain by
+    // splitting the raw line on " | " and wiring the pipes by hand. The spine owns pipelines now:
+    // two and a half thousand of them in the migration audit, every form probed with the router
+    // trace was claimed, and backgrounded pipelines joined them at bb4adb88.
+    //
+    // SO THIS POINT IS UNREACHABLE UNDER DEFAULT ROUTING -- a claimed line left the segment loop
+    // four hundred lines above. Only NSH_SPINE=0 arrives here, and that variable is a MIGRATION
+    // AID rather than a fallback shell: its job is to let you compare routing, not to be a second
+    // implementation of the shell. So legacy names what it no longer implements instead of
+    // splitting text and hoping, which is how `echo hi | cat &` came to hand `cat` an ampersand.
+    //
+    // ⚠️ THE CONDITION IS EXACTLY THE ONE THE EXECUTOR USED. execute_and_record still receives
+    // pipeline_ops and has_external_op, so refusing on any pipe would take work that still runs.
+    if has_external_op {
+        engine.refuse_unimplemented("pipelines");
+        return crate::engine::SegmentOutcome::Next;
+    }
+    let base_cmd = if has_pipe {
+        line.split(" | ").next().unwrap_or(line).to_string()
+    } else {
+        line.to_string()
+    };
+
+    // Phase 9: a `| watch` pipeline streams until interrupted. INT-201 moved the
+    // body into the engine; the caller keeps the continue.
+    if let Some(outcome) = engine.try_streaming(&base_cmd, &pipeline_ops) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
             }
         }
-    } // end 'segments loop
+    }
+
+    // Phase 8 — Job control commands
+    // INT-195: canonical, quote-aware derivation.
+    if let Some(outcome) = engine.try_jobs(line, Some(&mut job_table)) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    if let Some(outcome) = engine.try_fg(line, Some(&mut job_table)) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    if let Some(outcome) = engine.try_bg(line, Some(&mut job_table)) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+    if let Some(outcome) = engine.try_kill(line, Some(&mut job_table)) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+
+    // Phase 8 — Background job: detect trailing &
+    if let Some(outcome) = engine.try_background(line, Some(&mut job_table)) {
+        match outcome {
+            crate::engine::SegmentOutcome::Next => return crate::engine::SegmentOutcome::Next,
+            crate::engine::SegmentOutcome::ExitShell => {
+                return crate::engine::SegmentOutcome::ExitShell
+            }
+        }
+    }
+
+    // Phase 13 — Redirection: already done early, use redirect_early
+    let line = line;
+    // Re-parse pipeline after stripping redirect
+    // Helper: check if ANY pipe is outside quotes
+    let has_unquoted_pipe2 = || -> bool {
+        let mut inside = false;
+        let bytes = line.as_bytes();
+        for i in 0..bytes.len().saturating_sub(2) {
+            if bytes[i] == b'"' {
+                inside = !inside;
+            }
+            if !inside
+                && bytes[i] == b' '
+                && bytes[i + 1] == b'|'
+                && bytes.get(i + 2) == Some(&b' ')
+            {
+                return true;
+            }
+        }
+        false
+    };
+    let in_quotes2 = !has_unquoted_pipe2();
+    let has_pipe2 = !in_quotes2 && line.contains(" | ");
+    let pipeline_ops = if has_pipe2 {
+        value::parse_pipeline(line)
+    } else {
+        pipeline_ops
+    };
+    let base_cmd = if has_pipe2 {
+        line.split(" | ").next().unwrap_or(line).to_string()
+    } else {
+        // Use redirect-stripped line as base_cmd
+        line.to_string()
+    };
+
+    // Resolve join ops — execute right-side tables before pipeline runs
+    let pipeline_ops: Vec<value::PipeOp> = pipeline_ops
+        .into_iter()
+        .map(|op| {
+            if let value::PipeOp::Join { table, on } = op {
+                let right_result = commands::execute(&table, engine.db(), engine.core_root());
+                if let commands::CommandResult::Value(value::Value::Table(rows)) = right_result {
+                    value::PipeOp::JoinData { rows, on }
+                } else {
+                    value::PipeOp::JoinData { rows: vec![], on }
+                }
+            } else {
+                op
+            }
+        })
+        .collect();
+
+    // Phase 20b: inject --cwd-file for yazi before execute
+    let yazi_cwd_file = std::env::temp_dir().join("nsh-cwd.tmp");
+    let is_yazi_cmd = {
+        // INT-195: canonical command derivation. Lowercasing is intentionally
+        // preserved until flip blocker 8 revisits normalization policy.
+        let fc = commands::command_word(&base_cmd).to_lowercase();
+        fc == "yazi"
+    };
+    let base_cmd = if is_yazi_cmd {
+        format!("{} --cwd-file {}", base_cmd, yazi_cwd_file.display())
+    } else {
+        base_cmd
+    };
+    // Raw shell pipe (not value pipe ops) — run entire line via sh
+    // This prevents E_EXIT_NONZERO noise when left side of pipe fails
+    if has_pipe2 && pipeline_ops.is_empty() {
+        // INT-189: this is THE path for an ordinary shell pipeline -- `ls | wc`,
+        // `false | cat` -- and it short-circuits before the CommandResult match, so
+        // none of the arms below ever see it. `spawn_sh_with_leak_check` returns
+        // io::Result<ExitStatus>; the call site used to discard it with `let _ =`,
+        // leaving `last_exit_code` carrying the PREVIOUS command's result on the
+        // most common pipeline form in the shell.
+        engine.set_last_exit(match crate::db::spawn_sh_with_leak_check(line) {
+            Ok(status) => Some(crate::exit_status_code(&status)),
+            // sh could not be launched. Same reasoning as the pipeline arms below:
+            // leaving the code untouched recreates the stale-state bug.
+            Err(_) => Some(1),
+        });
+        return crate::engine::SegmentOutcome::Next;
+    }
+    // BUG-298-1: expand tilde in base_cmd before dispatch.
+    let base_cmd = expand_tilde(&base_cmd);
+    // INT-201: per-execution work. Advisories stay BELOW, in their current order.
+    crate::observe::emit(crate::observe::Event {
+        level: crate::observe::Level::Debug,
+        target: crate::observe::Target::Router,
+        message: "entering execute_and_record",
+        fields: &[],
+    });
+    let outcome = engine::execute_and_record(
+        &mut engine,
+        &raw_line,
+        &base_cmd,
+        original_line,
+        &pipeline_ops,
+        has_external_op,
+        is_yazi_cmd,
+        &yazi_cwd_file,
+    );
+    if outcome == engine::SegmentOutcome::ExitShell {
+        return crate::engine::SegmentOutcome::ExitShell;
+    }
+    // INT-194 — Prediction-aware suggestions (pattern detection)
+    // INT-191: THE NEXT-COMMAND HINT IS GONE, and the measurement is why.
+    //
+    // It asked "what usually follows this?" by self-joining shell_history on id + 1.
+    // Measured 2026-08-22 across real history, its qualifying pairs at freq >= 3 were:
+    //   c -> clear 21,339 · cd ~/0-core -> cd /home/christian/0-core 2,768
+    //   d -> core doctor run 612 · fg commit -> the old git script's commit 370
+    //
+    // Those are TYPED -> EXECUTED pairs: the two halves of one command, not a workflow.
+    // INT-191 already documents this failure mode for zero-daemon -- "it is learning
+    // the alias table" -- and this consumer had the same defect at a WEAKER threshold.
+    // The rest of the top twelve were fsh-test artefacts, including the suite's own
+    // exit -> echo loop boundary.
+    //
+    // A second predictor in postexec was deleted the same day for the same reason. Two
+    // owners of one idea, both learning the alias table.
+    //
+    // NOT DEFERRED, DELETED. Lacking a trustworthy sequence source is a reason not to
+    // implement the feature, not a reason to keep an incorrect one. When id + 1 is
+    // replaced by an explicit execution sequence, prediction returns as a NEW
+    // implementation with its own evidence -- not as this machinery reconnected.
+    // INT-296 Phase 5 (pre-migration citation): consecutive failure detection.
+    friday_failure_hint(&engine, &base_cmd, &mut shown_friday_suggestions);
+    // Phase 17 — evaluate triggers after every command
+    triggers::ensure_schema(engine.db());
+    let health = engine.db().health_score();
+    let trigger_ctx = triggers::TriggerContext {
+        last_command: base_cmd.clone(),
+        health_score: health,
+        last_domain: None,
+    };
+    triggers::evaluate(engine.db(), &trigger_ctx, engine.core_root());
+    // INT-220 -- Send FridayEvent to daemon socket (fire and forget)
+    friday_daemon_event(
+        &mut engine,
+        &base_cmd,
+        health,
+        &mut shown_friday_suggestions,
+        &mut last_friday_intent,
+    );
+    // Surface insightd insights after every command
+    {
+        let insight: Option<(i64, String, String, f64)> = engine
+            .db()
+            .conn
+            .query_row(
+                "SELECT id, signal, detail, importance FROM insights
+                         WHERE shown = 0 AND importance >= 0.65
+                         ORDER BY importance DESC, created_at DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .ok();
+        if let Some((id, _signal, detail, importance)) = insight {
+            use colored::Colorize;
+            let icon = if importance >= 0.85 { "⚡" } else { "💬" };
+            println!();
+            println!(
+                "  {} {} {}",
+                icon,
+                "insight:".bright_cyan().dimmed(),
+                detail.bright_white()
+            );
+            let _ = engine.db().conn.execute(
+                "UPDATE insights SET shown = 1 WHERE id = ?1",
+                rusqlite::params![id],
+            );
+        }
+    }
     crate::engine::SegmentOutcome::Next
 }
 
@@ -3606,8 +3588,8 @@ fn repl_main() -> Result<()> {
     #[allow(unused_assignments)]
     let mut last_duration_ms: Option<u64> = None;
     let mut last_dir: std::path::PathBuf = std::path::PathBuf::new();
-    let mut last_history_id: Option<i64> = None;
-    let mut last_command_start: Option<std::time::Instant> = None;
+    // Finding 10: the entered line's history row, saved by the record owner, completed once.
+    let mut last_history_id: Option<crate::record::EnteredLine> = None;
 
     mark("shell vars: restore starting");
     // Phase 10 — shell variable table
@@ -3649,6 +3631,9 @@ fn repl_main() -> Result<()> {
     // REPL loop
     // INT-099: queue for multi-command paste blocks (run each as if typed)
     let mut pending: VecDeque<String> = VecDeque::new();
+    // Finding 10: the lines this session ran, newest last, for `!!` and `!pattern`. Memory only:
+    // shell_history holds them redacted (finding 9), and a redacted line cannot be run again.
+    let mut session_lines: Vec<String> = Vec::new();
     // INT-286: whether this shell owned its terminal when the REPL began (G1: only such a shell
     // takes it back after an EIO), the run of EIOs so far, and the exit code once it gives up.
     let owned_at_start = crate::tty::is_interactive();
@@ -3671,14 +3656,9 @@ fn repl_main() -> Result<()> {
         }
         // INT-250: backfill completion data for the prior command.
         // Compute duration from start time captured at submit.
-        let elapsed = last_command_start
+        let elapsed = last_history_id
             .take()
-            .map(|t| t.elapsed().as_millis() as u64);
-        if let Some(id) = last_history_id.take() {
-            engine
-                .db()
-                .update_history_completion(id, engine.last_exit(), elapsed);
-        }
+            .map(|entered| entered.complete(engine.db(), engine.last_exit()));
         // INT-296: record CommandBlock to state.db
         if let Some(ref cmd) = last_history_id.as_ref().map(|_| ()).and(None::<String>) {
             let _ = cmd; // placeholder
@@ -3842,38 +3822,35 @@ fn repl_main() -> Result<()> {
                     continue;
                 }
 
-                // !! — expand to last command before saving history
-                // !<pattern> — search history for pattern and run
-                let line = if line.trim() == "!!" {
-                    match engine.db().get_last_command() {
-                        Some(last) => {
-                            println!("  {}", last.as_str());
-                            last
-                        }
-                        None => {
-                            eprintln!("  nsh: no previous command");
-                            continue;
-                        }
+                // Finding 10: THE HISTORY ROW IS THE LINE AS TYPED, written here, first, once.
+                // It was written about a hundred lines down, after `!!` and `!pattern` had been
+                // replaced by the command they named and after the gc/gp/dep/ds/dc abbreviations,
+                // so the row held something the user never typed; and cheat, findings, it and gt
+                // returned before it, so those lines had no row at all. Secrets are redacted by
+                // save_history_entry, which only the record owner calls (finding 9).
+                let typed = line.clone();
+                mark("REPL: about to save input history");
+                match crate::record::enter_line(engine.db(), &typed) {
+                    Ok(entered) => last_history_id = Some(entered),
+                    Err(e) => eprintln!("{}", history_save_retry_hint(&e)),
+                }
+                // !! -- the last command; !<pattern> -- the newest command containing it.
+                // Expanded for running only.
+                let line = match resolve_history_ref(&typed, &session_lines, engine.db()) {
+                    HistoryRef::NotARef => line,
+                    HistoryRef::Found(cmd) => {
+                        println!("  {}", cmd.as_str());
+                        cmd
                     }
-                } else if line.trim().starts_with('!')
-                    && line.trim().len() > 1
-                    && !line.trim().starts_with("!!")
-                {
-                    let pattern = &line.trim()[1..];
-                    match engine.db().get_command_matching(pattern) {
-                        Some(found) => {
-                            println!("  {}", found.as_str());
-                            found
-                        }
-                        None => {
-                            eprintln!("  nsh: no history match for: {}", pattern);
-                            continue;
-                        }
+                    HistoryRef::Refused(why) => {
+                        eprintln!("{}", why);
+                        crate::record::line(&mut engine, &typed, |e| e.set_last_exit(Some(1)));
+                        continue;
                     }
-                } else {
-                    line
                 };
-                // Save to history
+                // This session's lines as run, for `!!` and `!pattern`. Memory only.
+                session_lines.push(line.clone());
+                // Up-arrow in this session offers the command as run, as bash does.
                 let _ = rl.add_history_entry(&line);
                 _session_commands += 1;
                 if line.starts_with("deploy") {
@@ -3888,38 +3865,63 @@ fn repl_main() -> Result<()> {
                 // INT-229: abbreviation expansion
                 // INT-260: cheat opens cheatsheet TUI
                 // INT-092: cheat --refresh rebuilds command_registry from live sources
+                // Finding 7: each screen below is one recorded line, with its status.
                 if line.trim() == "cheat --refresh" {
-                    let db_path = zero_core::paths::state_db();
-                    match rusqlite::Connection::open(&db_path) {
-                        Ok(conn) => match cheatsheet_tui::refresh_registry(&conn) {
-                            Ok(stats) => println!(
-                                "  🔄 cheatsheet refreshed: {} aliases, {} builtins, {} keybinds synced",
-                                stats.aliases, stats.builtins, stats.keybinds
-                            ),
-                            Err(e) => eprintln!("  ✗ refresh failed: {}", e),
-                        },
-                        Err(e) => eprintln!("  ✗ could not open state.db: {}", e),
-                    }
+                    crate::record::line(&mut engine, &typed, |engine| {
+                        let db_path = zero_core::paths::state_db();
+                        let code = match rusqlite::Connection::open(&db_path) {
+                            Ok(conn) => match cheatsheet_tui::refresh_registry(&conn) {
+                                Ok(stats) => {
+                                    println!(
+                                        "  🔄 cheatsheet refreshed: {} aliases, {} builtins, {} keybinds synced",
+                                        stats.aliases, stats.builtins, stats.keybinds
+                                    );
+                                    0
+                                }
+                                Err(e) => {
+                                    eprintln!("  ✗ refresh failed: {}", e);
+                                    1
+                                }
+                            },
+                            Err(e) => {
+                                eprintln!("  ✗ could not open state.db: {}", e);
+                                1
+                            }
+                        };
+                        engine.set_last_exit(Some(code));
+                        engine.report_outcome(Some(line.clone()));
+                    });
                     continue 'repl;
                 }
                 if line.trim() == "cheat" {
-                    cheatsheet_tui::run_cheatsheet_tui(engine.core_root());
+                    crate::record::line(&mut engine, &typed, |engine| {
+                        cheatsheet_tui::run_cheatsheet_tui(engine.core_root());
+                        engine.set_last_exit(Some(0));
+                        engine.report_outcome(Some(line.clone()));
+                    });
                     continue 'repl;
                 }
                 // INT-307: findings opens the findings screen. The reader lives
                 // in core, so the screen runs there and nsh hands it the terminal.
                 // A missing core, or a screen that exits, returns to the prompt.
                 if line.trim() == "findings" {
-                    match std::process::Command::new("core").arg("findings").status() {
-                        Ok(status) if !status.success() => {
-                            eprintln!(
-                                "  x findings: core findings exited {}",
-                                status.code().unwrap_or(1)
-                            );
-                        }
-                        Err(e) => eprintln!("  x findings: core is not on PATH ({e})"),
-                        Ok(_) => {}
-                    }
+                    crate::record::line(&mut engine, &typed, |engine| {
+                        let code = match std::process::Command::new("core").arg("findings").status()
+                        {
+                            Ok(status) if !status.success() => {
+                                let code = status.code().unwrap_or(1);
+                                eprintln!("  x findings: core findings exited {}", code);
+                                code
+                            }
+                            Err(e) => {
+                                eprintln!("  x findings: core is not on PATH ({e})");
+                                127
+                            }
+                            Ok(_) => 0,
+                        };
+                        engine.set_last_exit(Some(code));
+                        engine.report_outcome(Some("core findings".to_string()));
+                    });
                     continue 'repl;
                 }
                 // INT-254: it opens intent ledger TUI
@@ -3928,17 +3930,26 @@ fn repl_main() -> Result<()> {
                     // 0-Core opened a full-screen ledger with nothing in it and no
                     // reason. Printed in the shape main.rs uses for a failed
                     // command; this arm sits above dispatch, so $? is not set here.
-                    if !crate::core_integration::present() {
-                        eprintln!("  x it: needs 0-Core, which is not present");
-                        continue 'repl;
-                    }
-                    intent_tui::run_intent_tui(engine.core_root());
+                    crate::record::line(&mut engine, &typed, |engine| {
+                        if !crate::core_integration::present() {
+                            eprintln!("  x it: needs 0-Core, which is not present");
+                            engine.set_last_exit(Some(1));
+                            return;
+                        }
+                        intent_tui::run_intent_tui(engine.core_root());
+                        engine.set_last_exit(Some(0));
+                        engine.report_outcome(Some(line.clone()));
+                    });
                     continue 'repl;
                 }
                 // INT-253: gt opens git TUI
                 if line.trim() == "gt" {
-                    let active = engine.db().get_focus_intent().map(|i| format!("INT-{}", i));
-                    git_tui::run_git_tui(engine.core_root(), active.as_deref());
+                    crate::record::line(&mut engine, &typed, |engine| {
+                        let active = engine.db().get_focus_intent().map(|i| format!("INT-{}", i));
+                        git_tui::run_git_tui(engine.core_root(), active.as_deref());
+                        engine.set_last_exit(Some(0));
+                        engine.report_outcome(Some(line.clone()));
+                    });
                     continue 'repl;
                 }
                 let line = match line.trim() {
@@ -3980,14 +3991,6 @@ fn repl_main() -> Result<()> {
                     message: "after expand_braces",
                     fields: &[("line", format!("{:?}", line))],
                 });
-                mark("REPL: about to save input history");
-                match engine.db().save_history_entry(&line) {
-                    Ok(id) => {
-                        last_history_id = Some(id);
-                        last_command_start = Some(std::time::Instant::now());
-                    }
-                    Err(e) => eprintln!("{}", history_save_retry_hint(&e)),
-                }
                 // INT-196 M1-M4: THE GUARD WORD COMES FROM THE PARSER, and the fallback goes
                 // ONE LAYER DOWN THE SAME PIPELINE rather than back to source heuristics.
                 //   Complete            -> the first Word of the parsed Command
@@ -4046,7 +4049,8 @@ fn repl_main() -> Result<()> {
                 if let Some(word) = guard_word.as_deref() {
                     if let Some(warning) = safety_guard::check(&guard_line, word) {
                         if !safety_guard::challenge_gate(&warning) {
-                            engine.set_last_exit(Some(1));
+                            // Finding 7: a refusal is an outcome: blocked, nothing ran.
+                            crate::record::line(&mut engine, &typed, |e| e.set_blocked());
                             continue 'repl;
                         }
                     }
@@ -4056,50 +4060,13 @@ fn repl_main() -> Result<()> {
                 // line-by-line scanning for INT-249 delimiter-leak warnings.
                 if line.contains('\n') {
                     // INT-371: the line was already saved above, before the guard, and
-                    // last_history_id points at that row. Saving it again here gave every
-                    // heredoc and continued line two identical rows. This path never reaches
-                    // run_input, so it opens and closes its own lifecycle row.
-                    let exec_id = crate::exec::next_execution_id();
-                    let ml_timer = std::time::Instant::now();
-                    let now_secs = || {
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs() as i64)
-                            .unwrap_or(0)
-                    };
-                    let cwd = std::env::current_dir().unwrap_or_default();
-                    let focus_intent = engine.db().get_focus_intent();
-                    if let Err(e) =
-                        engine
-                            .db()
-                            .begin_command_execution(&crate::db::ExecutionStart {
-                                session_id: crate::exec::session_id(),
-                                execution_id: exec_id,
-                                typed_text: &line,
-                                cwd: &cwd.to_string_lossy(),
-                                intent_id: focus_intent.as_deref(),
-                                started_at: now_secs(),
-                            })
-                    {
-                        eprintln!("warning: failed to open command_execution record: {e}");
-                    }
-                    let exit = pty_exec::run_with_capture_and_scan(&line);
-                    engine.set_last_exit(Some(exit));
-                    if let Err(e) =
-                        engine
-                            .db()
-                            .complete_command_execution(&crate::db::ExecutionCompletion {
-                                session_id: crate::exec::session_id(),
-                                execution_id: exec_id,
-                                executed_text: Some(&line),
-                                state: state_from_exit(Some(exit)),
-                                exit_code: Some(exit),
-                                duration_ms: Some(ml_timer.elapsed().as_millis() as u64),
-                                finished_at: now_secs(),
-                            })
-                    {
-                        eprintln!("warning: failed to close command_execution record: {e}");
-                    }
+                    // last_history_id points at that row. This path never reaches run_input,
+                    // so it records itself, through the one helper the REPL's own paths share.
+                    crate::record::line(&mut engine, &typed, |e| {
+                        let exit = pty_exec::run_with_capture_and_scan(&line);
+                        e.set_last_exit(Some(exit));
+                        e.report_outcome(Some(line.clone()));
+                    });
                     continue 'repl;
                 }
                 let mut heredoc_handled = false;
@@ -4160,64 +4127,67 @@ fn repl_main() -> Result<()> {
                         .and_then(|w| safety_guard::check(&line, w))
                     {
                         if !safety_guard::challenge_gate(&warning) {
-                            engine.set_last_exit(Some(1));
+                            crate::record::line(&mut engine, &typed, |e| e.set_blocked());
                             continue 'repl;
                         }
                     }
-                    let exit = pty_exec::run_with_capture_and_scan(&line);
-                    engine.set_last_exit(Some(exit));
+                    // Finding 7: recorded like the multi-line path above, if this is ever reached.
+                    crate::record::line(&mut engine, &typed, |e| {
+                        let exit = pty_exec::run_with_capture_and_scan(&line);
+                        e.set_last_exit(Some(exit));
+                        e.report_outcome(Some(line.clone()));
+                    });
                     heredoc_handled = true;
                 }
                 if heredoc_handled {
                     continue 'repl;
                 }
                 // INT-268: natural language ? prefix
-                if line.trim_start().starts_with('?') {
-                    let query = line.trim_start().trim_start_matches('?').trim();
-                    if query.is_empty() {
-                        println!("  usage: ? <natural language query>");
-                        println!("  examples: ? show health | ? what changed today | ? deploy everything");
-                        continue 'repl;
-                    }
-                    match translate_natural_language(query) {
-                        Some((cmd, confidence)) => {
-                            println!(
-                                "  Friday translates ({:.0}% confidence):",
-                                confidence * 100.0
-                            );
-                            println!("    -> {}", cmd);
-                            print!("  Run this? (y/N): ");
-                            use std::io::Write;
-                            let _ = std::io::stdout().flush();
-                            let mut answer = String::new();
-                            let _ = std::io::stdin().read_line(&mut answer);
-                            if answer.trim().to_lowercase() == "y" {
-                                let _ = engine.db().conn.execute(
-                                    "INSERT INTO shell_history (command, timestamp) VALUES (?1, strftime('%s','now'))",
-                                    rusqlite::params![cmd]
-                                );
-                                let result =
-                                    commands::execute(&cmd, engine.db(), engine.core_root());
-                                match result {
-                                    commands::CommandResult::Output(s) => println!("{}", s),
-                                    commands::CommandResult::Error(e, _) => eprintln!("  x {}", e),
-                                    _ => {}
-                                }
-                            } else {
-                                println!("  Cancelled");
+                // Finding 8: the translated command is NOT written to shell_history as a second
+                // row (it was, with SQLite's clock and no cwd or intent). The line typed is the
+                // history row; what ran is executed_text on its one command_execution row.
+                // Finding 7: an accepted translation runs through run_input like any typed line,
+                // so the safety guard, aliases and the record apply to it. It ran through
+                // commands::execute, which skipped the guard and recorded anything else as ok.
+                let line = if line.trim_start().starts_with('?') {
+                    let query = line.trim_start().trim_start_matches('?').trim().to_string();
+                    match ask_natural_language(&query) {
+                        NlAnswer::Run(cmd) => {
+                            // The same line-level guard a typed line meets above, on what will run.
+                            let nl_guard_line = engine.expand_aliases(&cmd);
+                            let refused = guard_command_word(&nl_guard_line)
+                                .map(|w| policy_identity(&w))
+                                .and_then(|w| safety_guard::check(&nl_guard_line, &w))
+                                .is_some_and(|warning| !safety_guard::challenge_gate(&warning));
+                            if refused {
+                                crate::record::line(&mut engine, &typed, |e| e.set_blocked());
+                                continue 'repl;
                             }
+                            cmd
                         }
-                        None => {
-                            println!("  Friday doesn't know how to translate: {}", query);
-                            println!("  Try: core friday ask \"{}\"", query);
+                        refused => {
+                            crate::record::line(&mut engine, &typed, |e| {
+                                let (code, state) = refused.outcome();
+                                if state == Some(crate::db::EXEC_BLOCKED) {
+                                    e.set_blocked();
+                                } else {
+                                    e.set_last_exit(Some(code));
+                                }
+                            });
+                            continue 'repl;
                         }
                     }
-                    continue 'repl;
-                }
+                } else {
+                    line
+                };
                 // INT-267: parallel { } block detection
                 if line.trim_start().starts_with("parallel") {
                     if let Some(cmds) = parse_parallel_block(&line) {
-                        run_parallel(&cmds);
+                        crate::record::line(&mut engine, &typed, |e| {
+                            let ok = run_parallel(&cmds);
+                            e.set_last_exit(Some(if ok { 0 } else { 1 }));
+                            e.report_outcome(Some(line.clone()));
+                        });
                         continue 'repl;
                     }
                 }
@@ -4229,7 +4199,11 @@ fn repl_main() -> Result<()> {
                         .filter(|s| !s.is_empty())
                         .collect();
                     if parts.len() >= 2 {
-                        run_parallel(&parts);
+                        crate::record::line(&mut engine, &typed, |e| {
+                            let ok = run_parallel(&parts);
+                            e.set_last_exit(Some(if ok { 0 } else { 1 }));
+                            e.report_outcome(Some(line.clone()));
+                        });
                         continue 'repl;
                     }
                 }
@@ -4237,14 +4211,19 @@ fn repl_main() -> Result<()> {
                 // Phase 14 -- every command the shell runs is ONE entry here: semicolon
                 // parts, then boolean-chain parts within each. Flattened deliberately so a chained
                 // command takes the identical path a standalone one does.
-                match run_input(
+                // Finding 10: when what runs is not what was typed (`!!`, `!pattern`, `gc`), the
+                // record of each top-level segment keeps the typed text.
+                engine.set_typed_line((line != typed).then(|| typed.clone()));
+                let outcome = run_input(
                     &mut engine,
                     &line,
                     &mut job_table,
                     &mut shown_friday_suggestions,
                     &mut last_friday_intent,
                     _session_commands,
-                ) {
+                );
+                engine.set_typed_line(None);
+                match outcome {
                     crate::engine::SegmentOutcome::ExitShell => {
                         typed_exit = engine.last_exit();
                         break 'repl;
@@ -5954,5 +5933,517 @@ mod int373 {
         e.db().load_history(&mut rl);
         let loaded: Vec<String> = rl.history().iter().map(|s| s.to_string()).collect();
         assert_eq!(loaded, vec!["echo one".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod int373_contract {
+    //! The pieces the fix adds: the history-reference resolver, the REPL's one record helper, the
+    //! group rule, the typed-text override, a failed exec, and the export word reader.
+    use crate::db::StateDb;
+    use crate::engine::Engine;
+    use crate::{resolve_history_ref, HistoryRef};
+
+    fn engine() -> Engine {
+        Engine::new(
+            StateDb::open_in_memory().expect("db"),
+            "/tmp".to_string(),
+            Vec::new(),
+        )
+    }
+
+    fn run(e: &mut Engine, line: &str) {
+        let _ = crate::run_input(
+            e,
+            line,
+            &mut crate::jobs::JobTable::new(),
+            &mut std::collections::HashSet::new(),
+            &mut None,
+            0,
+        );
+    }
+
+    fn rows(e: &Engine) -> Vec<(String, Option<String>, String, Option<i32>)> {
+        let mut st = e
+            .db()
+            .conn
+            .prepare(
+                "SELECT typed_text, executed_text, execution_state, exit_code FROM command_execution \
+                 ORDER BY started_at, execution_id",
+            )
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn int373_history_refs_resolve_from_this_session_first() {
+        let db = StateDb::open_in_memory().expect("db");
+        db.save_history_entry("export MY_TOKEN=old-session-value")
+            .unwrap();
+        db.save_history_entry("echo older").unwrap();
+        let session = vec!["export MY_TOKEN=s3cr3t".to_string(), "echo one".to_string()];
+        assert_eq!(
+            resolve_history_ref("echo hi", &session, &db),
+            HistoryRef::NotARef
+        );
+        assert_eq!(
+            resolve_history_ref("!!x", &session, &db),
+            HistoryRef::NotARef
+        );
+        assert_eq!(
+            resolve_history_ref("!!", &session, &db),
+            HistoryRef::Found("echo one".into())
+        );
+        // This session's line keeps its secret: it never left memory.
+        assert_eq!(
+            resolve_history_ref("!export", &session, &db),
+            HistoryRef::Found("export MY_TOKEN=s3cr3t".into())
+        );
+        // Nothing this session: the stored row, which lost its secret, is refused, not run.
+        assert!(matches!(
+            resolve_history_ref("!export", &[], &db),
+            HistoryRef::Refused(m) if m.contains("secret removed")
+        ));
+        assert_eq!(
+            resolve_history_ref("!older", &[], &db),
+            HistoryRef::Found("echo older".into())
+        );
+        assert!(matches!(
+            resolve_history_ref("!zzz373", &session, &db),
+            HistoryRef::Refused(_)
+        ));
+        let empty = StateDb::open_in_memory().expect("db");
+        assert!(matches!(
+            resolve_history_ref("!!", &[], &empty),
+            HistoryRef::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn int373_a_repl_line_is_one_closed_row_with_its_outcome() {
+        let _env = crate::test_env::lock();
+        let mut e = engine();
+        crate::record::line(&mut e, "? last commit", |e| {
+            e.set_last_exit(Some(0));
+            e.report_outcome(Some("git log --oneline -1".into()));
+        });
+        crate::record::line(&mut e, "? deploy", |e| e.set_blocked());
+        assert_eq!(
+            rows(&e),
+            vec![
+                (
+                    "? last commit".into(),
+                    Some("git log --oneline -1".into()),
+                    "ok".into(),
+                    Some(0)
+                ),
+                ("? deploy".into(), None, "blocked".into(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn int373_a_group_is_recorded_by_its_pieces_once() {
+        let _env = crate::test_env::lock();
+        let mut e = engine();
+        run(&mut e, "(echo a; echo b)");
+        let typed: Vec<String> = rows(&e).into_iter().map(|r| r.0).collect();
+        assert_eq!(typed, vec!["echo a".to_string(), "echo b".to_string()]);
+        let mut e = engine();
+        run(&mut e, "{ echo a; }");
+        let typed: Vec<String> = rows(&e).into_iter().map(|r| r.0).collect();
+        assert_eq!(typed, vec!["echo a".to_string()]);
+        let e = engine();
+        assert!(e.runs_as_group("(echo a)"));
+        assert!(!e.runs_as_group("()"));
+        assert!(!e.runs_as_group("echo (a)"));
+    }
+
+    #[test]
+    fn int373_the_typed_text_survives_an_expansion() {
+        let _env = crate::test_env::lock();
+        let mut e = engine();
+        e.set_typed_line(Some("!!".into()));
+        run(&mut e, "echo one");
+        e.set_typed_line(None);
+        let got = rows(&e);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, "!!");
+        assert_eq!(got[0].1.as_deref(), Some("echo one"));
+    }
+
+    /// Finding 6, the half a unit test can run: exec() that fails leaves the row closed with the
+    /// error, never `started` and never `exit`. (A successful exec replaces the test process.)
+    #[test]
+    fn int373_an_exec_that_fails_is_closed_as_an_error() {
+        let _env = crate::test_env::lock();
+        let mut e = engine();
+        run(&mut e, "exec /nonexistent-int373/prog");
+        let got = rows(&e);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].2, "error", "{got:?}");
+        assert_eq!(e.last_exit(), Some(1));
+    }
+
+    #[test]
+    fn int373_reclose_changes_only_a_row_in_the_named_state() {
+        let db = StateDb::open_in_memory().expect("db");
+        for (id, state) in [(1u64, "exit"), (2, "ok")] {
+            db.begin_command_execution(&crate::db::ExecutionStart {
+                session_id: "s",
+                execution_id: id,
+                typed_text: "x",
+                cwd: "/",
+                intent_id: None,
+                started_at: 1,
+            })
+            .unwrap();
+            db.close_command_execution_if_open(&crate::db::ExecutionCompletion {
+                session_id: "s",
+                execution_id: id,
+                executed_text: None,
+                state,
+                exit_code: None,
+                duration_ms: None,
+                finished_at: 2,
+            })
+            .unwrap();
+        }
+        let done = |id| crate::db::ExecutionCompletion {
+            session_id: "s",
+            execution_id: id,
+            executed_text: None,
+            state: "error",
+            exit_code: Some(1),
+            duration_ms: None,
+            finished_at: 3,
+        };
+        assert_eq!(db.reclose_command_execution(&done(1), "exit").unwrap(), 1);
+        assert_eq!(db.reclose_command_execution(&done(2), "exit").unwrap(), 0);
+    }
+
+    #[test]
+    fn int373_a_stopped_command_is_recorded_stopped_until_the_next_status() {
+        let mut e = engine();
+        e.set_stopped();
+        assert_eq!(e.last_exit(), Some(148));
+        assert_eq!(e.last_state(), crate::db::EXEC_STOPPED);
+        e.set_last_exit(Some(148));
+        assert_eq!(
+            e.last_state(),
+            crate::db::EXEC_ERROR,
+            "a program that exits 148 did not stop"
+        );
+        e.set_last_exit(Some(0));
+        assert_eq!(e.last_state(), crate::db::EXEC_OK);
+    }
+
+    #[test]
+    fn int373_export_words_follow_shell_quoting() {
+        use crate::engine::{assignment_words, expand_word};
+        assert_eq!(assignment_words("A=1 B=2"), vec!["A=1", "B=2"]);
+        assert_eq!(
+            assignment_words("A=\"x y\"  B='p q'"),
+            vec!["A=\"x y\"", "B='p q'"]
+        );
+        assert_eq!(
+            assignment_words("A=$(echo a b) B=${X:-c d}"),
+            vec!["A=$(echo a b)", "B=${X:-c d}"]
+        );
+        let mut vars = std::collections::HashMap::new();
+        vars.insert("X373".to_string(), "v".to_string());
+        assert_eq!(expand_word("\"$X373 w\"", &vars, None), "v w");
+        assert_eq!(expand_word("'$X373'", &vars, None), "$X373");
+        assert_eq!(expand_word("a\\ b", &vars, None), "a b");
+    }
+
+    #[test]
+    fn int373_secret_shapes_are_recognised_once_redacted() {
+        assert!(crate::db::holds_redacted_secret("export MY_TOKEN=***"));
+        assert!(crate::db::holds_redacted_secret(
+            "curl -H 'Authorization: Bearer ***' x"
+        ));
+        assert!(!crate::db::holds_redacted_secret("export MY_TOKEN=abc"));
+        assert!(!crate::db::holds_redacted_secret("echo ***"));
+    }
+}
+
+#[cfg(test)]
+mod int373_repair {
+    //! Rows written before the fix (findings 6, 8, 9, 23), the `let` secret shape, the stopped
+    //! row closed under fg or kill (finding 12), and a bare `export` (finding 14). Fake values.
+    use crate::db::{redact_secrets, repair_recorded_rows, StateDb, RECORDED_ROWS_REPAIR_KEY};
+    use crate::engine::Engine;
+
+    fn engine() -> Engine {
+        Engine::new(
+            StateDb::open_in_memory().expect("db"),
+            "/tmp".to_string(),
+            Vec::new(),
+        )
+    }
+
+    fn texts(db: &StateDb, sql: &str) -> Vec<String> {
+        let mut st = db.conn.prepare(sql).unwrap();
+        st.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    fn audit_guard_sql(db: &StateDb) -> String {
+        db.conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_audit_no_update'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// A state.db as the shell before the fix left it: open, then forget the repair ran, then
+    /// write rows the old way (straight SQL, no redaction).
+    fn legacy_db() -> StateDb {
+        let db = StateDb::open_in_memory().expect("db");
+        db.conn
+            .execute(
+                "DELETE FROM shell_state WHERE key = ?1",
+                [RECORDED_ROWS_REPAIR_KEY],
+            )
+            .unwrap();
+        let hist = |cmd: &str, cwd: Option<&str>| {
+            db.conn
+                .execute(
+                    "INSERT INTO shell_history (command, timestamp, cwd) VALUES (?1, 1, ?2)",
+                    rusqlite::params![cmd, cwd],
+                )
+                .unwrap();
+        };
+        hist("export MY_PASSWORD=fake-hunter2", Some("/w"));
+        hist("echo plain", Some("/w"));
+        hist("TIMING:sleep:1031", None);
+        hist("? last commit", Some("/w"));
+        hist("git log --oneline -1", None);
+        hist("echo kept-no-cwd", None);
+        hist(
+            "curl -H 'Authorization: Bearer fake-sk-123' http://127.0.0.1:9",
+            Some("/w"),
+        );
+        let ce = |id: i64, typed: &str, state: &str| {
+            db.conn
+                .execute(
+                    "INSERT INTO command_execution (session_id, execution_id, typed_text, \
+                     execution_state, started_at) VALUES ('old', ?1, ?2, ?3, 1)",
+                    rusqlite::params![id, typed, state],
+                )
+                .unwrap();
+        };
+        ce(1, "reload", "started");
+        ce(2, "exec true", "started");
+        ce(3, "sleep 30", "started");
+        ce(4, "echo --token=fake-tok", "ok");
+        // Already redacted at insert (INT-315): not counted, not rewritten.
+        ce(5, "echo --token=***", "ok");
+        db.conn
+            .execute_batch(
+                "INSERT INTO shell_state (key, value) VALUES
+                   ('last_failed_command', 'curl --password fake-pw x'),
+                   ('failure_log_1', 'export API_KEY=fake-key|  exited 1'),
+                   ('last_commit_count', 'MY_TOKEN=not-a-command-store');
+                 INSERT INTO command_snapshots (name, timestamp, command)
+                   VALUES ('s', 1, 'rm -rf x --token=fake-tok');
+                 CREATE TABLE nsh_sessions (name TEXT PRIMARY KEY, directory TEXT, intent TEXT,
+                   commands TEXT, env_vars TEXT, created_at INTEGER, updated_at INTEGER);
+                 INSERT INTO nsh_sessions VALUES ('w', '/w', '',
+                   '[\"export GH_TOKEN=fake-gh\",\"ls\"]',
+                   '{\"PATH\":\"/bin\",\"ZERO_API_TOKEN\":\"fake-zero\"}', 1, 1);",
+            )
+            .unwrap();
+        db
+    }
+
+    #[test]
+    fn int373_repair_redacts_every_stored_copy_and_keeps_the_audit_guard() {
+        let db = legacy_db();
+        let guard_before = audit_guard_sql(&db);
+        let counts = repair_recorded_rows(&db.conn)
+            .unwrap()
+            .expect("first run repairs");
+        assert_eq!(counts.history_redacted, 2);
+        assert_eq!(counts.audit_redacted, 2);
+        assert_eq!(counts.executions_redacted, 1);
+        assert_eq!(
+            counts.state_redacted, 2,
+            "only failure memory keys, not other state"
+        );
+        assert_eq!(counts.snapshots_redacted, 1);
+        assert_eq!(counts.sessions_redacted, 1);
+        let all = [
+            texts(&db, "SELECT command FROM shell_history"),
+            texts(&db, "SELECT command FROM shell_history_audit"),
+            texts(&db, "SELECT typed_text FROM command_execution"),
+            texts(
+                &db,
+                "SELECT value FROM shell_state WHERE key NOT LIKE 'last_commit%'",
+            ),
+            texts(&db, "SELECT command FROM command_snapshots"),
+            texts(&db, "SELECT commands || env_vars FROM nsh_sessions"),
+        ]
+        .concat();
+        for t in &all {
+            assert!(!t.contains("fake-"), "a fake secret survived: {t}");
+        }
+        assert!(all.iter().any(|t| t == "export MY_PASSWORD=***"));
+        // Untouched: a state key that is not failure memory.
+        assert_eq!(
+            texts(
+                &db,
+                "SELECT value FROM shell_state WHERE key = 'last_commit_count'"
+            ),
+            vec!["MY_TOKEN=not-a-command-store".to_string()]
+        );
+        // The audit guard is back, byte for byte, and still refuses.
+        assert_eq!(audit_guard_sql(&db), guard_before);
+        assert!(db
+            .conn
+            .execute("UPDATE shell_history_audit SET command = 'x'", [])
+            .is_err());
+        assert!(db
+            .conn
+            .execute("DELETE FROM shell_history_audit", [])
+            .is_err());
+    }
+
+    #[test]
+    fn int373_repair_removes_timing_and_nl_copies_and_closes_exec_rows() {
+        let db = legacy_db();
+        let audit_before = texts(&db, "SELECT command FROM shell_history_audit").len();
+        let counts = repair_recorded_rows(&db.conn)
+            .unwrap()
+            .expect("first run repairs");
+        assert_eq!(counts.timing_deleted, 1);
+        assert_eq!(counts.nl_copies_deleted, 1);
+        assert_eq!(counts.exec_rows_closed, 2);
+        let history = texts(&db, "SELECT command FROM shell_history ORDER BY id");
+        assert!(!history.iter().any(|c| c.starts_with("TIMING:")));
+        assert!(!history.contains(&"git log --oneline -1".to_string()));
+        assert!(history.contains(&"? last commit".to_string()));
+        assert!(
+            history.contains(&"echo kept-no-cwd".to_string()),
+            "no `?` before it"
+        );
+        assert_eq!(
+            texts(&db, "SELECT command FROM shell_history_audit").len(),
+            audit_before,
+            "the audit keeps every row"
+        );
+        assert_eq!(
+            texts(&db, "SELECT typed_text || ':' || execution_state FROM command_execution ORDER BY execution_id"),
+            vec![
+                "reload:exit",
+                "exec true:exit",
+                "sleep 30:started",
+                "echo --token=***:ok",
+                "echo --token=***:ok"
+            ]
+        );
+        // Once only, and it says what it did.
+        assert!(repair_recorded_rows(&db.conn).unwrap().is_none());
+        let note = texts(
+            &db,
+            &format!("SELECT value FROM shell_state WHERE key = '{RECORDED_ROWS_REPAIR_KEY}'"),
+        );
+        assert_eq!(note.len(), 1);
+        assert!(note[0].contains("timing_deleted=1") && note[0].contains("exec_rows_closed=2"));
+    }
+
+    #[test]
+    fn int373_a_fresh_database_is_marked_repaired_and_has_the_slow_index() {
+        let db = StateDb::open_in_memory().expect("db");
+        assert!(repair_recorded_rows(&db.conn).unwrap().is_none());
+        let n: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' \
+                 AND name = 'idx_command_execution_slow'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn int373_let_with_a_secret_name_is_redacted() {
+        assert_eq!(
+            redact_secrets("let MY_TOKEN = fake-abc"),
+            "let MY_TOKEN = ***"
+        );
+        assert_eq!(
+            redact_secrets("let MY_TOKEN = \"fake abc\""),
+            "let MY_TOKEN = \"***\""
+        );
+        assert_eq!(redact_secrets("let B1 = 5"), "let B1 = 5");
+        assert_eq!(redact_secrets("letter MY_TOKEN = x"), "letter MY_TOKEN = x");
+        assert!(crate::db::holds_redacted_secret("let MY_TOKEN = ***"));
+    }
+
+    #[test]
+    fn int373_fg_or_kill_closes_the_stopped_row() {
+        let e = engine();
+        let sid = crate::exec::session_id();
+        for (id, state) in [(901i64, "stopped"), (902, "ok")] {
+            e.db()
+                .conn
+                .execute(
+                    "INSERT INTO command_execution (session_id, execution_id, typed_text, \
+                     execution_state, exit_code, duration_ms, started_at) \
+                     VALUES (?1, ?2, 'sleep 20', ?3, 148, 700, 1)",
+                    rusqlite::params![sid, id, state],
+                )
+                .unwrap();
+        }
+        crate::record::close_stopped(e.db(), Some(901), 0);
+        crate::record::close_stopped(e.db(), Some(902), 143);
+        crate::record::close_stopped(e.db(), None, 1);
+        let got = texts(
+            e.db(),
+            "SELECT execution_state || ':' || exit_code || ':' || duration_ms \
+             FROM command_execution ORDER BY execution_id",
+        );
+        assert_eq!(
+            got,
+            vec!["ok:0:700", "ok:148:700"],
+            "only the stopped row changes"
+        );
+    }
+
+    #[test]
+    fn int373_a_declined_command_is_recorded_blocked() {
+        let mut e = engine();
+        e.set_blocked();
+        assert_eq!(e.last_exit(), Some(1));
+        assert_eq!(e.last_state(), crate::db::EXEC_BLOCKED);
+        e.set_last_exit(Some(1));
+        assert_eq!(e.last_state(), crate::db::EXEC_ERROR);
+    }
+
+    #[test]
+    fn int373_a_bare_export_lists_and_succeeds() {
+        let _env = crate::test_env::lock();
+        let mut e = engine();
+        e.set_last_exit(Some(1));
+        let _ = crate::run_input(
+            &mut e,
+            "export",
+            &mut crate::jobs::JobTable::new(),
+            &mut std::collections::HashSet::new(),
+            &mut None,
+            0,
+        );
+        assert_eq!(e.last_exit(), Some(0));
     }
 }

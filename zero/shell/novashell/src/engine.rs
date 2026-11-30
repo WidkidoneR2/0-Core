@@ -135,6 +135,30 @@ pub struct Engine {
     /// INT-366: how many brace groups `{ ...; }` are running their inside through run_input.
     /// Kept apart from group_depth so a `( )` inside braces follows INT-328's rule unchanged.
     brace_depth: u8,
+
+    /// What the status alone cannot say about the last command, for its record: `stopped`
+    /// (finding 12, Ctrl-Z, status 148, which a program may also exit with), `blocked` (finding 7,
+    /// refused or declined, nothing ran, status 1) or `empty` (the legacy executor's empty result).
+    /// Every set_last_exit clears it, so it never outlives the command it describes.
+    last_outcome: Option<&'static str>,
+    /// Findings 7 and 10: what an executor reported for the segment now recording -- the text it
+    /// ran, and the state and status at the moment it finished -- for the record owner
+    /// (record.rs), which writes them when it closes the row. Taken at the executor's end
+    /// because code after it can still move the status: the legacy tail sets it again from the
+    /// caret file (friday_daemon_event), which says only 0 or 1.
+    reported: Option<Reported>,
+
+    /// Finding 10: the text the user typed, when the REPL hands run_input something else -- the
+    /// command `!!` or `!pattern` named, or an abbreviation such as `gc`. The record of a top-level
+    /// segment keeps this as typed_text. None when the line ran as typed.
+    typed_line: Option<String>,
+}
+
+/// Findings 7 and 10: what an executor reported for its segment's row. See `report_outcome`.
+pub(crate) struct Reported {
+    pub executed: Option<String>,
+    pub state: &'static str,
+    pub exit_code: Option<i32>,
 }
 
 impl Engine {
@@ -147,7 +171,34 @@ impl Engine {
             before_rules,
             group_depth: 0,
             brace_depth: 0,
+            last_outcome: None,
+            reported: None,
+            typed_line: None,
         }
+    }
+
+    /// Finding 10: see `typed_line`. The REPL sets it before run_input and clears it after.
+    pub fn set_typed_line(&mut self, typed: Option<String>) {
+        self.typed_line = typed;
+    }
+
+    /// The typed text for a record opened at the top level, when it differs from what runs.
+    /// Inside a group the pieces are the group's own text, so no override applies there.
+    pub fn typed_line(&self) -> Option<&str> {
+        if self.in_group() {
+            None
+        } else {
+            self.typed_line.as_deref()
+        }
+    }
+
+    /// Finding 7: true when this segment is a `( )` or `{ }` group that try_shell_construct will
+    /// run through run_input again. The pieces inside get their own records, so the group itself
+    /// does not open one; otherwise each such line would be recorded twice. The conditions are the
+    /// ones try_grouping and try_brace_group accept.
+    pub fn runs_as_group(&self, line: &str) -> bool {
+        (strip_one_group(line).is_some_and(|inner| !inner.is_empty()) && self.group_depth < 2)
+            || (crate::brace_group_body(line).is_some() && self.brace_depth < 8)
     }
 
     /// INT-364: true while a grouping `( ... )` is running its inside through run_input. The
@@ -278,16 +329,24 @@ impl Engine {
                 self.set_last_exit(Some(code));
             }
             CommandResult::Empty { suspension } => {
+                // Finding 12: a suspended command did not finish. bash reports 148 for it.
+                let stopped = suspension.is_some();
                 if let (Some(s), Some(j)) = (suspension, jobs) {
-                    j.register_suspended(s.pgid, &s.label);
+                    j.register_suspended(s.pgid, &s.label, crate::record::open_execution_id());
                 }
-                self.set_last_exit(Some(0));
+                if stopped {
+                    self.set_stopped();
+                } else {
+                    self.set_last_exit(Some(0));
+                }
             }
             // Named rather than a catch-all: a `_` arm would silently swallow Exit, so
             // `spine-exec exit` would print instead of leaving the shell.
             // INT-201: the code travels too. Its neighbours above already record one for Error
             // and Empty; Exit was the arm that did not, because it had none to record.
             CommandResult::Exit(code) => {
+                // Finding 13: no number means the status of the last command.
+                let code = code.unwrap_or(self.last_exit().unwrap_or(0));
                 self.set_last_exit(Some(code));
                 return SegmentOutcome::ExitShell;
             }
@@ -449,14 +508,17 @@ impl Engine {
                 "  {} {} = {}",
                 colored::Colorize::bright_cyan("→"),
                 colored::Colorize::bright_white(name.as_str()),
-                colored::Colorize::dimmed(expanded.as_str())
+                colored::Colorize::dimmed(shown_value(&name, &expanded).as_str())
             );
             self.set_var(name, expanded);
+            // Finding 11: the assignment worked. Without this `$?` kept the previous command's.
+            self.set_last_exit(Some(0));
         } else {
             eprintln!(
                 "  {} usage: let <name> = <value>",
                 colored::Colorize::bright_red("✗")
             );
+            self.set_last_exit(Some(2));
         }
         Some(SegmentOutcome::Next)
     }
@@ -466,50 +528,85 @@ impl Engine {
     /// ⚠️ Both, deliberately: the environment is what child processes inherit, the session map is
     /// what `$NAME` expansion reads. Setting only one makes them disagree.
     pub fn try_export(&mut self, line: &str) -> Option<SegmentOutcome> {
-        let rest = line.trim().strip_prefix("export ")?;
-        let (name, val) = if let Some(eq) = rest.find('=') {
-            (
-                rest[..eq].trim(),
-                rest[eq + 1..].trim().trim_matches('"').trim_matches('\''),
-            )
-        } else {
-            (rest.trim(), "")
-        };
-        let expanded = crate::expand_vars(val, self.vars(), self.last_exit());
-        // INT-372: std::env::set_var panics on an empty name, an `=` in the name or a NUL, and
-        // that panic killed the shell (`export =x`). Refuse, status 1, as bash does.
-        if !env_name_is_settable(name) || expanded.contains('\0') {
-            eprintln!("  x export: '{}' is not a valid name", rest.trim());
-            self.set_last_exit(Some(1));
+        // Finding 14: a bare `export` (or `export -p`) lists the exported names, as bash does.
+        // It fell through to "command not found". A secret-named value is shown as ***.
+        if matches!(line.trim(), "export" | "export -p") {
+            let mut vars: Vec<(String, String)> = std::env::vars().collect();
+            vars.sort();
+            for (name, value) in vars {
+                println!("declare -x {}=\"{}\"", name, shown_value(&name, &value));
+            }
+            self.set_last_exit(Some(0));
             return Some(SegmentOutcome::Next);
         }
-        std::env::set_var(name, &expanded);
-        self.set_var(name.to_string(), expanded.clone());
-        println!(
-            "  {} export {} = {}",
-            colored::Colorize::bright_cyan("→"),
-            colored::Colorize::bright_white(name),
-            colored::Colorize::dimmed(expanded.as_str())
-        );
+        let rest = line.trim().strip_prefix("export ")?;
+        // Finding 14: every word is its own NAME=VALUE or NAME, as in bash. The line was split at
+        // its first `=` only, so `export A=1 B=2` set A to "1 B=2" and never set B.
+        let mut status = 0;
+        for word in assignment_words(rest) {
+            let (name, val) = match word.split_once('=') {
+                Some((n, v)) => (unquoted(n), Some(v.to_string())),
+                None => (unquoted(&word), None),
+            };
+            let expanded = val.map(|v| expand_word(&v, self.vars(), self.last_exit()));
+            // INT-372: std::env::set_var panics on an empty name, an `=` in the name or a NUL, and
+            // that panic killed the shell (`export =x`). Refuse, status 1, as bash does. A bad
+            // word no longer hides behind a good one: `export A=1 =x` sets A and refuses `=x`.
+            if !env_name_is_settable(&name) || expanded.as_deref().is_some_and(|v| v.contains('\0'))
+            {
+                eprintln!("  x export: '{}' is not a valid name", word);
+                status = 1;
+                continue;
+            }
+            // `export NAME` exports the value NAME already has. It used to set NAME to "".
+            let value = match expanded {
+                Some(v) => v,
+                None => match self
+                    .var(&name)
+                    .cloned()
+                    .or_else(|| std::env::var(&name).ok())
+                {
+                    Some(v) => v,
+                    None => continue,
+                },
+            };
+            std::env::set_var(&name, &value);
+            println!(
+                "  {} export {} = {}",
+                colored::Colorize::bright_cyan("→"),
+                colored::Colorize::bright_white(name.as_str()),
+                colored::Colorize::dimmed(shown_value(&name, &value).as_str())
+            );
+            self.set_var(name, value);
+        }
+        // Finding 11: status of the export itself, not the command before it.
+        self.set_last_exit(Some(status));
         Some(SegmentOutcome::Next)
     }
 
     /// `unset NAME` -- remove it from both the session and the environment.
     pub fn try_unset(&mut self, line: &str) -> Option<SegmentOutcome> {
-        let name = line.trim().strip_prefix("unset ")?.trim().to_string();
-        // INT-372: std::env::remove_var panics on the same names set_var does (`unset =`).
-        if !env_name_is_settable(&name) {
-            eprintln!("  x unset: '{}' is not a valid name", name);
-            self.set_last_exit(Some(1));
-            return Some(SegmentOutcome::Next);
+        let rest = line.trim().strip_prefix("unset ")?;
+        // Finding 14: every word is a name, as in bash. `unset A B` unset nothing: it looked for
+        // one variable called "A B".
+        let mut status = 0;
+        for name in assignment_words(rest).iter().map(|w| unquoted(w)) {
+            // INT-372: std::env::remove_var panics on the same names set_var does (`unset =`).
+            if !env_name_is_settable(&name) {
+                eprintln!("  x unset: '{}' is not a valid name", name);
+                status = 1;
+                continue;
+            }
+            let _ = self.remove_var(&name);
+            std::env::remove_var(&name);
+            println!(
+                "  {} unset {}",
+                colored::Colorize::bright_cyan("→"),
+                colored::Colorize::bright_white(name.as_str())
+            );
         }
-        let _ = self.remove_var(&name);
-        std::env::remove_var(&name);
-        println!(
-            "  {} unset {}",
-            colored::Colorize::bright_cyan("→"),
-            colored::Colorize::bright_white(name.as_str())
-        );
+        // Finding 11: unsetting worked (an unset name is the state asked for): status 0.
+        self.set_last_exit(Some(status));
         Some(SegmentOutcome::Next)
     }
 
@@ -808,6 +905,8 @@ impl Engine {
                 }
                 println!();
             }
+            // Finding 7: this segment's record closes with the status set here, not a stale one.
+            self.set_last_exit(Some(0));
             return Some(SegmentOutcome::Next);
         }
         let custom_patterns = crate::nl::load_toml_patterns(self.core_root());
@@ -816,32 +915,49 @@ impl Engine {
                 print!("{}", crate::nl::render_translation(&t));
                 use std::io::BufRead;
                 let stdin = std::io::stdin();
-                let answer = stdin
-                    .lock()
-                    .lines()
-                    .next()
-                    .and_then(|l| l.ok())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_lowercase();
-                if answer == "y" || answer.is_empty() {
+                // Finding 7: end of input is not an answer. An empty LINE (Enter) is the
+                // prompt's default yes; no line at all (stdin closed, as under -c) used to be
+                // read as that same yes and ran the pipeline unasked. It is a cancel now.
+                let answer = stdin.lock().lines().next().and_then(|l| l.ok());
+                let yes = matches!(
+                    answer
+                        .as_deref()
+                        .map(|a| a.trim().to_lowercase())
+                        .as_deref(),
+                    Some("y") | Some("")
+                );
+                if yes {
                     println!();
-                    match crate::commands::execute(&t.pipeline, self.db(), self.core_root()) {
-                        crate::commands::CommandResult::Value(v) => {
-                            println!("{}", v.render())
-                        }
-                        crate::commands::CommandResult::Output(o) => println!("{}", o),
-                        crate::commands::CommandResult::Error(e, _) => {
-                            eprintln!("  ✗ {}", e)
-                        }
-                        _ => {}
-                    }
+                    let code =
+                        match crate::commands::execute(&t.pipeline, self.db(), self.core_root()) {
+                            crate::commands::CommandResult::Value(v) => {
+                                println!("{}", v.render());
+                                v.exit_status()
+                            }
+                            crate::commands::CommandResult::Output(o) => {
+                                println!("{}", o);
+                                0
+                            }
+                            crate::commands::CommandResult::Error(e, code) => {
+                                eprintln!("  ✗ {}", e);
+                                code
+                            }
+                            // Finding 7: nothing ran, so the record must not say ok.
+                            crate::commands::CommandResult::NotBuiltin => {
+                                eprintln!("  x {}: not a pipeline nsh can run", t.pipeline);
+                                127
+                            }
+                            _ => 0,
+                        };
+                    self.set_last_exit(Some(code));
                 } else {
                     println!("  ○ cancelled");
+                    self.set_blocked();
                 }
             }
             None => {
                 eprintln!("  ✗ no pattern matched — try: ?memory hogs, ?biggest files");
+                self.set_last_exit(Some(1));
             }
         }
         Some(SegmentOutcome::Next)
@@ -1039,6 +1155,9 @@ impl Engine {
         }
         let jobs = jobs?;
         jobs.list();
+        // Finding 12: `jobs` succeeds. Without this it inherited the status of the line
+        // before, and after a Ctrl+Z its row was recorded as stopped.
+        self.set_last_exit(Some(0));
         Some(SegmentOutcome::Next)
     }
 
@@ -1071,9 +1190,26 @@ impl Engine {
             // job to fall back to. `kill` already refused bad input; now both do.
             let Some(id) = crate::jobs::JobId::parse(second) else {
                 println!("  usage: fg <job_id>");
+                self.set_last_exit(Some(2));
                 return Some(SegmentOutcome::Next);
             };
-            jobs.fg(id);
+            // Finding 12: the status of `fg` is how the job ended, as in bash. Stopped again
+            // is 148 and the stopped state; a signal is 128+n; an end nsh could not observe
+            // is not claimed as success.
+            match jobs.fg(id) {
+                None => self.set_last_exit(Some(1)),
+                Some((crate::tty::ForegroundEnd::Stopped, _)) => self.set_stopped(),
+                Some((end, suspended_row)) => {
+                    let code = match end {
+                        crate::tty::ForegroundEnd::Exited(c) => c,
+                        crate::tty::ForegroundEnd::Signaled(n) => 128 + n,
+                        _ => 1,
+                    };
+                    self.set_last_exit(Some(code));
+                    // The row of the command that was suspended said stopped; it has ended now.
+                    crate::record::close_stopped(self.db(), suspended_row, code);
+                }
+            }
             return Some(SegmentOutcome::Next);
         }
         // Otherwise fall through — fg commit etc. handled by alias
@@ -1112,9 +1248,12 @@ impl Engine {
         // and there is no plausible job to fall back on.
         let Some(id) = crate::jobs::JobId::parse(second) else {
             println!("  usage: bg <job_id>");
+            self.set_last_exit(Some(2));
             return Some(SegmentOutcome::Next);
         };
-        jobs.bg(id);
+        // Finding 12: a refused resume is a failure, not the previous status.
+        let resumed = jobs.bg(id);
+        self.set_last_exit(Some(if resumed { 0 } else { 1 }));
         Some(SegmentOutcome::Next)
     }
 
@@ -1138,10 +1277,19 @@ impl Engine {
             // job-spec: kill %N -> the in-shell job table
             // INT-228: the % stripping and the positive-number rule now live in JobId::parse,
             // so both entry points share one definition of what a job id IS.
+            // Finding 12: set the status, so the row does not inherit the line before.
             if let Some(id) = crate::jobs::JobId::parse(arg) {
-                jobs.kill_job(id);
+                match jobs.kill_job(id) {
+                    Some(suspended_row) => {
+                        self.set_last_exit(Some(0));
+                        // A suspended job ends here, by SIGTERM: 128 + 15, as bash reports it.
+                        crate::record::close_stopped(self.db(), suspended_row, 128 + libc::SIGTERM);
+                    }
+                    None => self.set_last_exit(Some(1)),
+                }
             } else {
                 println!("  usage: kill %<job_id>");
+                self.set_last_exit(Some(2));
             }
             return Some(SegmentOutcome::Next);
         }
@@ -1149,13 +1297,22 @@ impl Engine {
         let kill_args: Vec<&str> = line.split_whitespace().skip(1).collect();
         if kill_args.is_empty() {
             println!("  usage: kill <pid> | kill -SIG <pid> | kill %<job_id>");
+            self.set_last_exit(Some(2));
             return Some(SegmentOutcome::Next);
         }
-        match std::process::Command::new("kill").args(&kill_args).status() {
-            Ok(s) if s.success() => {}
-            Ok(_) => eprintln!("  kill: failed for {}", kill_args.join(" ")),
-            Err(e) => eprintln!("  kill: {}", e),
-        }
+        // Finding 11: the status is the real kill's, not the line before.
+        let code = match std::process::Command::new("kill").args(&kill_args).status() {
+            Ok(s) if s.success() => 0,
+            Ok(s) => {
+                eprintln!("  kill: failed for {}", kill_args.join(" "));
+                s.code().unwrap_or(1)
+            }
+            Err(e) => {
+                eprintln!("  kill: {}", e);
+                127
+            }
+        };
+        self.set_last_exit(Some(code));
         Some(SegmentOutcome::Next)
     }
     /// The last command's exit status.
@@ -1428,13 +1585,16 @@ impl Engine {
                     // base_cmd path and nothing else could reach it. Same function now.
                     let expanded = crate::expand_tilde(&expanded);
                     std::env::set_var(name, &expanded);
-                    self.set_var(name.to_string(), expanded.clone());
                     crate::ui_line(format!(
                         "  {} {} = {}",
                         "→".bright_cyan(),
                         name.bright_white(),
-                        expanded.dimmed()
+                        shown_value(name, &expanded).dimmed()
                     ));
+                    self.set_var(name.to_string(), expanded);
+                    // Finding 11: a bare `FOO=1` succeeded. `$?` kept the previous command's
+                    // status, so `false; FOO=1 && next` skipped next.
+                    self.set_last_exit(Some(0));
                     return Some(SegmentOutcome::Next);
                 }
             }
@@ -1524,7 +1684,7 @@ impl Engine {
                             "  {} {} = {}",
                             "→".bright_cyan(),
                             k.bright_white(),
-                            v.dimmed()
+                            shown_value(k, v).dimmed()
                         );
                     }
                     // INT-169: record the status rather than leaving the PREVIOUS command's.
@@ -1568,50 +1728,39 @@ impl Engine {
                         }
                     }
                 }
-                // INT-191: this path opened a lifecycle too -- `execute_with_context`
-                // inserts before preexec -- so it must close one. Completing BEFORE the
-                // match is safe here, unlike the REPL site: none of these arms sets
-                // `last_exit_code`, so nothing is learned by waiting. The exit code
-                // mirrors what the REPL match means for the same variants rather than
-                // reading a stale value.
-                let execution_id = result.execution_id;
-                let exec_state = crate::exec::execution_state(&result.result);
-                let exec_code = match &result.result {
-                    // INT-201: was None because Exit carried no status and reading last_exit here
-                    // would have recorded the PREVIOUS command's result. It carries one now.
-                    crate::commands::CommandResult::Exit(code) => Some(*code),
-                    crate::commands::CommandResult::Error(_, _) => Some(1),
-                    _ => Some(0),
-                };
-                if let Err(e) =
-                    self.db()
-                        .complete_command_execution(&crate::db::ExecutionCompletion {
-                            session_id: crate::exec::session_id(),
-                            execution_id,
-                            executed_text: Some(&rest_expanded),
-                            state: exec_state,
-                            exit_code: exec_code,
-                            duration_ms: None,
-                            finished_at: std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_secs() as i64,
-                        })
-                {
-                    eprintln!("warning: failed to close command_execution record: {e}");
+                // Findings 6 to 14 and 23: the row is the record owner's (record.rs). This
+                // path sets the status the row used to be given here (Error 1, anything else
+                // 0) and reports it with what ran.
+                if result.blocked {
+                    self.set_blocked();
                 }
+                let empty = crate::exec::execution_state(&result.result) == crate::db::EXEC_EMPTY;
                 match result.result {
                     // INT-201: carry the status out with the decision to leave.
                     crate::commands::CommandResult::Exit(code) => {
-                        self.set_last_exit(Some(code));
+                        self.set_last_exit(Some(code.unwrap_or(self.last_exit().unwrap_or(0))));
                         return Some(SegmentOutcome::ExitShell);
                     }
                     crate::commands::CommandResult::Error(e, _) => {
                         eprintln!("  {} {}", colored::Colorize::bright_red("✗"), e);
+                        if !result.blocked {
+                            self.set_last_exit(Some(1));
+                        }
                     }
-                    crate::commands::CommandResult::Output(out) => println!("{}", out),
-                    _ => {}
+                    crate::commands::CommandResult::Output(out) => {
+                        println!("{}", out);
+                        self.set_last_exit(Some(0));
+                    }
+                    _ => {
+                        if !result.blocked {
+                            self.set_last_exit(Some(0));
+                        }
+                        if empty {
+                            self.note_empty_result();
+                        }
+                    }
                 }
+                self.report_outcome(Some(rest_expanded));
                 return Some(SegmentOutcome::Next);
             }
         }
@@ -1997,6 +2146,61 @@ impl Engine {
     /// write changes control flow rather than merely misreporting a status.
     pub fn set_last_exit(&mut self, code: Option<i32>) {
         self.last_exit_code = code;
+        self.last_outcome = None;
+    }
+
+    /// Finding 7: refused, or the person answered no (or input ended), and nothing ran:
+    /// status 1, recorded blocked.
+    pub fn set_blocked(&mut self) {
+        self.set_last_exit(Some(1));
+        self.last_outcome = Some(crate::db::EXEC_BLOCKED);
+    }
+
+    /// Finding 12: the command now running was suspended (Ctrl-Z): status 148, as bash sets.
+    pub fn set_stopped(&mut self) {
+        self.last_exit_code = Some(STOPPED_STATUS);
+        self.last_outcome = Some(crate::db::EXEC_STOPPED);
+    }
+
+    /// The legacy executor's empty result is recorded `empty`, as it always was. Call after
+    /// the status is set; a stop or a block already noted wins.
+    pub fn note_empty_result(&mut self) {
+        if self.last_outcome.is_none() {
+            self.last_outcome = Some(crate::db::EXEC_EMPTY);
+        }
+    }
+
+    /// Findings 7 and 10: an executor finished the segment now recording. `executed` is what
+    /// it ran (None if nothing ran); the state and status are read now. record.rs writes them.
+    pub fn report_outcome(&mut self, executed: Option<String>) {
+        let state = self.last_state();
+        let exit_code = if state == crate::db::EXEC_BLOCKED {
+            None
+        } else {
+            self.last_exit()
+        };
+        self.reported = Some(Reported {
+            executed,
+            state,
+            exit_code,
+        });
+    }
+
+    /// For record.rs: the report for the row it is closing, taken so it cannot leak into the
+    /// next row. Also called when it opens one.
+    pub(crate) fn take_reported(&mut self) -> Option<Reported> {
+        self.reported.take()
+    }
+
+    /// The lifecycle state for the command that just ended, from what the shell recorded for it.
+    pub fn last_state(&self) -> &'static str {
+        if let Some(state) = self.last_outcome {
+            state
+        } else if self.last_exit_code.unwrap_or(0) == 0 {
+            crate::db::EXEC_OK
+        } else {
+            crate::db::EXEC_ERROR
+        }
     }
 
     /// Read one session variable. `None` means UNSET, matching `expand_vars`.
@@ -2040,22 +2244,31 @@ pub fn record_timing(engine: &Engine, base_cmd: &str, elapsed_ms: i64) {
     let cmd_key_owned = crate::commands::command_word(&base_cmd);
     let cmd_key = cmd_key_owned.as_str();
     if elapsed_ms > 500 {
-        let _ = engine.db().conn.execute(
-            "INSERT INTO shell_history (command, timestamp) VALUES (?1, ?2)",
-            rusqlite::params![
-                format!("TIMING:{}:{}", cmd_key, elapsed_ms),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0)
-            ],
-        );
-        let avg_ms: Option<f64> = engine.db().conn.query_row(
-            "SELECT AVG(CAST(SUBSTR(command, INSTR(command, ':', INSTR(command, ':')+1)+1) AS REAL))
-             FROM shell_history WHERE command LIKE ?1 ORDER BY id DESC LIMIT 20",
-            rusqlite::params![format!("TIMING:{}:%", cmd_key)],
-            |r| r.get(0)
-        ).ok().flatten();
+        // Finding 23: no TIMING: row in shell_history any more. That table is the lines the user
+        // entered, and every reader had to filter these out (the audit trigger, up-arrow, `!!`,
+        // the frequency counts). The duration is already on the command's own command_execution
+        // row, closed just before this runs, so the usual time is read from there: the last 20
+        // runs of the same command that took over 500 ms (the runs a TIMING: row used to mark),
+        // not counting this one.
+        let avg_ms: Option<f64> = engine
+            .db()
+            .conn
+            .query_row(
+                "SELECT AVG(duration_ms) FROM (
+                    SELECT duration_ms FROM command_execution
+                     WHERE duration_ms > 500
+                       AND (executed_text = ?1 OR substr(executed_text, 1, length(?1) + 1) = ?1 || ' ')
+                       AND NOT (session_id = ?2 AND execution_id = ?3)
+                     ORDER BY started_at DESC, execution_id DESC LIMIT 20)",
+                rusqlite::params![
+                    cmd_key,
+                    crate::exec::session_id(),
+                    i64::try_from(crate::exec::current_execution_id()).unwrap_or(i64::MAX)
+                ],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten();
         if let Some(avg) = avg_ms {
             if avg > 100.0 && elapsed_ms as f64 > avg * 2.0 {
                 println!(
@@ -2175,7 +2388,6 @@ pub fn execute_and_record(
         engine.core_root(),
         engine.before_rules(),
     );
-    let execution_id = execution.execution_id;
     // INT-191: the state is derived from a BORROW, because the match below MOVES
     // `execution.result` and the outcome would be unavailable afterwards.
     let exec_state = crate::exec::execution_state(&execution.result);
@@ -2192,25 +2404,10 @@ pub fn execute_and_record(
             //
             // INT-201 gave the variant its code, so the record can now say what was actually asked
             // for. It is not read from anywhere; it travels on the result.
+            // Finding 13: except `exit` with no number, which IS the last status, read here.
+            let code = code.unwrap_or(engine.last_exit().unwrap_or(0));
             engine.set_last_exit(Some(code));
-            if let Err(e) =
-                engine
-                    .db()
-                    .complete_command_execution(&crate::db::ExecutionCompletion {
-                        session_id: crate::exec::session_id(),
-                        execution_id,
-                        executed_text: Some(&base_cmd),
-                        state: crate::db::EXEC_EXIT,
-                        exit_code: Some(code),
-                        duration_ms: Some(_cmd_timer_start.elapsed().as_millis() as u64),
-                        finished_at: std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs() as i64,
-                    })
-            {
-                eprintln!("warning: failed to close exit command_execution record: {e}");
-            }
+            // Findings 6 to 14 and 23: record.rs closes the row as exit when this returns.
             return SegmentOutcome::ExitShell;
         }
         crate::commands::CommandResult::Value(v)
@@ -2297,8 +2494,13 @@ pub fn execute_and_record(
             engine.set_last_exit(Some(0));
             Some(out)
         }
-        crate::commands::CommandResult::Empty { suspension: _ } => {
-            engine.set_last_exit(Some(0));
+        crate::commands::CommandResult::Empty { suspension } => {
+            // Finding 12: as absorb_result_with_jobs. This path has no job table to register in.
+            if suspension.is_some() {
+                engine.set_stopped();
+            } else {
+                engine.set_last_exit(Some(0));
+            }
             None
         }
         crate::commands::CommandResult::Error(e, code) => {
@@ -2325,26 +2527,14 @@ pub fn execute_and_record(
             None
         }
     };
-    // INT-191: close the lifecycle HERE, where the exit code finally exists.
-    // postexec could not do it: the pipeline arms above decide the code after
-    // `execute_with_context` has already returned.
-    if let Err(e) = engine
-        .db()
-        .complete_command_execution(&crate::db::ExecutionCompletion {
-            session_id: crate::exec::session_id(),
-            execution_id,
-            executed_text: Some(&base_cmd),
-            state: exec_state,
-            exit_code: engine.last_exit(),
-            duration_ms: Some(_cmd_timer_start.elapsed().as_millis() as u64),
-            finished_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() as i64,
-        })
-    {
-        eprintln!("warning: failed to close command_execution record: {e}");
+    // INT-191: the code exists only here. Findings 6 to 14 and 23: the row is closed by the
+    // record owner (record.rs) from the engine once the segment returns; this notes what ran.
+    if execution.blocked {
+        engine.set_blocked();
+    } else if exec_state == crate::db::EXEC_EMPTY {
+        engine.note_empty_result();
     }
+    engine.report_outcome(Some(base_cmd.to_string()));
     // Command timing intelligence (INT-194): one owner, record_timing, shared with the
     // spine path in main.rs.
     record_timing(
@@ -2357,7 +2547,8 @@ pub fn execute_and_record(
         if !out.is_empty() {
             let _ = engine.db().conn.execute(
                 "INSERT OR REPLACE INTO shell_state (key, value) VALUES ('last_output', ?1)",
-                rusqlite::params![out],
+                // Finding 9: output can echo a secret-shaped line back; store it redacted.
+                rusqlite::params![crate::db::redact_secrets(out)],
             );
         }
     }
@@ -2509,6 +2700,144 @@ fn restore_process_env(saved: &[(String, String)]) {
 
 /// INT-372: a name the process environment accepts: not empty, no `=`, no NUL. std::env
 /// panics on any other, so export and unset check first.
+/// Finding 12: the status of a command suspended with Ctrl-Z, 128 + SIGTSTP, as bash reports it.
+const STOPPED_STATUS: i32 = 148;
+
+/// Finding 14: the words of an `export` or `unset` line, split at whitespace that is outside
+/// quotes, `$( )`, `${ }` and backquotes. The words keep their quotes; `expand_word` reads them.
+pub(crate) fn assignment_words(rest: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut depth = 0usize;
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                cur.push(c);
+                if c == q {
+                    quote = None;
+                } else if c == '\\' && q == '"' {
+                    if let Some(n) = chars.next() {
+                        cur.push(n);
+                    }
+                }
+            }
+            None => match c {
+                '\'' | '"' | '`' => {
+                    quote = Some(c);
+                    cur.push(c);
+                }
+                '\\' => {
+                    cur.push(c);
+                    if let Some(n) = chars.next() {
+                        cur.push(n);
+                    }
+                }
+                '$' if matches!(chars.peek(), Some('(') | Some('{')) => {
+                    cur.push(c);
+                    cur.push(chars.next().unwrap_or('('));
+                    depth += 1;
+                }
+                ')' | '}' if depth > 0 => {
+                    cur.push(c);
+                    depth -= 1;
+                }
+                c if c.is_whitespace() && depth == 0 => {
+                    if !cur.is_empty() {
+                        words.push(std::mem::take(&mut cur));
+                    }
+                }
+                c => cur.push(c),
+            },
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+/// Finding 14: one word as the shell reads it. Single quotes keep their text as it is; double
+/// quotes and bare text have `$NAME` expanded; the quotes and a bare backslash are removed.
+/// Before this the whole value lost its outer quotes first and was then expanded, so a
+/// single-quoted `$X` was expanded too.
+pub(crate) fn expand_word(
+    word: &str,
+    vars: &HashMap<String, String>,
+    last_exit: Option<i32>,
+) -> String {
+    let mut out = String::new();
+    let mut run = String::new();
+    let mut chars = word.chars();
+    let flush = |run: &mut String, out: &mut String| {
+        if !run.is_empty() {
+            out.push_str(&crate::expand_vars(run, vars, last_exit));
+            run.clear();
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                flush(&mut run, &mut out);
+                for q in chars.by_ref() {
+                    if q == '\'' {
+                        break;
+                    }
+                    out.push(q);
+                }
+            }
+            '"' => {
+                flush(&mut run, &mut out);
+                let mut inner = String::new();
+                while let Some(q) = chars.next() {
+                    match q {
+                        '"' => break,
+                        '\\' => match chars.next() {
+                            Some(n @ ('"' | '\\' | '$' | '`')) => {
+                                flush(&mut inner, &mut out);
+                                out.push(n);
+                            }
+                            Some(n) => {
+                                inner.push('\\');
+                                inner.push(n);
+                            }
+                            None => inner.push('\\'),
+                        },
+                        q => inner.push(q),
+                    }
+                }
+                flush(&mut inner, &mut out);
+            }
+            '\\' => {
+                flush(&mut run, &mut out);
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            }
+            c => run.push(c),
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// The text of a word with its quotes removed and nothing expanded, for names.
+fn unquoted(word: &str) -> String {
+    expand_word(&word.replace('$', "\\$"), &HashMap::new(), None)
+}
+
+/// Finding 9: what an assignment echo shows for a value. A name that marks a secret (the shapes
+/// db::redact_secrets knows: TOKEN, PASSWORD, SECRET, KEY, ...) shows `***`; the value is set,
+/// only not printed.
+fn shown_value(name: &str, value: &str) -> String {
+    if crate::db::is_secret_name(name) {
+        "***".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
 fn env_name_is_settable(name: &str) -> bool {
     !name.is_empty() && !name.contains(['=', '\0'])
 }

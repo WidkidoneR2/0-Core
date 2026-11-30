@@ -135,6 +135,10 @@ pub struct Job {
     /// The last state the shell OBSERVED. Never inferred from absence.
     pub state: JobState,
     pub started: Instant,
+    /// Finding 12: the command_execution row of the command that was suspended, so the row
+    /// recorded as stopped can be closed when the job finally ends under fg or kill. None for
+    /// a job started with `&`, whose row closed when it was launched.
+    pub execution_id: Option<u64>,
 }
 
 impl Job {
@@ -406,6 +410,7 @@ impl JobTable {
             members,
             state: JobState::Running,
             started: Instant::now(),
+            execution_id: None,
         });
         println!(
             "  {} [{}] {} &",
@@ -428,7 +433,12 @@ impl JobTable {
     ///
     /// THE INVARIANT NOW: a job leaves this table ONLY after a positive terminal observation,
     /// or because the user explicitly discarded it. Never because we failed to look.
-    pub fn register_suspended(&mut self, pgid: u32, label: &str) -> JobId {
+    pub fn register_suspended(
+        &mut self,
+        pgid: u32,
+        label: &str,
+        execution_id: Option<u64>,
+    ) -> JobId {
         let id = JobId(self.next_id);
         self.next_id += 1;
         self.jobs.push(Job {
@@ -444,6 +454,7 @@ impl JobTable {
             }],
             state: JobState::Stopped,
             started: Instant::now(),
+            execution_id,
         });
         println!(
             "\n  {} [{}] {} -- {} ({})",
@@ -590,10 +601,16 @@ impl JobTable {
     }
 
     /// Bring job to foreground — wait for it.
-    pub fn fg(&mut self, id: JobId) {
+    /// Returns how the job left the foreground and the row of the command that was suspended,
+    /// or None when there is no such job.
+    /// Finding 12: the caller turns this into the status and closes that row.
+    pub fn fg(&mut self, id: JobId) -> Option<(crate::tty::ForegroundEnd, Option<u64>)> {
         let pos = self.jobs.iter().position(|j| j.id == id);
         match pos {
-            None => println!("  {} No job [{}]", "✗".bright_red(), id),
+            None => {
+                println!("  {} No job [{}]", "✗".bright_red(), id);
+                None
+            }
             Some(i) => {
                 let cmd = self.jobs[i].cmd.clone();
                 println!(
@@ -641,7 +658,7 @@ impl JobTable {
                         "suspended again".bright_yellow(),
                         format!("fg {} to resume", id).dimmed()
                     );
-                    return;
+                    return Some((end, self.jobs[i].execution_id));
                 }
                 let elapsed = self.jobs[i].elapsed();
                 // SAY HOW IT ENDED. The green tick is for a clean exit and nothing else.
@@ -682,7 +699,8 @@ impl JobTable {
                     // compile error instead of a silently wrong message.
                     crate::tty::ForegroundEnd::Stopped => {}
                 }
-                self.jobs.remove(i);
+                let execution_id = self.jobs.remove(i).execution_id;
+                Some((end, execution_id))
             }
         }
     }
@@ -697,11 +715,12 @@ impl JobTable {
     /// that is CORRECT Unix behaviour rather than a defect -- it is why `vim` in the
     /// background stops instead of fighting the shell for keystrokes. check_completed
     /// will observe the stop and say so.
-    pub fn bg(&mut self, id: JobId) {
+    /// Finding 12: true when the job was resumed, so `bg` can set its status.
+    pub fn bg(&mut self, id: JobId) -> bool {
         let pos = self.jobs.iter().position(|j| j.id == id);
         let Some(i) = pos else {
             println!("  {} No job [{}]", "x".bright_red(), id);
-            return;
+            return false;
         };
         // REFUSE RATHER THAN NO-OP. A job that is already running does not need resuming,
         // and silently sending it SIGCONT would look like success while answering nothing.
@@ -712,7 +731,7 @@ impl JobTable {
                 id,
                 self.jobs[i].cmd.dimmed()
             );
-            return;
+            return false;
         }
         let Some(g) = self.jobs[i].pgid else {
             // No group means nothing to signal WITHOUT signalling the shell. Say so.
@@ -722,7 +741,7 @@ impl JobTable {
                 id,
                 self.jobs[i].cmd.dimmed()
             );
-            return;
+            return false;
         };
         // The negative pid is what makes this a GROUP signal.
         unsafe {
@@ -739,6 +758,7 @@ impl JobTable {
             self.jobs[i].cmd.bright_white(),
             "continued in the background".bright_cyan()
         );
+        true
     }
 
     /// INT-290: the terminal is gone. Tell every job group, as bash does: SIGCONT first so a
@@ -757,10 +777,15 @@ impl JobTable {
     }
 
     /// Kill a job by id.
-    pub fn kill_job(&mut self, id: JobId) {
+    /// Finding 12: Some when the job was found and killed, carrying the row of a suspended
+    /// command so `kill %N` can close it; None when there is no such job.
+    pub fn kill_job(&mut self, id: JobId) -> Option<Option<u64>> {
         let pos = self.jobs.iter().position(|j| j.id == id);
         match pos {
-            None => println!("  {} No job [{}]", "✗".bright_red(), id),
+            None => {
+                println!("  {} No job [{}]", "✗".bright_red(), id);
+                None
+            }
             Some(i) => {
                 let cmd = self.jobs[i].cmd.clone();
                 // KILL THE GROUP, AND REAP IT.
@@ -783,7 +808,7 @@ impl JobTable {
                     let _ = up.wait();
                 }
                 println!("  {} [{}] {} killed", "○".dimmed(), id, cmd.dimmed());
-                self.jobs.remove(i);
+                Some(self.jobs.remove(i).execution_id)
             }
         }
     }

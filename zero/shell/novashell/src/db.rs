@@ -68,6 +68,8 @@ pub const EXEC_ERROR: &str = "error";
 pub const EXEC_EXIT: &str = "exit";
 pub const EXEC_EMPTY: &str = "empty";
 pub const EXEC_BLOCKED: &str = "blocked";
+/// Finding 12: the command was suspended (Ctrl-Z) and is a stopped job, not a finished one.
+pub const EXEC_STOPPED: &str = "stopped";
 
 /// INT-191: the facts known when an execution BEGINS.
 ///
@@ -106,9 +108,16 @@ pub(crate) const HISTORY_IS_A_COMMAND: &str = "command NOT LIKE 'TIMING:%' \
      AND command NOT LIKE 'SUGGEST:%' \
      AND command NOT IN ('__nsh_doctor_test__', '__fsh_doctor_test__')";
 
+/// Finding 10: a `!!` or `!pattern` row is stored as typed. It names another row rather than a
+/// command, so the readers that answer `!!`, `!pattern` and up-arrow skip it: following it would
+/// hand back a reference, not something to run.
+const NOT_A_HISTORY_REFERENCE: &str = "command NOT LIKE '!%'";
+
 // INT-315: secret values become *** before a command_execution row is written.
-// The rest of the command stays byte-identical. New rows only; this does not
-// read or write shell_history.
+// The rest of the command stays byte-identical. Finding 9: the same function now
+// guards shell_history (and so its audit copy), the failure memory and the
+// snapshots, at write time, and redact_recorded_rows applies it once to rows
+// written before that.
 //
 // Shapes, and only these:
 // - a long flag in `--name value` or `--name=value` form, when a whole name
@@ -119,7 +128,8 @@ pub(crate) const HISTORY_IS_A_COMMAND: &str = "command NOT LIKE 'TIMING:%' \
 //   and a bare "Authorization: value" redacts that single value
 // - an env assignment whose name has one of those same whole segments:
 //   NAME=value becomes NAME=***
-fn redact_secrets(input: &str) -> Cow<'_, str> {
+// - nsh's `let NAME = value` with such a name: the value becomes *** (finding 9)
+pub(crate) fn redact_secrets(input: &str) -> Cow<'_, str> {
     let mut rewritten: Option<String> = None;
     let mut copied = 0;
     let mut i = 0;
@@ -150,6 +160,26 @@ fn redact_secrets(input: &str) -> Cow<'_, str> {
     }
 }
 
+/// Finding 9: true when a secret-shaped value in `input` is already `***`, which is what
+/// redact_secrets leaves. A stored line like that cannot be run again as it was typed, so `!!`,
+/// `!pattern` and `last_command retry` refuse it instead of running `***` as the value.
+pub(crate) fn holds_redacted_secret(input: &str) -> bool {
+    let mut i = 0;
+    while i < input.len() {
+        if let Some(hit) = secret_at(input, i) {
+            if hit.end <= input.len()
+                && input.is_char_boundary(hit.start)
+                && input.is_char_boundary(hit.end)
+                && &input[hit.start..hit.end] == "***"
+            {
+                return true;
+            }
+        }
+        i += utf8_len_at(input, i);
+    }
+    false
+}
+
 struct SecretSpan {
     start: usize,
     end: usize,
@@ -159,7 +189,37 @@ fn secret_at(input: &str, i: usize) -> Option<SecretSpan> {
     authorization_at(input, i)
         .or_else(|| long_flag_at(input, i))
         .or_else(|| env_assignment_at(input, i))
+        .or_else(|| let_assignment_at(input, i))
         .or_else(|| url_userinfo_at(input, i))
+}
+
+/// Finding 9: `let NAME = value` is nsh's spaced assignment, which env_assignment_at cannot see
+/// because the `=` is not next to the name.
+fn let_assignment_at(input: &str, i: usize) -> Option<SecretSpan> {
+    if !at_boundary(input, i, is_name_byte) {
+        return None;
+    }
+    let rest = &input[i..];
+    if !rest.starts_with("let") {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    let name_at = skip_ascii_ws(input, i + 3);
+    if name_at == i + 3 || name_at >= bytes.len() {
+        return None;
+    }
+    let mut j = name_at;
+    while j < bytes.len() && is_name_byte(bytes[j]) {
+        j += 1;
+    }
+    if j == name_at || !name_has_secret_segment(&input[name_at..j]) {
+        return None;
+    }
+    let eq_at = skip_ascii_ws(input, j);
+    if eq_at >= bytes.len() || bytes[eq_at] != b'=' {
+        return None;
+    }
+    read_value(input, skip_ascii_ws(input, eq_at + 1))
 }
 
 fn authorization_at(input: &str, i: usize) -> Option<SecretSpan> {
@@ -325,6 +385,12 @@ fn is_name_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c == b'.'
 }
 
+/// Finding 9: does this variable name mark its value as a secret? The same rule the
+/// assignment shapes above use.
+pub(crate) fn is_secret_name(name: &str) -> bool {
+    name_has_secret_segment(name)
+}
+
 /// A secret word matches only as a whole segment. `api-key` and `API_KEY`
 /// match on `key`; `author`, `monkey`, `keyboard` and `keep` do not.
 fn name_has_secret_segment(name: &str) -> bool {
@@ -361,6 +427,223 @@ fn utf8_len_at(input: &str, i: usize) -> usize {
         .next()
         .map(|ch| ch.len_utf8())
         .unwrap_or(1)
+}
+
+/// Findings 6, 8, 9 and 23: the shell_state key that marks the one-time repair as done. Its
+/// value is what the repair changed, so a person can read it afterwards.
+pub(crate) const RECORDED_ROWS_REPAIR_KEY: &str = "recorded_rows_repair_v1";
+
+/// The audit table's update guard, recreated byte for byte after the repair lifts it.
+const AUDIT_NO_UPDATE_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS trg_audit_no_update
+            BEFORE UPDATE ON shell_history_audit
+            BEGIN
+                SELECT RAISE(ABORT, 'shell_history_audit is immutable: updates not permitted');
+            END;";
+
+/// What repair_recorded_rows changed. Every count is rows.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct RepairCounts {
+    /// Finding 9: shell_history lines whose secret values became ***.
+    pub history_redacted: usize,
+    /// Finding 9: the same, in shell_history_audit.
+    pub audit_redacted: usize,
+    /// Finding 9: command_execution typed or executed text.
+    pub executions_redacted: usize,
+    /// Finding 9: shell_state failure memory, errors and captured output.
+    pub state_redacted: usize,
+    /// Finding 9: command_snapshots.command.
+    pub snapshots_redacted: usize,
+    /// Finding 9: nsh_sessions command lists and secret-named env values.
+    pub sessions_redacted: usize,
+    /// Finding 23: TIMING: rows removed from shell_history.
+    pub timing_deleted: usize,
+    /// Finding 8: the copy a `?` line wrote of its translation, removed from shell_history.
+    pub nl_copies_deleted: usize,
+    /// Finding 6: reload and exec rows left started, closed as exit.
+    pub exec_rows_closed: usize,
+}
+
+impl RepairCounts {
+    fn summary(&self) -> String {
+        format!(
+            "history_redacted={} audit_redacted={} executions_redacted={} state_redacted={} \
+             snapshots_redacted={} sessions_redacted={} timing_deleted={} nl_copies_deleted={} \
+             exec_rows_closed={}",
+            self.history_redacted,
+            self.audit_redacted,
+            self.executions_redacted,
+            self.state_redacted,
+            self.snapshots_redacted,
+            self.sessions_redacted,
+            self.timing_deleted,
+            self.nl_copies_deleted,
+            self.exec_rows_closed
+        )
+    }
+}
+
+/// A cheap SQL pre-filter for text that could hold a shape redact_secrets knows. Rows it lets
+/// through are then judged by redact_secrets itself; a row it skips holds none of the shapes.
+const MAY_HOLD_SECRET: &str = "(COL LIKE '%=%' OR COL LIKE '%--%' OR COL LIKE '%://%@%' \
+     OR COL LIKE '%authorization%' OR COL LIKE '%let %')";
+
+fn may_hold_secret(col: &str) -> String {
+    MAY_HOLD_SECRET.replace("COL", col)
+}
+
+/// Redact one text column of one table in place, by rowid. Returns the rows changed.
+fn redact_column(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    col: &str,
+    extra_where: &str,
+) -> rusqlite::Result<usize> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT rowid, {col} FROM {table} WHERE {col} IS NOT NULL AND {} {extra_where}",
+            may_hold_secret(col)
+        ))?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        mapped.filter_map(|r| r.ok()).collect()
+    };
+    let mut changed = 0;
+    for (rowid, text) in rows {
+        // An already redacted value comes back Owned but equal; it is not a change.
+        let redacted = redact_secrets(&text);
+        if redacted != text.as_str() {
+            changed += tx.execute(
+                &format!("UPDATE {table} SET {col} = ?1 WHERE rowid = ?2"),
+                rusqlite::params![redacted, rowid],
+            )?;
+        }
+    }
+    Ok(changed)
+}
+
+fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+}
+
+/// Findings 6, 8, 9 and 23: repair rows written before the recording contract, once.
+///
+/// - Finding 9: every stored copy of a command line, and the failure memory, error and output
+///   captures, get the redaction new rows get at write time. That includes shell_history_audit:
+///   its update guard is dropped and recreated byte for byte inside the same transaction, so the
+///   only update the audit table ever accepts is this one, and its rules are unchanged after.
+///   Audit rows are redacted, never deleted.
+/// - Finding 23: TIMING: rows leave shell_history. The audit trigger never copied them.
+/// - Finding 8: a `?` line's second row (its translation, written with no cwd right after the
+///   `?` row) leaves shell_history. Its audit copy stays, as the audit's record of what ran.
+/// - Finding 6: a reload or exec row still in state started is closed as exit: the process was
+///   replaced, which is what the shell now records before it replaces itself.
+///
+/// Returns None when the repair had already run.
+pub(crate) fn repair_recorded_rows(conn: &Connection) -> rusqlite::Result<Option<RepairCounts>> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let done: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM shell_state WHERE key = ?1",
+        [RECORDED_ROWS_REPAIR_KEY],
+        |r| r.get(0),
+    )?;
+    if done > 0 {
+        return Ok(None);
+    }
+    let mut counts = RepairCounts {
+        history_redacted: redact_column(&tx, "shell_history", "command", "")?,
+        ..RepairCounts::default()
+    };
+
+    tx.execute_batch("DROP TRIGGER IF EXISTS trg_audit_no_update;")?;
+    counts.audit_redacted = redact_column(&tx, "shell_history_audit", "command", "")?;
+    tx.execute_batch(AUDIT_NO_UPDATE_TRIGGER)?;
+
+    counts.executions_redacted = redact_column(&tx, "command_execution", "typed_text", "")?
+        + redact_column(&tx, "command_execution", "executed_text", "")?;
+    counts.state_redacted = redact_column(
+        &tx,
+        "shell_state",
+        "value",
+        "AND (key IN ('last_failed_command', 'last_error', 'last_output', 'last_stderr') \
+             OR key LIKE 'failure_log_%' OR key LIKE 'error_log_%')",
+    )?;
+    counts.snapshots_redacted = redact_column(&tx, "command_snapshots", "command", "")?;
+    if table_exists(&tx, "nsh_sessions")? {
+        counts.sessions_redacted = redact_sessions(&tx)?;
+    }
+
+    counts.timing_deleted = tx.execute(
+        "DELETE FROM shell_history WHERE command LIKE 'TIMING:%'",
+        [],
+    )?;
+    counts.nl_copies_deleted = tx.execute(
+        "DELETE FROM shell_history
+          WHERE cwd IS NULL
+            AND command NOT LIKE '?%'
+            AND (SELECT p.command FROM shell_history p
+                  WHERE p.id < shell_history.id ORDER BY p.id DESC LIMIT 1) LIKE '?%'",
+        [],
+    )?;
+    counts.exec_rows_closed = tx.execute(
+        "UPDATE command_execution SET execution_state = ?1
+          WHERE execution_state = 'started'
+            AND (typed_text = 'reload' OR typed_text LIKE 'reload %' OR typed_text LIKE 'exec %')",
+        [EXEC_EXIT],
+    )?;
+
+    tx.execute(
+        "INSERT INTO shell_state (key, value) VALUES (?1, ?2)",
+        rusqlite::params![RECORDED_ROWS_REPAIR_KEY, counts.summary()],
+    )?;
+    tx.commit()?;
+    Ok(Some(counts))
+}
+
+/// Finding 9: nsh_sessions keeps a JSON list of recent commands and a JSON map of env values.
+fn redact_sessions(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<usize> {
+    let rows: Vec<(i64, Option<String>, Option<String>)> = {
+        let mut stmt = tx.prepare("SELECT rowid, commands, env_vars FROM nsh_sessions")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        mapped.filter_map(|r| r.ok()).collect()
+    };
+    let mut changed = 0;
+    for (rowid, commands, env_vars) in rows {
+        let new_commands = commands.as_deref().and_then(|c| {
+            let list: Vec<String> = serde_json::from_str(c).ok()?;
+            let redacted: Vec<String> = list
+                .iter()
+                .map(|line| redact_secrets(line).into_owned())
+                .collect();
+            (redacted != list).then(|| serde_json::to_string(&redacted).ok())?
+        });
+        let new_env = env_vars.as_deref().and_then(|e| {
+            let map: std::collections::BTreeMap<String, String> = serde_json::from_str(e).ok()?;
+            let redacted: std::collections::BTreeMap<String, String> = map
+                .iter()
+                .map(|(k, v)| {
+                    let v = if is_secret_name(k) {
+                        "***".to_string()
+                    } else {
+                        v.clone()
+                    };
+                    (k.clone(), v)
+                })
+                .collect();
+            (redacted != map).then(|| serde_json::to_string(&redacted).ok())?
+        });
+        if new_commands.is_some() || new_env.is_some() {
+            changed += tx.execute(
+                "UPDATE nsh_sessions SET commands = COALESCE(?1, commands),
+                        env_vars = COALESCE(?2, env_vars) WHERE rowid = ?3",
+                rusqlite::params![new_commands, new_env, rowid],
+            )?;
+        }
+    }
+    Ok(changed)
 }
 
 impl StateDb {
@@ -563,6 +846,23 @@ impl StateDb {
                 timestamp INTEGER NOT NULL
             );",
         );
+        // Finding 23: the usual time of a command is read from command_execution now. This
+        // partial index holds only the slow runs that query asks for, newest first.
+        let _ = conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_command_execution_slow
+                 ON command_execution (started_at DESC, execution_id DESC)
+              WHERE duration_ms > 500;",
+        );
+        // Findings 6, 8, 9 and 23: rows written before the fix, repaired once. A failure leaves
+        // the database as it was (one transaction) and is tried again on the next open.
+        if let Err(e) = repair_recorded_rows(&conn) {
+            crate::observe::emit(crate::observe::Event {
+                level: crate::observe::Level::Debug,
+                target: crate::observe::Target::Boot,
+                message: "recorded rows repair not applied",
+                fields: &[("error", e.to_string())],
+            });
+        }
 
         Ok(Self { conn, core_root })
     }
@@ -574,6 +874,7 @@ impl StateDb {
     pub fn load_history<H: Helper>(&self, rl: &mut Editor<H, FileHistory>) {
         if let Ok(mut stmt) = self.conn.prepare(&format!(
             "SELECT command FROM shell_history WHERE {HISTORY_IS_A_COMMAND} \
+                 AND {NOT_A_HISTORY_REFERENCE} \
                  ORDER BY timestamp DESC, id DESC LIMIT 10000"
         )) {
             let history: Vec<String> = stmt
@@ -645,6 +946,11 @@ impl StateDb {
         let cwd = std::env::current_dir()
             .ok()
             .and_then(|p| p.to_str().map(String::from));
+        // Finding 9: the row is written redacted, the way command_execution has been since
+        // INT-315. trg_audit_capture copies NEW.command, so the immutable audit row holds the
+        // redacted text too; neither trigger changes, and rows already stored are not touched.
+        let command = redact_secrets(command);
+        let command = command.as_ref();
         // INT-249b: retry on transient SQLite errors (BUSY, LOCKED) with backoff.
         // Avoids noisy warnings during WAL contention (e.g. just after boot, while
         // multiple processes are checkpointing).
@@ -715,8 +1021,12 @@ impl StateDb {
 
     /// INT-191: attach the facts known only at the END of an execution.
     ///
+    /// Findings 6 to 14 and 23: production closes rows only through record.rs, with
+    /// close_command_execution_if_open, so this unconditional form is kept for db.rs tests only.
+    ///
     /// ⚠️ A row left in state `started` is EVIDENCE -- the shell died mid-command -- so this method
     /// never inserts. If no `begin` happened, nothing is updated and the absence is itself true.
+    #[cfg(test)]
     pub fn complete_command_execution(&self, done: &ExecutionCompletion) -> rusqlite::Result<()> {
         // INT-315: redact executed_text on the way into the same new row.
         let executed_text = done.executed_text.map(redact_secrets);
@@ -773,11 +1083,40 @@ impl StateDb {
         )
     }
 
+    /// Finding 6: `reload` and `exec` close their row as `exit` BEFORE the process is replaced,
+    /// because nothing runs after a successful exec. When the replacement fails, the shell is
+    /// still here and the row must say what happened instead. Only a row still in state `from`
+    /// changes, so nothing an executor wrote since is overwritten.
+    pub fn reclose_command_execution(
+        &self,
+        done: &ExecutionCompletion,
+        from: &str,
+    ) -> rusqlite::Result<usize> {
+        let executed_text = done.executed_text.map(redact_secrets);
+        self.conn.execute(
+            "UPDATE command_execution
+                SET executed_text = COALESCE(?1, executed_text), execution_state = ?2,
+                    exit_code = ?3, duration_ms = COALESCE(?4, duration_ms), finished_at = ?5
+              WHERE session_id = ?6 AND execution_id = ?7 AND execution_state = ?8",
+            rusqlite::params![
+                executed_text.as_deref(),
+                done.state,
+                done.exit_code,
+                done.duration_ms.map(|d| d as i64),
+                done.finished_at,
+                done.session_id,
+                clamp_execution_id(done.execution_id),
+                from,
+            ],
+        )
+    }
+
     pub fn get_last_command(&self) -> Option<String> {
         self.conn
             .query_row(
                 &format!(
                     "SELECT command FROM shell_history WHERE {HISTORY_IS_A_COMMAND} \
+                     AND {NOT_A_HISTORY_REFERENCE} \
                      ORDER BY timestamp DESC, id DESC LIMIT 1"
                 ),
                 [],
@@ -791,6 +1130,7 @@ impl StateDb {
             .query_row(
                 &format!(
                     "SELECT command FROM shell_history WHERE command LIKE ?1 AND {HISTORY_IS_A_COMMAND} \
+                     AND {NOT_A_HISTORY_REFERENCE} \
                      ORDER BY timestamp DESC, id DESC LIMIT 1"
                 ),
                 rusqlite::params![like],
@@ -950,7 +1290,8 @@ impl StateDb {
         let _ = self.conn.execute(
             "INSERT INTO command_snapshots (name, timestamp, health, command, git_hash, cwd, intent_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            rusqlite::params![name, ts, health, command, git_hash, cwd, intent_id],
+            // Finding 9: the snapshot keeps the command as history does, redacted.
+            rusqlite::params![name, ts, health, redact_secrets(command), git_hash, cwd, intent_id],
         );
     }
 }

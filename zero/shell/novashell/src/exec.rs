@@ -532,9 +532,12 @@ fn postexec(ctx: &ExecContext, result: &CommandResult, db: &StateDb) {
     // ── Failure Memory — INT-176 ──────────────────────────────────────────────
     // Store last failed command so last_command retry/explain/fix can use it
     if status == crate::db::EXEC_ERROR {
+        // Finding 9: both copies of the failed line are kept redacted, as history is.
+        // `last_command retry` refuses a line whose secret is gone rather than run `***`.
+        let raw = crate::db::redact_secrets(&ctx.raw);
         let _ = db.conn.execute(
             "INSERT OR REPLACE INTO shell_state (key, value) VALUES ('last_failed_command', ?1)",
-            rusqlite::params![ctx.raw],
+            rusqlite::params![raw.as_ref()],
         );
         // Append to session failure log
         // Serialize wall-clock time as Unix seconds for SQLite. unwrap_or_default rather
@@ -550,7 +553,7 @@ fn postexec(ctx: &ExecContext, result: &CommandResult, db: &StateDb) {
             _ => "unknown error".to_string().into(),
         };
         let log_key = format!("failure_log_{}", ts);
-        let log_val = format!("{}|{}", ctx.raw, error_msg);
+        let log_val = crate::db::redact_secrets(&format!("{}|{}", raw, error_msg)).into_owned();
         let _ = db.conn.execute(
             "INSERT OR REPLACE INTO shell_state (key, value) VALUES (?1, ?2)",
             rusqlite::params![log_key, log_val],
@@ -1735,13 +1738,6 @@ mod catastrophic_rm_tests {
     }
 }
 
-/// INT-191: the SQLite boundary for a wall-clock instant. `unwrap_or_default` rather than a panic,
-/// for the same reason as elsewhere in this file: persistence must not die because the clock
-/// misbehaved.
-fn unix_seconds(t: SystemTime) -> i64 {
-    t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
-}
-
 /// INT-191: what an execution produced, plus WHICH execution produced it.
 ///
 /// The identity has to leave this function because the exit code does not exist yet when it
@@ -1749,9 +1745,14 @@ fn unix_seconds(t: SystemTime) -> i64 {
 /// hoisting generation to the caller, because `from_line` is also used by the `spine migrate`
 /// audit, and that path would then have to supply an execution id for something that never
 /// executes.
+///
+/// Findings 6 to 14 and 23: the row is the record owner's (record.rs), which knows its id, so
+/// the id no longer leaves here; what leaves is whether a rule blocked the command.
 pub struct ExecutionOutcome {
-    pub execution_id: u64,
     pub result: CommandResult,
+    /// Finding 7: a before-run rule refused the command and nothing ran. The caller marks the
+    /// engine blocked; the record owner (record.rs) writes the row from that.
+    pub blocked: bool,
 }
 
 /// INT-191: the ONE mapping from a `CommandResult` to a lifecycle state.
@@ -1823,27 +1824,16 @@ pub fn execute_with_context(
     // `run_input`, which is where the record opens. Verified by grep: two call sites,
     // both in engine.rs, and `run_input` has two callers, both in main.rs.
     //
-    // CLOSING stays here's callers' job and is unchanged: both sites call
-    // complete_command_execution with `result.execution_id`, which is the same id.
+    // Findings 6 to 14 and 23: closing is not done here either. record.rs owns the row;
+    // a block is reported on the outcome and the caller marks the engine blocked.
 
     // Preexec — can block execution
     if let Some(block_reason) = preexec(&ctx, rules) {
-        // A block is a lifecycle OUTCOME, not an absence: no executed text because the command
-        // never reached expansion, no exit code because no process ran.
-        if let Err(e) = db.complete_command_execution(&crate::db::ExecutionCompletion {
-            session_id: ctx.session_id,
-            execution_id: ctx.execution_id,
-            executed_text: None,
-            state: crate::db::EXEC_BLOCKED,
-            exit_code: None,
-            duration_ms: None,
-            finished_at: unix_seconds(SystemTime::now()),
-        }) {
-            eprintln!("warning: failed to close blocked command_execution record: {e}");
-        }
+        // A block is a lifecycle OUTCOME, not an absence: no exit code because no process ran.
+        // Finding 7: the outcome says so and the record owner writes it, once.
         return ExecutionOutcome {
-            execution_id: ctx.execution_id,
             result: CommandResult::Error(block_reason.into(), 1),
+            blocked: true,
         };
     }
 
@@ -1854,8 +1844,8 @@ pub fn execute_with_context(
     postexec(&ctx, &result, db);
 
     ExecutionOutcome {
-        execution_id: ctx.execution_id,
         result,
+        blocked: false,
     }
 }
 
