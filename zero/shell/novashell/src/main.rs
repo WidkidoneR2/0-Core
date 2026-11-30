@@ -5689,3 +5689,270 @@ mod int366_brace_group_reader {
         assert_eq!(segs("echo {; echo }").len(), 2);
     }
 }
+
+#[cfg(test)]
+mod int373 {
+    //! Truth-pass findings 7, 9, 10, 11, 12, 13, 14 and 23, through the same run_input both doors
+    //! call. Each test fails on c206bb57 and passes with the fix. Findings 6 and 8 and the REPL
+    //! half of 10 live in repl_main, which a unit test cannot drive; they are proved in a pty.
+    use crate::db::StateDb;
+    use crate::engine::{Engine, SegmentOutcome};
+
+    fn engine() -> Engine {
+        let db = StateDb::open_in_memory().expect("in-memory db");
+        Engine::new(db, "/tmp".to_string(), Vec::new())
+    }
+
+    fn run(e: &mut Engine, line: &str) -> SegmentOutcome {
+        crate::run_input(
+            e,
+            line,
+            &mut crate::jobs::JobTable::new(),
+            &mut std::collections::HashSet::new(),
+            &mut None,
+            0,
+        )
+    }
+
+    /// (typed_text, execution_state, exit_code) for every command_execution row, oldest first.
+    fn rows(e: &Engine) -> Vec<(String, String, Option<i32>)> {
+        let mut st = e
+            .db()
+            .conn
+            .prepare(
+                "SELECT typed_text, execution_state, exit_code FROM command_execution \
+                 ORDER BY started_at, execution_id",
+            )
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    fn all_text(e: &Engine, sql: &str) -> Vec<String> {
+        let mut st = e.db().conn.prepare(sql).unwrap();
+        st.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// Finding 7: every segment that runs gets exactly one row, and it is closed.
+    #[test]
+    fn int373_every_segment_that_runs_gets_one_closed_row() {
+        let _env = crate::test_env::lock();
+        for line in [
+            "export ZZ373A=x",
+            "let ZZ373B = 5",
+            "unset ZZ373A",
+            "ZZ373C=1",
+            "for i in 1; do true; done",
+            "flow",
+            "unpersist ZZ373B",
+        ] {
+            let mut e = engine();
+            let _ = run(&mut e, line);
+            let got = rows(&e);
+            assert_eq!(got.len(), 1, "`{line}` left rows {got:?}");
+            assert_eq!(got[0].0, line, "`{line}` typed_text");
+            assert_ne!(got[0].1, crate::db::EXEC_STARTED, "`{line}` left open");
+        }
+    }
+
+    /// Finding 11: an assignment that worked is status 0, whatever ran before it.
+    #[test]
+    fn int373_an_assignment_that_worked_is_status_zero() {
+        let _env = crate::test_env::lock();
+        for line in [
+            "false; ZZ373D=1",
+            "false; export ZZ373E=1",
+            "false; let ZZ373F = 1",
+            "false; unset ZZ373NOPE",
+        ] {
+            let mut e = engine();
+            let _ = run(&mut e, line);
+            assert_eq!(
+                e.last_exit(),
+                Some(0),
+                "`{line}` left $? at {:?}",
+                e.last_exit()
+            );
+        }
+        let mut e = engine();
+        let _ = run(&mut e, "false; export ZZ373G=1 && ZZ373H=ran");
+        assert_eq!(
+            e.var("ZZ373H").map(String::as_str),
+            Some("ran"),
+            "&& after export skipped"
+        );
+    }
+
+    /// Finding 14: every NAME=VALUE word is set; an invalid one is refused, status 1, and the
+    /// valid ones still are set (bash). `export NAME` keeps NAME's value. `unset A B` unsets both.
+    #[test]
+    fn int373_export_and_unset_take_every_word() {
+        let _env = crate::test_env::lock();
+        let mut e = engine();
+        let _ = run(&mut e, "export ZZ373I=1 ZZ373J=2");
+        assert_eq!(e.var("ZZ373I").map(String::as_str), Some("1"));
+        assert_eq!(e.var("ZZ373J").map(String::as_str), Some("2"));
+        assert_eq!(std::env::var("ZZ373J").ok().as_deref(), Some("2"));
+
+        let _ = run(&mut e, "export ZZ373K=\"x y\" ZZ373L=2");
+        assert_eq!(e.var("ZZ373K").map(String::as_str), Some("x y"));
+        assert_eq!(e.var("ZZ373L").map(String::as_str), Some("2"));
+
+        let _ = run(&mut e, "export ZZ373M=1 =x");
+        assert_eq!(e.var("ZZ373M").map(String::as_str), Some("1"));
+        assert_eq!(e.last_exit(), Some(1), "`=x` must still be refused");
+
+        let _ = run(&mut e, "ZZ373N=keep; export ZZ373N");
+        assert_eq!(e.var("ZZ373N").map(String::as_str), Some("keep"));
+        assert_eq!(std::env::var("ZZ373N").ok().as_deref(), Some("keep"));
+
+        let _ = run(&mut e, "unset ZZ373I ZZ373J");
+        assert_eq!(e.var("ZZ373I"), None);
+        assert_eq!(e.var("ZZ373J"), None);
+        assert!(std::env::var("ZZ373J").is_err());
+        for k in ["ZZ373K", "ZZ373L", "ZZ373M", "ZZ373N"] {
+            std::env::remove_var(k);
+        }
+    }
+
+    /// Finding 13: `exit` alone leaves with the last status; `exit abc` is an error (2); `exit 1 2`
+    /// does not leave (bash: too many arguments, status 1).
+    #[test]
+    fn int373_exit_without_a_number_keeps_the_last_status() {
+        let _env = crate::test_env::lock();
+        let mut e = engine();
+        assert!(matches!(
+            run(&mut e, "false; exit"),
+            SegmentOutcome::ExitShell
+        ));
+        assert_eq!(e.last_exit(), Some(1));
+
+        let mut e = engine();
+        assert!(matches!(run(&mut e, "exit abc"), SegmentOutcome::ExitShell));
+        assert_eq!(e.last_exit(), Some(2));
+
+        let mut e = engine();
+        assert!(matches!(run(&mut e, "exit 1 2"), SegmentOutcome::Next));
+        assert_eq!(e.last_exit(), Some(1));
+
+        let mut e = engine();
+        assert!(matches!(run(&mut e, "exit 3"), SegmentOutcome::ExitShell));
+        assert_eq!(e.last_exit(), Some(3));
+    }
+
+    /// Finding 12: a job stopped with Ctrl-Z is status 148 (128 + SIGTSTP), as in bash, not 0.
+    #[test]
+    fn int373_a_stopped_job_is_status_148() {
+        let mut e = engine();
+        let mut jobs = crate::jobs::JobTable::new();
+        e.set_last_exit(Some(0));
+        let _ = e.absorb_result_with_jobs(
+            crate::commands::CommandResult::Empty {
+                suspension: Some(crate::commands::Suspension {
+                    pgid: 4_000_000,
+                    label: "sleep 20".to_string(),
+                }),
+            },
+            "test",
+            Some(&mut jobs),
+        );
+        assert_eq!(e.last_exit(), Some(148));
+    }
+
+    /// Finding 23: timing bookkeeping does not land in shell_history.
+    #[test]
+    fn int373_timing_is_not_written_to_shell_history() {
+        let _env = crate::test_env::lock();
+        let e = engine();
+        crate::engine::record_timing(&e, "sleep 1", 900);
+        let n: i64 = e
+            .db()
+            .conn
+            .query_row("SELECT COUNT(*) FROM shell_history", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    /// Finding 9: the history row, and so the audit copy the trigger makes of it, hold the
+    /// redacted line. A row already in the table is not rewritten.
+    #[test]
+    fn int373_history_and_audit_hold_the_redacted_line() {
+        let e = engine();
+        e.db()
+            .conn
+            .execute(
+                "INSERT INTO shell_history (command, timestamp) VALUES ('export OLD_TOKEN=old373', 1)",
+                [],
+            )
+            .unwrap();
+        for line in [
+            "export MY_PASSWORD=hunter2xyz",
+            "echo --token=abc123 done",
+            "curl -H 'Authorization: Bearer sk-live-FAKE123' http://127.0.0.1:9",
+        ] {
+            e.db().save_history_entry(line).unwrap();
+        }
+        for table in ["shell_history", "shell_history_audit"] {
+            let all = all_text(&e, &format!("SELECT command FROM {table} ORDER BY rowid"));
+            let joined = all.join("\n");
+            for secret in ["hunter2xyz", "abc123", "sk-live-FAKE123"] {
+                assert!(!joined.contains(secret), "{table} holds {secret}: {all:?}");
+            }
+            assert!(joined.contains("MY_PASSWORD=***"), "{table}: {all:?}");
+        }
+        let old = all_text(&e, "SELECT command FROM shell_history WHERE timestamp = 1");
+        assert_eq!(
+            old,
+            vec!["export OLD_TOKEN=old373".to_string()],
+            "an old row was rewritten"
+        );
+    }
+
+    /// Finding 9: failure memory in shell_state does not keep a secret either.
+    #[test]
+    fn int373_failure_memory_holds_no_secret() {
+        let _env = crate::test_env::lock();
+        let mut e = engine();
+        let _ = run(&mut e, "false --token=abc373secret");
+        let all = all_text(&e, "SELECT value FROM shell_state");
+        assert!(
+            all.iter().any(|v| v.contains("--token=***")),
+            "the failure was not remembered: {all:?}"
+        );
+        assert!(
+            !all.join("\n").contains("abc373secret"),
+            "shell_state: {all:?}"
+        );
+    }
+
+    /// Finding 10: a `!!` or `!pattern` row is what the user typed, so the lookups that answer
+    /// `!!`, `!pattern` and up-arrow skip it rather than hand back another reference.
+    #[test]
+    fn int373_history_lookups_skip_history_references() {
+        let e = engine();
+        for (c, ts) in [("echo one", 10), ("!!", 11), ("!ech", 12)] {
+            e.db()
+                .conn
+                .execute(
+                    "INSERT INTO shell_history (command, timestamp) VALUES (?1, ?2)",
+                    rusqlite::params![c, ts],
+                )
+                .unwrap();
+        }
+        assert_eq!(e.db().get_last_command().as_deref(), Some("echo one"));
+        assert_eq!(
+            e.db().get_command_matching("ech").as_deref(),
+            Some("echo one")
+        );
+        let mut rl: rustyline::Editor<(), rustyline::history::FileHistory> =
+            rustyline::Editor::new().expect("editor");
+        e.db().load_history(&mut rl);
+        let loaded: Vec<String> = rl.history().iter().map(|s| s.to_string()).collect();
+        assert_eq!(loaded, vec!["echo one".to_string()]);
+    }
+}
