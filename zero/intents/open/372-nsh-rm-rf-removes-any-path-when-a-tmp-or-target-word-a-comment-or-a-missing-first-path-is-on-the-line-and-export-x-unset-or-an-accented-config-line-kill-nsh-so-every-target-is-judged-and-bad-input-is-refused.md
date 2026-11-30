@@ -3,7 +3,7 @@ id: 372
 date: 2026-11-29
 type: fix
 title: "nsh rm -rf removes any path when a /tmp or target word, a comment or a missing first path is on the line, and export =x, unset = or an accented config line kill nsh, so every target is judged and bad input is refused"
-status: planned
+status: in-progress
 tags: [novashell, safety, guard, foundation]
 depends_on: []
 format: 3
@@ -203,7 +203,7 @@ Christian to accept:
   not complete.
 
 ## Success Criteria
-- [ ] G1 red first: four int372_ tests in
+- [x] G1 red first: four int372_ tests in
       safety_guard.rs fail on main and nothing else
       changes. check() passes `rm -rf /tmp/int372-none
       /int372-victim/v` and `rm -r -f /int372-victim/v`;
@@ -211,9 +211,9 @@ Christian to accept:
       try_export panics on `export =x`.
       ask: the four tests fail on main and nothing
       else changes
-      ruling:
-      evidence:
-- [ ] G2 the fix: every target judged, rm by base
+      ruling: confirmed on int-372 62167193
+      evidence: 62167193 appends four int372_ tests in a new test module of safety_guard.rs and no production change; on main 0 passed 4 failed 340 filtered; the four failed tests are the scratch-word check, the spellings check, the accented config line, and export =x plus unset =
+- [x] G2 the fix: every target judged, rm by base
       name, DELETE over every existing target, -c
       never asks, config message by characters,
       export and unset refuse a bad name. 13 int372_
@@ -224,24 +224,24 @@ Christian to accept:
       existing strings moved unchanged.
       ask: each finding closed in code and unit tests,
       and nothing else moved
-      ruling:
-      evidence:
-- [ ] G3 box proof: the same -c and pty scripts on
+      ruling: confirmed on int-372 40f047dc
+      evidence: 40f047dc changes config.rs engine.rs exec.rs and safety_guard.rs, 768 added 91 removed, byte-identical to the box prototype; int372_ 13 passed 340 filtered; novashell 353; box prototype clippy had no novashell warning and rustfmt the same 22 older hunks, none in the four files; laptop Block T on 40f047dc, rustc 1.99.1: int372_ 13 passed, core 405, novashell 353, zero-core 63, zero-doctor 97, zero-git 2, zero-sandbox 3, zero-daemon 1, friday-chat 0. d379b8eb changes only the Limits label, comma to colon. b152bbc4 changes only safety_guard.rs, 53 added 4 removed: env rm and find -delete of an existing /tmp path are not excused; box int372_ 13 passed 1 failed on d379b8eb and 14 passed after; box novashell 354. Box of that nsh, not the laptop: env rm and find -delete of an existing /tmp path ask Type yes at the prompt, not DELETE, and refuse on -c. Box still removes, out of scope: find -exec rm -r with no -f, and sh -c rm -rf
+- [x] G3 box proof: the same -c and pty scripts on
       main and the branch, scratch HOME and ~/0-core
       under /tmp. Main shows The Problem; the branch
       refuses or blocks each case and keeps every
       victim; the controls match main.
       ask: the same scripts, main against branch,
       show the bug then the fix
-      ruling:
-      evidence:
-- [ ] G4 laptop: novashell tests, doors and d as on
+      ruling: confirmed on box, main 6cff549c against branch 40f047dc
+      evidence: same -c and pty scripts, scratch HOME under tmp; branch every F and X line exit 1 KEPT; F2 exit 0 no panic; F3a and F3b exit 1 no panic; F3c and F3d exit 0 and print alive; C7 exit 1 KEPT on the branch and exit 0 REMOVED on main; other C lines match main; dashc-proto differs only in the printed path of C6 and C7 because the agent /workspace is a symlink, both still KEPT; pty differs only in transcript byte counts; env rm and find -delete of a /workspace victim were already refused on both, so G3 did not show the later /tmp hole
+- [x] G4 laptop: novashell tests, doors and d as on
       main; a few guard lines checked on the laptop
       against a scratch dir under /tmp only. No real
       checkout or live state.db is used as a target.
       ask: the laptop agrees
-      ruling:
-      evidence:
+      ruling: confirmed on laptop
+      evidence: Block T on 40f047dc: int372_ 13 passed, core 405, novashell 353, zero-core 63, zero-doctor 97, zero-git 2, zero-sandbox 3, zero-daemon 1, friday-chat 0, rustc 1.99.1; doors 3 passed, validate failed on the Limits comma. G4b on d379b8eb: validate All 77 valid, int372_ 13 passed, g4-check 0 failed, F4c env rm and F4e find -delete exit 0 GONE, doors 4 passed, nsh-test 146.8s, d HEALTHY 100 pct 27 of 27, tree clean, all pushed. G4c on b152bbc4: ff-only, diff only safety_guard.rs, validate All 77 valid, int372_ 14 passed, check2 F4c and F4e exit 0 GONE against target/debug/nsh from before the doors rebuild, then doors 4 passed and nsh-test 149.2s rebuilt that nsh. G4d on that 17:52 nsh: check2 0 failed, F4c and F4e exit 1 KEPT. d on b152bbc4 HEALTHY 100 pct 27 of 27, Warnings 0, Failed 0, Integrity 100 pct, Intent Ledger All 77 valid, tree clean, all pushed. Scratch was /tmp/int372-g4 only. nsh still 6.2.3 until close. Interactive env and find were not run on the laptop
 
 ## Job order
 Jobs run on branch int-372 only. Agents never push to
