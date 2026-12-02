@@ -3,7 +3,7 @@ id: 376
 date: 2026-12-02
 type: fix
 title: "core doctor run exits 0 when a check failed, and shows Integrity 100 percent, a failed fix as healthy, Rust Docs clean and an intelligence name when nothing was measured or stored, so the doctor must say only what it measured"
-status: planned
+status: in-progress
 tags: [core, doctor, integrity]
 depends_on: []
 format: 3
@@ -207,7 +207,7 @@ state.db or spawns core.
   complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests only, no production change.
+- [x] G1 red first: tests only, no production change.
       In zero/engine: source scans in domains/mod.rs that
       fail on main: the Doctor Run arm does not exit from
       the checks after optional_friday; a preflight flag
@@ -225,9 +225,9 @@ state.db or spawns core.
       ask: the red tests fail on main for the reasons in
       The Problem, the ratchet passes, and nothing else
       changes
-      ruling:
-      evidence:
-- [ ] G2 exit code: the Solution for the exit. A pure
+      ruling: confirmed on int-376 9946e774
+      evidence: 9946e774 changes three files and only adds tests, 305 added 0 removed, no production change: zero/engine/src/domains/mod.rs 193 added blob c47c19e5, zero/engine/src/domains/integrity/mod.rs 72 added, zero/tools/zero-doctor/src/probes/internals.rs 40 added; the tree after each of the five gate commits equals the patches tested on the box; on the box at main b737325f plus this commit cargo test -p core gave 430 passed and 5 failed against 429 passed and 0 failed on main, the five being int376_doctor_run_decides_its_exit_after_optional_friday, int376_the_doctor_has_no_dead_preflight_flag, int376_doctor_prints_no_stored_intelligence_line, int376_quick_scan_is_not_100_when_the_tables_cannot_be_made and int376_a_failed_autofix_stays_in_the_score_when_another_fix_worked, each failing for its reason in The Problem, and the ratchet int376_intelligence_lines_stay_inside_friday passes; cargo test -p zero-doctor gave 96 passed and 3 failed: the two new tests int376_rust_docs_reads_the_cargo_exit_status and int376_rust_docs_declares_fail_in_the_check_set, and the one test that reads a path under the laptop home and fails on main as well; clippy for core 715 warnings, for zero-doctor 63, with all targets 842 and one error at ledger_json.rs:932, all as on main; rustfmt hunks as on main (11 in integrity/mod.rs)
+- [x] G2 exit code: the Solution for the exit. A pure
       doctor::exit_code and failed_count; the dispatcher
       returns Reported after optional_friday; preflight
       removed everywhere. Unit tests: a Fail in the
@@ -240,9 +240,9 @@ state.db or spawns core.
       before the commit is sent.
       ask: a failed check makes core doctor run exit 1 and
       Friday cannot change it
-      ruling:
-      evidence:
-- [ ] G3 integrity: the Solution for Integrity.
+      ruling: confirmed on int-376 0bd52d29
+      evidence: 0bd52d29 changes five files under zero/engine/src, 94 added 11 removed: domains/doctor/mod.rs 79 added 1 removed, app/dispatcher.rs 12 added 2 removed, cli/commands.rs, cli/mod.rs and cli/parser.rs 3 added 8 removed; doctor::failed_count and doctor::exit_code are pure functions of the checks, a Fail in a judging tier counts, and Warn, Unknown, Blocked and Pass do not; the Doctor Run arm decides the exit after optional_friday and returns CoreError::Reported with the failed count, so the report is not printed twice and Friday cannot change the exit; the preflight flag is removed from the command, the parser and the doctor; four new unit tests: a_failed_judging_check_exits_1_in_every_tier, warn_unknown_blocked_and_pass_exit_0, an_info_tier_failure_never_counts_and_nothing_exits_0 and the_count_is_every_failed_judging_check; on the box cargo test -p core gave 436 passed and 3 failed (the exit scan, the preflight scan and the four new tests pass; the two integrity tests and the intelligence scan stay red until G3 and G5); clippy for core 715 warnings as on main, rustfmt hunks as on main
+- [x] G3 integrity: the Solution for Integrity.
       quick_scan returns Option; the cockpit, strategy and
       trend handle None; the notification fires only for a
       measured figure below 80; health_patterns stores -1
@@ -253,9 +253,9 @@ state.db or spawns core.
       G2.
       ask: an unmeasured Integrity is never shown or
       scored as 100, and a failed fix stays in the score
-      ruling:
-      evidence:
-- [ ] G4 Rust Docs: the Solution for Rust Docs. Pure
+      ruling: confirmed on int-376 b36accc1
+      evidence: b36accc1 changes four files under zero/engine/src, 72 added 76 removed: domains/integrity/mod.rs, domains/doctor/cockpit.rs, domains/doctor/mod.rs and domains/strategy/mod.rs; quick_scan returns None when the integrity tables cannot be made, and the doctor, the cockpit, integrity trend and strategy show not measured instead of 100; health_patterns stores -1 for not measured; the notification fires only for a measured figure below 80; the drop of failed fixes once any fix worked and the safe_only parameter are removed, and run_pipeline loses its last argument; the two G1 integrity tests go green with only that change; on the box cargo test -p core gave 438 passed and 1 failed (the intelligence scan, green at G5); clippy for core 715 warnings as on main, rustfmt hunks as on main; the proof on a scratch database is under G6
+- [x] G4 Rust Docs: the Solution for Rust Docs. Pure
       docs_measurement; rust_docs uses it; checks.toml
       declares fail for rust_docs. Unit tests: not
       succeeded is Fail with cargo's first error line or
@@ -264,9 +264,9 @@ state.db or spawns core.
       zero-doctor tests go green. clippy warnings for
       zero-doctor not above the 63 on main, rustfmt clean.
       ask: a failed cargo doc is a failure, never clean
-      ruling:
-      evidence:
-- [ ] G5 intelligence: the two queries and the print leave
+      ruling: confirmed on int-376 3de819fa
+      evidence: 3de819fa changes two files, 51 added 14 removed: zero/tools/zero-doctor/src/probes/internals.rs 50 added 13 removed blob 7f9762da, zero/registry/doctor/checks.toml 1 added 1 removed blob f22e5565; docs_measurement is a pure function of whether cargo doc succeeded and its stderr: not succeeded is Fail with the first error line or no error line, succeeded with no summary line is Pass, a summary line is Warn with its count; rust_docs uses it and checks.toml declares pass, warn and fail for rust_docs; two new unit tests: a_failed_cargo_doc_is_a_failure_not_clean and a_successful_cargo_doc_is_clean_or_warns_by_its_summary_line; on the box cargo test -p zero-doctor gave 100 passed and 1 failed, the one being the test that reads a path under the laptop home and fails on main as well; clippy for zero-doctor 63 warnings as on main, rustfmt clean
+- [x] G5 intelligence: the two queries and the print leave
       doctor/mod.rs; the comment on the integrity scan says
       what it applies and records. The G1 intelligence scan
       goes green and the ratchet stays green. cargo test
@@ -274,9 +274,9 @@ state.db or spawns core.
       and the 4 of G2.
       ask: the doctor prints no stored or invented
       intelligence line
-      ruling:
-      evidence:
-- [ ] G6 box proof: on a scratch HOME and copies of a
+      ruling: confirmed on int-376 77f7d72c
+      evidence: 77f7d72c changes one file, zero/engine/src/domains/doctor/mod.rs, 4 added 18 removed blob 0d6057e9: the two queries and the Intelligence print are gone and the comment on the integrity scan says what it applies and records; the three G1 scans and the ratchet are green; on the box cargo test -p core gave 439 passed and 0 failed (the 429 of main, the 6 tests of G1 and the 4 of G2); cargo test -p zero-doctor gave 100 passed and 1 failed (the laptop home path test, as on main); clippy for core 715 warnings, with all targets 842 and the one error at ledger_json.rs:932 as on main, zero-doctor 63; rustfmt hunks as on main, 11 in integrity/mod.rs and none in the other changed files; origin/int-376 77f7d72c is the work tree tested on the box plus this intent file and nothing else
+- [x] G6 box proof: on a scratch HOME and copies of a
       scratch state.db, never a live one. core doctor run
       with failed checks exits 1 and prints the same text
       as main; with the pending_fixes view it prints
@@ -288,9 +288,9 @@ state.db or spawns core.
       no stored keys the Intelligence line is gone and
       nothing else in the report differs. No commit.
       ask: the doctor says only what it measured
-      ruling:
-      evidence:
-- [ ] G7 laptop: cargo test -p core and -p zero-doctor
+      ruling: confirmed on the box on 77f7d72c, no commit
+      evidence: box worktree of origin/int-376 77f7d72c against a binary built from origin/main b737325f, every run with env -i, a scratch HOME and copies of a scratch state.db, never a live one, nothing under the laptop home; 1 core doctor run with 4 checks Failed (6 Passed, 6 Warnings, 11 Unknown): main exit 0, this branch exit 1 with the same 64 line report on stdout, one Passed line, stderr empty; the count 4 check(s) failed is stored only in the CommandFailed event, which main records as CommandSucceeded, because a Reported error is silent at the top level (INT-272) and the intent says the report is not printed twice; 2 with the pending_fixes table replaced by a view: main printed Integrity 100 percent and stored 100, this branch printed Integrity: not measured and stored -1 in health_patterns, and only that line differs; a read-only state dir and a state.db that is a directory stop both binaries earlier at start-up with exit 1, so the view is the case that reaches the scan; 3 core doctor check rust_docs on a core root with no zero/engine: main PASS cargo doc clean, 0 warnings, exit 0, this branch FAIL cargo doc failed with the error line, exit 1; with cargo missing from PATH it stays Unknown, exit 2; on the real root a warm cache gives PASS in 0.1s and a cold cargo doc past the 3s bound gives Unknown, as designed; 4 an alignment_checks row dated now and no stored keys: main printed Intelligence v18 Synthesis Engine, this branch prints no Intelligence line and only that line differs, also with intelligence_version v53 and intelligence_name Ground State stored; 5 core doctor run --preflight: main accepted it with exit 0, this branch printed error unexpected argument --preflight found and Usage: core doctor run, exit 2, nothing on stdout; 6 cargo test -p core 439 passed 0 failed (main 429), cargo test -p zero-doctor 100 passed 1 failed (main 96 and 1, the laptop home path test), clippy and rustfmt as on main; notes: /workspace/0-core-notes/doctor-batch/intent/logs/g6-box-proof.md on the box
+- [x] G7 laptop: cargo test -p core and -p zero-doctor
       (the zero-doctor test that reads /home/christian
       passes there), the shell door (cargo test -p novashell
       -p nsh-test), doors and d as on main, then core
@@ -299,8 +299,8 @@ state.db or spawns core.
       same report and nsh does not treat a failed check as
       a broken shell. No live state.db repair.
       ask: the laptop agrees
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 77f7d72c
+      evidence: Christian ran it on the laptop on branch int-376 at 77f7d72c with the tree clean and all commits pushed: cargo test -p core gave 439 passed and 0 failed; cargo test -p zero-doctor gave 101 passed and 0 failed, so the test that reads a path under the laptop home passes there; cargo test -p novashell -p nsh-test gave novashell 389 passed and nsh-test 21 passed 0 failed; the first doors run failed one novashell test, record::tests::a_blocked_command_is_closed_once_as_blocked (left Some(0) right Some(1)), which passed seconds earlier in the shell door: it is a race among the seven record tests, which run in parallel threads and share one status file, finding 50, and it fails on origin/main b737325f too (on the box 53 of 400 record-only runs on main and 60 of 400 on this branch, 0 of 400 on one thread); INT-376 changes no novashell file and the race is not part of this intent; the second doors run passed 4 of 4 (core 0.4s, shell 0.5s, nsh-test 24.4s, validate 0.0s); d showed HEALTHY 100 percent 27 of 27, Integrity 100 percent, no Intelligence line, Rust Docs cargo doc clean 0 warnings, the ledger valid for 77 intents and the tree clean; core doctor run from the branch printed the same full report with no Intelligence line and doctor exit=0, since no check failed on the laptop, so exit 1 is shown on the box under G6 and not here; core doctor run --preflight printed error unexpected argument --preflight found and Usage: core doctor run, exit 2; a failing run exits 1 and prints no N check(s) failed line: the count is only in the CommandFailed event, as the intent says; no live state.db repair
 
 ## Job order
 Jobs run on branch int-376 only. Agents never push to
