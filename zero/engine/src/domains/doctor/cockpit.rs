@@ -53,7 +53,7 @@ pub fn render_cockpit(
     warnings: u32,
     failed: u32,
     unknown: u32,
-    integrity_pct: u32,
+    integrity_pct: Option<u32>,
 ) {
     // ── Summary header ────────────────────────────────────────────────
     // INT-222: the percentage is a TREND, not a verdict. It carried its own colour
@@ -162,19 +162,12 @@ pub fn render_cockpit(
         .bright_white()
         .bold(),
     );
-    // Integrity score
-    let int_str = if integrity_pct >= 95 {
-        format!("Integrity: {}%", integrity_pct)
-            .bright_green()
-            .to_string()
-    } else if integrity_pct >= 75 {
-        format!("Integrity: {}%", integrity_pct)
-            .yellow()
-            .to_string()
-    } else {
-        format!("Integrity: {}%", integrity_pct)
-            .bright_red()
-            .to_string()
+    // Integrity score. INT-376: None is "not measured", never a percentage.
+    let int_str = match integrity_pct {
+        None => "Integrity: not measured".dimmed().to_string(),
+        Some(pct) if pct >= 95 => format!("Integrity: {}%", pct).bright_green().to_string(),
+        Some(pct) if pct >= 75 => format!("Integrity: {}%", pct).yellow().to_string(),
+        Some(pct) => format!("Integrity: {}%", pct).bright_red().to_string(),
     };
     println!("  {} {}", "🔍".normal(), int_str);
 }

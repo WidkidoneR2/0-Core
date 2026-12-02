@@ -1516,28 +1516,31 @@ fn compute_friday_score(ctx: &AppContext) -> (i32, Vec<(String, i32, String)>) {
     total += ctx_score;
 
     // Factor 0: Integrity score (max 5) — reads from integrity engine (INT-184)
-    let (integrity_pct, _, _, _) = crate::domains::integrity::quick_scan(ctx);
-    let (int_score, int_note) = if integrity_pct >= 95 {
-        (
+    // INT-376: an unmeasured integrity earns no points and says so; it is never scored as 100.
+    let integrity_pct = crate::domains::integrity::quick_scan(ctx).map(|(pct, _, _, _)| pct);
+    let (int_score, int_note) = match integrity_pct {
+        None => (
+            0,
+            "not measured -- the integrity tables could not be made".to_string(),
+        ),
+        Some(pct) if pct >= 95 => (
             5,
-            format!("{}% — system state verified and consistent", integrity_pct),
-        )
-    } else if integrity_pct >= 75 {
-        (
+            format!("{}% — system state verified and consistent", pct),
+        ),
+        Some(pct) if pct >= 75 => (
             3,
             format!(
                 "{}% — some inconsistencies detected (run: core integrity run)",
-                integrity_pct
+                pct
             ),
-        )
-    } else {
-        (
+        ),
+        Some(pct) => (
             0,
             format!(
                 "{}% — integrity issues require attention before autonomy",
-                integrity_pct
+                pct
             ),
-        )
+        ),
     };
     factors.push(("Integrity Score".to_string(), int_score, int_note));
     total += int_score;

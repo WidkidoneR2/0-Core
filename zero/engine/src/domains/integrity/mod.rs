@@ -371,7 +371,7 @@ pub fn fix_run(
         };
     }
     let ictx = IntegrityContext::new(ctx);
-    let pipeline = run_pipeline(&ictx, checks, true);
+    let pipeline = run_pipeline(&ictx, checks);
     let names: Vec<&str> = checks.iter().map(|c| c.name()).collect();
     let mut lines = Vec::new();
     for row in pending_for_checks(ctx, &names) {
@@ -686,11 +686,7 @@ fn reconcile(ctx: &IntegrityContext, ran: &[&'static str], found: &[&IntegrityIs
 
 /// Run the full integrity pipeline with all provided checks.
 /// Phase A → B → C → D → E
-pub fn run_pipeline(
-    ctx: &IntegrityContext,
-    checks: &[Box<dyn IntegrityCheck>],
-    safe_only: bool,
-) -> PipelineResult {
+pub fn run_pipeline(ctx: &IntegrityContext, checks: &[Box<dyn IntegrityCheck>]) -> PipelineResult {
     // Phase A — Scan (pure, no mutation)
     let mut all_issues: Vec<IntegrityIssue> = vec![];
     for check in checks {
@@ -720,10 +716,6 @@ pub fn run_pipeline(
     // Phase C — Apply safe auto-fixes
     let mut auto_fixed = 0;
     let mut post_fix_issues = all_issues.clone();
-
-    if !safe_only {
-        // Full engine — apply all auto-fixes
-    }
 
     for issue in &auto_fixable {
         if let Some(fix) = &issue.fix {
@@ -764,11 +756,10 @@ pub fn run_pipeline(
     // Full re-scan would re-run affected checks — deferred to Phase 6
 
     // Phase E — compute result
-    let remaining_weight: u32 = post_fix_issues
-        .iter()
-        .filter(|i| i.severity != Severity::AutoFix || auto_fixed == 0)
-        .map(|i| i.weight as u32)
-        .sum();
+    // INT-376: every issue that is still there counts. A fix that worked was removed from
+    // post_fix_issues above; one that failed, or was skipped, is still found and stays in the
+    // score. This used to drop every AutoFix issue as soon as any fix worked.
+    let remaining_weight: u32 = post_fix_issues.iter().map(|i| i.weight as u32).sum();
 
     PipelineResult {
         auto_fixed,
@@ -795,7 +786,7 @@ pub fn cmd_run(ctx: &AppContext) -> CoreResult<()> {
 
     // Load all checks in deterministic order
     let checks = build_check_suite();
-    let result = run_pipeline(&ictx, &checks, false);
+    let result = run_pipeline(&ictx, &checks);
 
     let pct = result.integrity_pct();
     let pct_str = if pct >= 95 {
@@ -1618,22 +1609,24 @@ pub mod checks {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-/// Run a safe-only integrity scan for use in doctor
-/// Returns (integrity_pct, auto_fixed, proposed, alerts)
+/// Run the integrity scan for use in doctor.
+/// Returns Some((integrity_pct, auto_fixed, proposed, alerts)), or None when the integrity
+/// tables cannot be made: then nothing was measured, and a caller must say so rather than
+/// show a number (INT-376: this used to answer 100).
 #[allow(dead_code)]
-pub fn quick_scan(ctx: &AppContext) -> (u32, usize, usize, usize) {
+pub fn quick_scan(ctx: &AppContext) -> Option<(u32, usize, usize, usize)> {
     if ensure_tables(ctx).is_err() {
-        return (100, 0, 0, 0);
+        return None;
     }
     let ictx = IntegrityContext::new(ctx);
     let checks = build_check_suite();
-    let result = run_pipeline(&ictx, &checks, true);
-    (
+    let result = run_pipeline(&ictx, &checks);
+    Some((
         result.integrity_pct(),
         result.auto_fixed,
         result.proposed,
         result.alerts,
-    )
+    ))
 }
 
 pub fn cmd_apply(ctx: &AppContext, id: &str) -> CoreResult<()> {
@@ -1978,7 +1971,7 @@ pub fn cmd_heal(ctx: &AppContext, dry_run: bool) -> CoreResult<()> {
         }
     }
     // INT-275: a fresh run first, so heal only carries out rows a run still finds.
-    run_pipeline(&IntegrityContext::new(ctx), &build_check_suite(), true);
+    run_pipeline(&IntegrityContext::new(ctx), &build_check_suite());
     // Check 2: Apply all pending safe fixes
     let pending: Vec<(i64, String)> = {
         let mut stmt = ctx.runtime.db.prepare(&format!(
@@ -2034,18 +2027,21 @@ pub fn cmd_trend(ctx: &AppContext) -> CoreResult<()> {
          ORDER BY timestamp DESC LIMIT 14",
     );
     // Fallback: use quick_scan for current score
-    let (score, _, _, _) = quick_scan(ctx);
+    let scan = quick_scan(ctx);
     println!();
     println!("  {} Integrity Trend", "📈".normal());
     println!("  {}", "─".repeat(48).dimmed());
-    println!(
-        "  Current: {}%",
-        if score >= 95 {
-            score.to_string().bright_green()
-        } else {
-            score.to_string().bright_yellow()
-        }
-    );
+    match scan {
+        Some((score, _, _, _)) => println!(
+            "  Current: {}%",
+            if score >= 95 {
+                score.to_string().bright_green()
+            } else {
+                score.to_string().bright_yellow()
+            }
+        ),
+        None => println!("  Current: {}", "not measured".dimmed()),
+    }
     println!("  {} Integrity tracking builds over time", "→".dimmed());
     println!(
         "  {} Run core integrity run daily to build history",
@@ -2189,7 +2185,7 @@ mod tests {
             )
             .unwrap();
         let ghost = ctx.runtime.db.last_insert_rowid();
-        run_pipeline(&IntegrityContext::new(&ctx), &drift_only(), true);
+        run_pipeline(&IntegrityContext::new(&ctx), &drift_only());
         let pending = pending_ids(&ctx);
         let _ = std::fs::remove_dir_all(&root);
         assert!(
@@ -2202,9 +2198,9 @@ mod tests {
     #[test]
     fn one_pending_row_per_identity() {
         let (ctx, root) = stand_in("identity");
-        run_pipeline(&IntegrityContext::new(&ctx), &drift_only(), true);
+        run_pipeline(&IntegrityContext::new(&ctx), &drift_only());
         set_alpha(&root, "2.1.0");
-        run_pipeline(&IntegrityContext::new(&ctx), &drift_only(), true);
+        run_pipeline(&IntegrityContext::new(&ctx), &drift_only());
         let alpha = pending_data(&ctx, "alpha:%");
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(
@@ -2223,7 +2219,7 @@ mod tests {
     #[test]
     fn a_resolved_drift_is_not_pending() {
         let (ctx, root) = stand_in("resolved");
-        run_pipeline(&IntegrityContext::new(&ctx), &drift_only(), true);
+        run_pipeline(&IntegrityContext::new(&ctx), &drift_only());
         let id = pending_data(&ctx, "alpha:%").first().map(|r| r.0);
         let path = root.join("zero/registry/tools.toml");
         let corrected = std::fs::read_to_string(&path).unwrap().replace(
@@ -2231,7 +2227,7 @@ mod tests {
             "name = \"alpha\"\nversion = \"2.0.0\"",
         );
         std::fs::write(&path, corrected).unwrap();
-        run_pipeline(&IntegrityContext::new(&ctx), &drift_only(), true);
+        run_pipeline(&IntegrityContext::new(&ctx), &drift_only());
         let pending = pending_ids(&ctx);
         let applied: Option<i64> = id.and_then(|id| {
             ctx.runtime
@@ -2257,7 +2253,7 @@ mod tests {
     #[test]
     fn applying_a_stale_drift_refuses_and_writes_nothing() {
         let (ctx, root) = stand_in("stale");
-        run_pipeline(&IntegrityContext::new(&ctx), &drift_only(), true);
+        run_pipeline(&IntegrityContext::new(&ctx), &drift_only());
         let stale: Option<i64> = ctx
             .runtime
             .db
@@ -2268,7 +2264,7 @@ mod tests {
             )
             .ok();
         set_alpha(&root, "3.0.0");
-        run_pipeline(&IntegrityContext::new(&ctx), &drift_only(), true);
+        run_pipeline(&IntegrityContext::new(&ctx), &drift_only());
         let path = root.join("zero/registry/tools.toml");
         let before = std::fs::read(&path).unwrap();
         let refused = stale.map(|id| cmd_apply(&ctx, &id.to_string()).is_err());
@@ -2552,7 +2548,7 @@ mod tests {
         let (ctx, root) = stand_in("consent");
         let path = root.join("zero/registry/tools.toml");
         let before = std::fs::read_to_string(&path).unwrap();
-        let result = run_pipeline(&IntegrityContext::new(&ctx), &drift_only(), true);
+        let result = run_pipeline(&IntegrityContext::new(&ctx), &drift_only());
         let after = std::fs::read_to_string(&path).unwrap();
         let pending: i64 = ctx
             .runtime
@@ -2573,7 +2569,7 @@ mod tests {
     #[test]
     fn applying_a_drift_writes_exactly_its_version() {
         let (ctx, root) = stand_in("apply");
-        run_pipeline(&IntegrityContext::new(&ctx), &drift_only(), true);
+        run_pipeline(&IntegrityContext::new(&ctx), &drift_only());
         let id: Option<i64> = ctx
             .runtime
             .db
@@ -2661,7 +2657,7 @@ mod tests {
         fn pct(weight: u8) -> u32 {
             let (ctx, root) = stand_in(&format!("f0012-{weight}"));
             let checks = proportion_suite(weight);
-            let result = run_pipeline(&IntegrityContext::new(&ctx), &checks, true);
+            let result = run_pipeline(&IntegrityContext::new(&ctx), &checks);
             let _ = std::fs::remove_dir_all(&root);
             assert_eq!(result.auto_fixed, 0, "nothing is auto-fixed");
             assert_eq!(result.alerts, 1, "one remaining issue");
@@ -2969,7 +2965,7 @@ mod tests {
                 "SELECT * FROM int376_no_such_table;",
             )),
         ];
-        let result = run_pipeline(&IntegrityContext::new(&ctx), &checks, true);
+        let result = run_pipeline(&IntegrityContext::new(&ctx), &checks);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(result.auto_fixed, 1, "one fix works and one fails");
         assert!(

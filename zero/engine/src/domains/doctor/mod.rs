@@ -396,8 +396,10 @@ pub fn run(ctx: &AppContext) -> CoreResult<Vec<CheckResult>> {
     };
 
     // Run integrity quick scan (safe auto-fixes only)
-    let (integrity_pct, int_fixed, int_proposed, int_alerts) =
-        crate::domains::integrity::quick_scan(ctx);
+    // INT-376: None means the integrity tables could not be made, so nothing was measured.
+    let scan = crate::domains::integrity::quick_scan(ctx);
+    let integrity_pct: Option<u32> = scan.map(|(pct, _, _, _)| pct);
+    let (int_fixed, int_proposed, int_alerts) = scan.map_or((0, 0, 0), |(_, f, p, a)| (f, p, a));
 
     render_cockpit(
         &checks,
@@ -416,6 +418,8 @@ pub fn run(ctx: &AppContext) -> CoreResult<Vec<CheckResult>> {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
+        // INT-376: integrity_pct is NOT NULL and nothing reads it, so a run whose integrity
+        // was not measured records -1, which no measurement can produce, not a made-up 100.
         let _ = db.execute_batch(
             "CREATE TABLE IF NOT EXISTS health_patterns (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -436,7 +440,7 @@ pub fn run(ctx: &AppContext) -> CoreResult<Vec<CheckResult>> {
         );
         let _ = db.execute(
             "INSERT INTO health_patterns (timestamp, health_pct, integrity_pct, checks_passed, checks_warned, checks_failed, checks_unknown, trigger_type) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            rusqlite::params![ts, health as i64, integrity_pct as i64, passed as i64, warnings as i64, failed as i64, unknown as i64, "manual"],
+            rusqlite::params![ts, health as i64, integrity_pct.map_or(-1, i64::from), passed as i64, warnings as i64, failed as i64, unknown as i64, "manual"],
         );
     }
 
@@ -461,10 +465,10 @@ pub fn run(ctx: &AppContext) -> CoreResult<Vec<CheckResult>> {
     // battery stacks up permanently and covers the screen, which is how a health signal becomes
     // something to dismiss without reading.
     // ⭐ Only the Red verdict above keeps critical urgency, because that is what Red MEANS.
-    if integrity_pct < 80 {
+    if let Some(pct) = integrity_pct.filter(|pct| *pct < 80) {
         crate::domains::notify::desktop(
             "Integrity below 80%",
-            &format!("Integrity is {}%", integrity_pct),
+            &format!("Integrity is {}%", pct),
             false,
         );
     }
