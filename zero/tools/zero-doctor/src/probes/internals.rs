@@ -311,4 +311,44 @@ mod tests {
             "expected freshness to report the old fact's age (30 days, updated_at {old}); observed last_learned {last} ({age_days} days) from {sql}"
         );
     }
+
+    /// INT-376: a failed `cargo doc` is a failure, not "clean". The probe must read the exit
+    /// status of the command it ran, not only its stderr.
+    #[test]
+    fn int376_rust_docs_reads_the_cargo_exit_status() {
+        let src = include_str!("internals.rs");
+        let head = concat!("pub fn rust_", "docs() -> Measurement {");
+        let at = src.find(head).expect("rust_docs function");
+        let tail = &src[at..];
+        let end = tail.find("\n}\n").expect("end of rust_docs");
+        let body = &tail[..end];
+        let code: Vec<&str> = body
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect();
+        assert!(
+            code.iter().any(|l| l.contains(".status")),
+            "rust_docs never reads the exit status of cargo doc, so a failed build is reported as clean"
+        );
+    }
+
+    /// INT-376: the engine turns an outcome the definition does not declare into Unknown, so
+    /// the probe's Fail only reaches the doctor if the check set declares it.
+    #[test]
+    fn int376_rust_docs_declares_fail_in_the_check_set() {
+        let set = include_str!("../../../../registry/doctor/checks.toml");
+        let at = set
+            .find("id = \"rust_docs\"")
+            .expect("rust_docs in checks.toml");
+        let block = &set[at..];
+        let end = block.find("[[check]]").unwrap_or(block.len());
+        let severities = block[..end]
+            .lines()
+            .find(|l| l.trim_start().starts_with("severities"))
+            .expect("rust_docs declares severities");
+        assert!(
+            severities.contains("\"fail\""),
+            "checks.toml declares {severities} for rust_docs, so a failed cargo doc would be reported as unknown"
+        );
+    }
 }

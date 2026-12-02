@@ -391,3 +391,196 @@ mod int375_report_independence_tests {
         );
     }
 }
+
+/// INT-376: the doctor says only what it measured. Source scans, like the INT-368 and INT-375
+/// tests above: they read files and never run Core or open a state.db. The first three fail
+/// until the exit-code and Intelligence fixes land; the last is a ratchet that is green now
+/// and can only get stricter.
+#[cfg(test)]
+mod int376_doctor_truth_tests {
+    use std::path::{Path, PathBuf};
+
+    fn src() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+    }
+
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read src dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn read(rel: &str) -> String {
+        std::fs::read_to_string(src().join(rel)).expect("read source")
+    }
+
+    /// Lines of `text` that are not comments, as (1-based line number, line).
+    fn code_lines(text: &str) -> Vec<(usize, &str)> {
+        text.lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim_start().starts_with("//"))
+            .map(|(n, l)| (n + 1, l))
+            .collect()
+    }
+
+    /// The part of a file before its first test module, so a unit test that names the words
+    /// a scan forbids is not counted as production code.
+    fn before_tests(text: &str) -> &str {
+        let marker = concat!("#[cfg(", "test)]");
+        match text.find(marker) {
+            Some(at) => &text[..at],
+            None => text,
+        }
+    }
+
+    /// Non-comment production lines of `rel` that hold any needle (case-insensitive).
+    fn found_in(rel: &str, needles: &[&str]) -> Vec<String> {
+        let text = read(rel);
+        code_lines(before_tests(&text))
+            .into_iter()
+            .filter(|(_, l)| {
+                let low = l.to_lowercase();
+                needles.iter().any(|n| low.contains(&n.to_lowercase()))
+            })
+            .map(|(n, l)| format!("{rel}:{n}: {}", l.trim()))
+            .collect()
+    }
+
+    /// The `DoctorCommand::Run` arm of dispatcher.rs, up to the next `DoctorCommand::` arm at
+    /// the same indent, as (first line number, text).
+    fn doctor_run_arm(text: &str) -> (usize, String) {
+        let lines: Vec<&str> = text.lines().collect();
+        let start = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("DoctorCommand::Run"))
+            .expect("DoctorCommand::Run arm not found in dispatcher.rs");
+        let indent = lines[start].len() - lines[start].trim_start().len();
+        let mut end = start + 1;
+        while end < lines.len() {
+            let l = lines[end];
+            let here = l.len() - l.trim_start().len();
+            if here == indent && l.trim_start().starts_with("DoctorCommand::") {
+                break;
+            }
+            end += 1;
+        }
+        (start + 1, lines[start..end].join("\n"))
+    }
+
+    /// What follows the closing parenthesis of the first `optional_friday(` call in `arm`.
+    fn after_optional_friday(arm: &str) -> Option<String> {
+        let step = concat!("optional_", "friday(");
+        let at = arm.find(step)?;
+        let bytes = arm.as_bytes();
+        let mut depth = 0usize;
+        let mut i = at + step.len() - 1;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(arm[i + 1..].to_string());
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[test]
+    fn int376_the_doctor_has_no_dead_preflight_flag() {
+        let mut found = Vec::new();
+        for rel in [
+            "domains/doctor/mod.rs",
+            "app/dispatcher.rs",
+            "cli/parser.rs",
+            "cli/commands.rs",
+            "cli/mod.rs",
+        ] {
+            found.extend(found_in(rel, &["preflight"]));
+        }
+        assert!(
+            found.is_empty(),
+            "core doctor run still carries a --preflight flag that nothing reads:\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn int376_doctor_run_decides_its_exit_after_optional_friday() {
+        let text = read("app/dispatcher.rs");
+        let (first, arm) = doctor_run_arm(&text);
+        let code: String = arm
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let after = after_optional_friday(&code);
+        let decided = after
+            .as_deref()
+            .is_some_and(|a| a.contains("exit_code(") && a.contains("CoreError::Reported("));
+        assert!(
+            decided,
+            "dispatcher.rs DoctorCommand::Run (line {first}) does not decide an exit from the checks after the optional_friday step (exit_code(..) then CoreError::Reported(..)); a failed check exits 0:\n{code}"
+        );
+    }
+
+    #[test]
+    fn int376_doctor_prints_no_stored_intelligence_line() {
+        let found = found_in(
+            "domains/doctor/mod.rs",
+            &[
+                "intelligence_version",
+                "intelligence_name",
+                "\"v18\"",
+                "Synthesis Engine",
+                "Intelligence:",
+            ],
+        );
+        assert!(
+            found.is_empty(),
+            "domains/doctor/mod.rs prints a stored or invented intelligence line:\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// Ratchet, green now: outside domains/friday, no production line names the stored
+    /// intelligence keys or prints an "Intelligence:" line. doctor/mod.rs is owned by the scan
+    /// above and this file holds these strings in its tests.
+    #[test]
+    fn int376_intelligence_lines_stay_inside_friday() {
+        let mut files = Vec::new();
+        rust_files(&src(), &mut files);
+        let mut found = Vec::new();
+        for path in files {
+            let rel = path
+                .strip_prefix(src())
+                .expect("under src")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.starts_with("domains/friday/")
+                || rel == "domains/doctor/mod.rs"
+                || rel == "domains/mod.rs"
+            {
+                continue;
+            }
+            found.extend(found_in(
+                &rel,
+                &["intelligence_version", "intelligence_name", "Intelligence:"],
+            ));
+        }
+        assert!(
+            found.is_empty(),
+            "an intelligence line or its stored keys appear outside domains/friday:\n{}",
+            found.join("\n")
+        );
+    }
+}

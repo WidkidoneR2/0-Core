@@ -2930,4 +2930,76 @@ mod tests {
             "a complete file in open/ was reported as intent_status_directory: {hits:?}"
         );
     }
+
+    /// INT-376: a check whose only fix fails must stay in the score even when another check's
+    /// fix worked. A check that proposes one auto-fix with the SQL it should run.
+    struct OneAutoFix(&'static str, &'static str);
+
+    impl IntegrityCheck for OneAutoFix {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn category(&self) -> Category {
+            Category::Database
+        }
+        fn run(&self, _ctx: &IntegrityContext) -> Vec<IntegrityIssue> {
+            vec![IntegrityIssue::auto_fix(
+                Category::Database,
+                self.0,
+                "int376 stand-in",
+                FixAction::InsertDbRow {
+                    table: "t".to_string(),
+                    sql: self.1.to_string(),
+                },
+                3,
+            )]
+        }
+    }
+
+    #[test]
+    fn int376_a_failed_autofix_stays_in_the_score_when_another_fix_worked() {
+        let (ctx, root) = stand_in("int376-autofix");
+        let checks: Vec<Box<dyn IntegrityCheck>> = vec![
+            Box::new(OneAutoFix(
+                "int376_ok",
+                "CREATE TABLE IF NOT EXISTS int376_t (a INTEGER);",
+            )),
+            Box::new(OneAutoFix(
+                "int376_bad",
+                "SELECT * FROM int376_no_such_table;",
+            )),
+        ];
+        let result = run_pipeline(&IntegrityContext::new(&ctx), &checks, true);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(result.auto_fixed, 1, "one fix works and one fails");
+        assert!(
+            result.integrity_pct() < 100,
+            "a fix that failed was dropped from the score: integrity {}% with issue weight {} of {}",
+            result.integrity_pct(),
+            result.issue_weight,
+            result.total_weight
+        );
+    }
+
+    /// INT-376: when the integrity tables cannot be made nothing was measured, so the scan must
+    /// not answer 100. Written on the Debug text of the answer so it holds for the tuple of
+    /// today and for the Option that replaces it.
+    #[test]
+    fn int376_quick_scan_is_not_100_when_the_tables_cannot_be_made() {
+        let (ctx, root) = stand_in("int376-tables");
+        ctx.runtime
+            .db
+            .execute_batch("DROP TABLE pending_fixes; CREATE VIEW pending_fixes AS SELECT 1 AS id;")
+            .unwrap();
+        assert!(
+            ensure_tables(&ctx).is_err(),
+            "setup: ensure_tables must fail on a view"
+        );
+        let answer = format!("{:?}", quick_scan(&ctx));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            !answer.contains("100"),
+            "quick_scan answered {answer} with no integrity tables; that is a number nothing measured"
+        );
+    }
 }
