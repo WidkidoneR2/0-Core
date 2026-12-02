@@ -32,44 +32,19 @@ pub fn dispatch(cmd: Command, ctx: &AppContext) -> CoreResult<()> {
         }
         Command::Fingerprint(c) => crate::domains::fingerprint::run(c),
         Command::Version => {
-            let intel_ver: String = ctx.runtime.db.query_row(
-                "SELECT value FROM domain_state WHERE domain = 'core' AND key = 'intelligence_version'",
-                [], |r| r.get(0)
-            ).unwrap_or_else(|_| "v18".to_string());
-            let intel_name: String = ctx.runtime.db.query_row(
-                "SELECT value FROM domain_state WHERE domain = 'core' AND key = 'intelligence_name'",
-                [], |r| r.get(0)
-            ).unwrap_or_else(|_| "Synthesis Engine".to_string());
             println!(
-                "{} {}  ·  intelligence {} ({})",
+                "{} {}",
                 "core".bright_cyan().bold(),
-                env!("CARGO_PKG_VERSION").dimmed(),
-                intel_ver.bright_green(),
-                intel_name.dimmed()
+                env!("CARGO_PKG_VERSION").dimmed()
             );
-            // INT-310: extended version info
-            let fact_count: i64 = ctx
-                .runtime
-                .db
-                .query_row("SELECT COUNT(*) FROM friday_knowledge", [], |r| r.get(0))
-                .unwrap_or(0);
-            let pattern_count: i64 = ctx
-                .runtime
-                .db
-                .query_row("SELECT COUNT(*) FROM friday_patterns", [], |r| r.get(0))
-                .unwrap_or(0);
             // INT-247: the version has ONE owner, meta/VERSION, read through paths::read_version().
             // This used to query a domain_state key that state.db has never held, so every run
             // printed an invented 13.0.0. An unreadable version prints ?, never a number.
             let version = zero_core::paths::read_version().unwrap_or_else(|| "?".to_string());
             println!("  {} {}", "Project 0:".dimmed(), version.bright_cyan());
-            println!(
-                "  {} {} facts · {} patterns",
-                "Friday:".dimmed(),
-                fact_count,
-                pattern_count
-            );
             println!("{}", "0-Core -- single orchestrator binary".dimmed());
+            // INT-375: Friday's lines come last, only when Friday's tables are readable.
+            optional_friday(|| crate::domains::friday::version_section(ctx));
             Ok(())
         }
 

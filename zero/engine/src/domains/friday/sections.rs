@@ -92,6 +92,63 @@ pub fn status_section(ctx: &AppContext) {
     print!("{}", status_text(ctx));
 }
 
+/// The intelligence line stored in domain_state, if both parts are there. No default is
+/// invented: an absent key prints no line.
+fn stored_intelligence(db: &Connection) -> Option<(String, String)> {
+    let read = |key: &str| -> Option<String> {
+        db.query_row(
+            "SELECT value FROM domain_state WHERE domain = 'core' AND key = ?1",
+            rusqlite::params![key],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    Some((read("intelligence_version")?, read("intelligence_name")?))
+}
+
+/// The intelligence and Friday lines of core version. Pure; each part is optional.
+pub fn compose_version_section(
+    intelligence: Option<(String, String)>,
+    counts: Option<(i64, i64)>,
+) -> String {
+    let mut out = String::new();
+    if let Some((version, name)) = intelligence {
+        out.push_str(&format!(
+            "  {} {} ({})\n",
+            "intelligence".dimmed(),
+            version.bright_green(),
+            name.dimmed()
+        ));
+    }
+    if let Some((facts, patterns)) = counts {
+        out.push_str(&format!(
+            "  {} {} facts \u{b7} {} patterns\n",
+            "Friday:".dimmed(),
+            facts,
+            patterns
+        ));
+    }
+    out
+}
+
+/// Friday's lines for core version: empty unless what they print is readable.
+fn version_text(ctx: &AppContext) -> String {
+    let db = &ctx.runtime.db;
+    let counts = match (
+        count(db, "SELECT COUNT(*) FROM friday_knowledge"),
+        count(db, "SELECT COUNT(*) FROM friday_patterns"),
+    ) {
+        (Some(facts), Some(patterns)) => Some((facts, patterns)),
+        _ => None,
+    };
+    compose_version_section(stored_intelligence(db), counts)
+}
+
+/// core version, Friday's part. Called only inside optional_friday.
+pub fn version_section(ctx: &AppContext) {
+    print!("{}", version_text(ctx));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +241,48 @@ mod tests {
         assert!(text.contains("disk is filling (80%)"), "{text}");
         assert!(!text.contains("all quiet"), "{text}");
         assert!(!text.contains("contradiction"), "{text}");
+    }
+
+    #[test]
+    fn version_prints_nothing_when_nothing_is_readable() {
+        let ctx = scratch_ctx();
+        assert_eq!(version_text(&ctx), "");
+    }
+
+    #[test]
+    fn version_prints_the_counts_when_both_tables_are_readable() {
+        let ctx = scratch_ctx();
+        ctx.runtime
+            .db
+            .execute_batch(
+                "CREATE TABLE friday_knowledge (id INTEGER);
+                 CREATE TABLE friday_patterns (id INTEGER);
+                 INSERT INTO friday_knowledge VALUES (1), (2), (3);
+                 INSERT INTO friday_patterns VALUES (1), (2);",
+            )
+            .unwrap();
+        let text = plain(&version_text(&ctx));
+        assert_eq!(text, "  Friday: 3 facts \u{b7} 2 patterns\n");
+    }
+
+    #[test]
+    fn version_invents_no_intelligence_line() {
+        let ctx = scratch_ctx();
+        ctx.runtime
+            .db
+            .execute_batch(
+                "CREATE TABLE domain_state (domain TEXT, key TEXT, value TEXT, updated_at INTEGER);
+                 INSERT INTO domain_state VALUES ('core', 'intelligence_version', 'v9', 0);",
+            )
+            .unwrap();
+        // One part stored is not enough: no default fills the other.
+        assert_eq!(plain(&version_text(&ctx)), "");
+        ctx.runtime
+            .db
+            .execute_batch(
+                "INSERT INTO domain_state VALUES ('core', 'intelligence_name', 'Engine', 0);",
+            )
+            .unwrap();
+        assert_eq!(plain(&version_text(&ctx)), "  intelligence v9 (Engine)\n");
     }
 }

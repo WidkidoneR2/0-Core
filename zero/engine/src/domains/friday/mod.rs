@@ -10,7 +10,7 @@ use crate::app::context::AppContext;
 use crate::errors::CoreResult;
 use colored::*;
 use rusqlite::params;
-pub use sections::status_section;
+pub use sections::{status_section, version_section};
 /// Create all Friday tables
 static CREATE_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS friday_observations (

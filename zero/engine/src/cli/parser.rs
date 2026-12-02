@@ -2,7 +2,7 @@ use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(name = "core")]
-#[command(version = env!("CARGO_PKG_VERSION"), long_version = concat!(env!("CARGO_PKG_VERSION"), "  ·  intelligence v53"))]
+#[command(version = env!("CARGO_PKG_VERSION"), long_version = env!("CARGO_PKG_VERSION"))]
 #[command(about = "0-Core \u{2014} single orchestrator binary")]
 pub struct Cli {
     #[command(subcommand)]
@@ -1993,4 +1993,18 @@ pub enum FingerprintCommands {
     Show,
     /// Record the live fingerprint as the expected one -- refuses if any input is missing
     Record,
+}
+
+#[cfg(test)]
+mod int375_version_tests {
+    use super::Cli;
+    use clap::CommandFactory;
+
+    /// INT-375: core --version and the version text agree and carry only the package version.
+    #[test]
+    fn the_long_version_is_the_package_version() {
+        let cmd = Cli::command();
+        assert_eq!(cmd.get_version(), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(cmd.get_long_version(), Some(env!("CARGO_PKG_VERSION")));
+    }
 }
