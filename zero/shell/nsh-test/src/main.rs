@@ -100,7 +100,7 @@ struct Case {
 fn worker_count_from(raw: Option<&str>, cpus: usize, n_cases: usize) -> usize {
     let want = match raw {
         Some(s) => s.parse::<usize>().unwrap_or(1).max(1),
-        None => cpus.min(8).max(1),
+        None => cpus.clamp(1, 8),
     };
     want.min(n_cases.max(1))
 }
@@ -121,6 +121,7 @@ fn wait_group_lock(group: &'static str) -> std::sync::MutexGuard<'static, ()> {
     }
 }
 
+#[cfg(test)]
 fn with_wait_group(mut case: Case, group: &'static str) -> Case {
     case.wait_group = Some(group);
     case
@@ -183,7 +184,7 @@ fn run_one(case: Case) -> TestResult {
 
 fn run_cases(cases: Vec<Case>) -> Vec<TestResult> {
     let jobs = worker_count(cases.len());
-    println!("  workers: {}", jobs);
+    println!("  workers: {jobs}");
     run_cases_with(cases, jobs)
 }
 
@@ -1801,66 +1802,65 @@ fn all_tests() -> Vec<Case> {
     // on the real filesystem. If the law ever breaks, the probe is found, removed, and the case
     // fails loudly. The session directory it creates is removed whatever happens.
     results.push(repo_test(
-            "devshell_write_inside_never_reaches_host",
-            Category::Regression,
-            "devshell lives in the shell scripts directory and needs the checkout",
-            || {
-                let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
-                let script = format!("{}/0-core/zero/scripts/devshell", home);
-                let probe = format!("{}/.nsh-test-devshell-probe", home);
-                let _ = std::fs::remove_file(&probe);
-                let out = std::process::Command::new("bash")
+        "devshell_write_inside_never_reaches_host",
+        Category::Regression,
+        "devshell lives in the shell scripts directory and needs the checkout",
+        || {
+            let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
+            let script = format!("{}/0-core/zero/scripts/devshell", home);
+            let probe = format!("{}/.nsh-test-devshell-probe", home);
+            let _ = std::fs::remove_file(&probe);
+            let out = std::process::Command::new("bash")
+                .arg(&script)
+                .args([
+                    "/bin/sh",
+                    "-c",
+                    "touch ~/.nsh-test-devshell-probe; echo INSIDE-$(hostname)",
+                ])
+                .output()
+                .map_err(|e| format!("could not run devshell: {e}"))?;
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            if let Some(line) = stdout
+                .lines()
+                .find(|l| l.trim_start().starts_with("upper: "))
+            {
+                let dir = line.trim_start().trim_start_matches("upper: ").trim();
+                // The sessions directory is ASKED OF DEVSHELL ITSELF (INT-257): one definition,
+                // never a path hardcoded here to drift from the script's.
+                let sessions = std::process::Command::new("bash")
                     .arg(&script)
-                    .args([
-                        "/bin/sh",
-                        "-c",
-                        "touch ~/.nsh-test-devshell-probe; echo INSIDE-$(hostname)",
-                    ])
+                    .arg("--where")
                     .output()
-                    .map_err(|e| format!("could not run devshell: {e}"))?;
-                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-                if let Some(line) = stdout
-                    .lines()
-                    .find(|l| l.trim_start().starts_with("upper: "))
-                {
-                    let dir = line.trim_start().trim_start_matches("upper: ").trim();
-                    // The sessions directory is ASKED OF DEVSHELL ITSELF (INT-257): one definition,
-                    // never a path hardcoded here to drift from the script's.
-                    let sessions = std::process::Command::new("bash")
-                        .arg(&script)
-                        .arg("--where")
-                        .output()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                        .unwrap_or_default();
-                    if !sessions.is_empty() && dir.starts_with(&format!("{}/", sessions)) {
-                        // rm -rf, not remove_dir_all: overlayfs leaves a mode-000 work dir that
-                        // remove_dir_all cannot read, and the session would silently stay behind.
-                        let _ = std::process::Command::new("rm").args(["-rf", dir]).status();
-                    }
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default();
+                if !sessions.is_empty() && dir.starts_with(&format!("{}/", sessions)) {
+                    // rm -rf, not remove_dir_all: overlayfs leaves a mode-000 work dir that
+                    // remove_dir_all cannot read, and the session would silently stay behind.
+                    let _ = std::process::Command::new("rm").args(["-rf", dir]).status();
                 }
-                if !out.status.success() {
-                    return Err(format!(
-                        "devshell exited {:?}: {}",
-                        out.status.code(),
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    ));
-                }
-                if !stdout.contains("INSIDE-devshell") {
-                    return Err(format!(
-                        "the command did not run inside the devshell: {}",
-                        stdout.trim()
-                    ));
-                }
-                if std::path::Path::new(&probe).exists() {
-                    let _ = std::fs::remove_file(&probe);
-                    return Err(
-                        "LAW 1 BROKEN: a file written inside the devshell exists on the host"
-                            .into(),
-                    );
-                }
-                Ok(())
-            },
-        ));
+            }
+            if !out.status.success() {
+                return Err(format!(
+                    "devshell exited {:?}: {}",
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            if !stdout.contains("INSIDE-devshell") {
+                return Err(format!(
+                    "the command did not run inside the devshell: {}",
+                    stdout.trim()
+                ));
+            }
+            if std::path::Path::new(&probe).exists() {
+                let _ = std::fs::remove_file(&probe);
+                return Err(
+                    "LAW 1 BROKEN: a file written inside the devshell exists on the host".into(),
+                );
+            }
+            Ok(())
+        },
+    ));
     // INT-257, THE CLASS: nothing the sandbox can reach is writable-and-persistent, or connectable.
     // Asked from INSIDE a real session for every path, not a list of the famous ones:
     //   mounts   every mount not shadowed by a later one is read-only, or dies with the session
@@ -1870,13 +1870,13 @@ fn all_tests() -> Vec<Case> {
     //   sockets  every socket file in the tree, /proc and /sys aside, REFUSES a connection.
     // The launch probe checks the worst holes on every launch; this checks the whole class.
     results.push(repo_test(
-            "devshell_class_nothing_writable_or_connectable",
-            Category::Regression,
-            "devshell lives in the shell scripts directory and needs the checkout",
-            || {
-                let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
-                let script = format!("{}/0-core/zero/scripts/devshell", home);
-                let inside = r##"import os, socket, stat
+        "devshell_class_nothing_writable_or_connectable",
+        Category::Regression,
+        "devshell lives in the shell scripts directory and needs the checkout",
+        || {
+            let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
+            let script = format!("{}/0-core/zero/scripts/devshell", home);
+            let inside = r##"import os, socket, stat
 holes = []
 mounts = []
 with open('/proc/self/mountinfo') as f:
@@ -1928,51 +1928,51 @@ print('CLASS host=%s mounts=%d sockets=%d' % (socket.gethostname(), checked, soc
 for h in holes:
     print(h)
 print('CLASS-DONE')"##;
-                let out = std::process::Command::new("bash")
+            let out = std::process::Command::new("bash")
+                .arg(&script)
+                .args(["python3", "-c", inside])
+                .output()
+                .map_err(|e| format!("could not run devshell: {e}"))?;
+            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+            if let Some(line) = stdout
+                .lines()
+                .find(|l| l.trim_start().starts_with("upper: "))
+            {
+                let dir = line.trim_start().trim_start_matches("upper: ").trim();
+                let sessions = std::process::Command::new("bash")
                     .arg(&script)
-                    .args(["python3", "-c", inside])
+                    .arg("--where")
                     .output()
-                    .map_err(|e| format!("could not run devshell: {e}"))?;
-                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-                if let Some(line) = stdout
-                    .lines()
-                    .find(|l| l.trim_start().starts_with("upper: "))
-                {
-                    let dir = line.trim_start().trim_start_matches("upper: ").trim();
-                    let sessions = std::process::Command::new("bash")
-                        .arg(&script)
-                        .arg("--where")
-                        .output()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                        .unwrap_or_default();
-                    if !sessions.is_empty() && dir.starts_with(&format!("{}/", sessions)) {
-                        let _ = std::process::Command::new("rm").args(["-rf", dir]).status();
-                    }
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default();
+                if !sessions.is_empty() && dir.starts_with(&format!("{}/", sessions)) {
+                    let _ = std::process::Command::new("rm").args(["-rf", dir]).status();
                 }
-                if !out.status.success() {
-                    return Err(format!(
-                        "devshell exited {:?}: {}",
-                        out.status.code(),
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    ));
-                }
-                if !stdout.contains("CLASS-DONE") || !stdout.contains("host=devshell") {
-                    return Err(format!(
-                        "the class walk did not complete inside the devshell: {}",
-                        stdout.trim()
-                    ));
-                }
-                let holes: Vec<&str> = stdout.lines().filter(|l| l.starts_with("HOLE ")).collect();
-                if !holes.is_empty() {
-                    return Err(format!(
-                        "LAW BROKEN, {} hole(s): {}",
-                        holes.len(),
-                        holes.join("; ")
-                    ));
-                }
-                Ok(())
-            },
-        ));
+            }
+            if !out.status.success() {
+                return Err(format!(
+                    "devshell exited {:?}: {}",
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            if !stdout.contains("CLASS-DONE") || !stdout.contains("host=devshell") {
+                return Err(format!(
+                    "the class walk did not complete inside the devshell: {}",
+                    stdout.trim()
+                ));
+            }
+            let holes: Vec<&str> = stdout.lines().filter(|l| l.starts_with("HOLE ")).collect();
+            if !holes.is_empty() {
+                return Err(format!(
+                    "LAW BROKEN, {} hole(s): {}",
+                    holes.len(),
+                    holes.join("; ")
+                ));
+            }
+            Ok(())
+        },
+    ));
     // INT-259: --live skips zero/intents (and the changelog and generated docs).
     // Stage 4 removed the complete/ and cancelled files this case used to find, so the
     // contrast is a fixture: one hit under zero/intents, one hit in code. The filter
@@ -8420,9 +8420,9 @@ mod nsh_test_source_warning_tests {
 
 #[cfg(test)]
 mod int374_g1_tests {
-    /// INT-374 G1: lock the registered case names and refuse a /tmp path
-    /// used by more than one named case. These tests read the source; they
-    /// do not run the 325-case binary.
+    // INT-374 G1: lock the registered case names and refuse a /tmp path
+    // used by more than one named case. These tests read the source; they
+    // do not run the 325-case binary.
 
     const SOURCE: &str = include_str!("main.rs");
     const LOCKED_NAMES: &str = include_str!("case-names.txt");
