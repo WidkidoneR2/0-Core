@@ -395,7 +395,8 @@ pub fn run(ctx: &AppContext) -> CoreResult<Vec<CheckResult>> {
         }
     };
 
-    // Run integrity quick scan (safe auto-fixes only)
+    // Run the integrity scan. The one auto-fix it can apply is the state.db WAL pragma; it also
+    // logs what it finds and records proposals. Registry drift is a proposal, never applied here.
     // INT-376: None means the integrity tables could not be made, so nothing was measured.
     let scan = crate::domains::integrity::quick_scan(ctx);
     let integrity_pct: Option<u32> = scan.map(|(pct, _, _, _)| pct);
@@ -558,23 +559,8 @@ pub fn run(ctx: &AppContext) -> CoreResult<Vec<CheckResult>> {
                 format!("{}%", pct).bright_red()
             };
             println!("  {}  Alignment: {}", "🧭".normal(), colored);
-            {
-                let iv: String = ctx.runtime.db.query_row(
-            "SELECT value FROM domain_state WHERE domain = 'core' AND key = 'intelligence_version'",
-            [], |r| r.get(0)
-        ).unwrap_or_else(|_| "v18".to_string());
-                let iname: String = ctx.runtime.db.query_row(
-            "SELECT value FROM domain_state WHERE domain = 'core' AND key = 'intelligence_name'",
-            [], |r| r.get(0)
-        ).unwrap_or_else(|_| "Synthesis Engine".to_string());
-                println!(
-                    "  {}  Intelligence: {} {} {}",
-                    "🧠".normal(),
-                    iv.bright_cyan(),
-                    "—".dimmed(),
-                    iname.dimmed()
-                );
-            }
+            // INT-376: the stored intelligence line is gone. It read two domain_state keys
+            // that nothing in the tree writes and printed v18 and Synthesis Engine when they were absent.
         }
     }
     // INT-207 L1 — Engine coordination status inline
