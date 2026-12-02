@@ -3,7 +3,7 @@ id: 374
 date: 2026-12-02
 type: fix
 title: "nsh-test runs its 325 cases one after another so the doors nsh-test door takes about 150 seconds, and the suite must run them on a bounded worker pool with the same cases, the same assertions, and per-case isolation"
-status: planned
+status: in-progress
 tags: [nsh-test, novashell]
 depends_on: []
 format: 3
@@ -112,7 +112,7 @@ speedup: the nsh-test binary parallels by default.
   complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests in nsh-test src/main.rs, and
+- [x] G1 red first: tests in nsh-test src/main.rs, and
       nothing else changes. A committed list of the
       325 case names (a source scan, so it does not
       run the suite) matches main. The test that no
@@ -122,9 +122,9 @@ speedup: the nsh-test binary parallels by default.
       ask: the shared-path test fails on main,
       the name list matches, and nothing else
       changes
-      ruling:
-      evidence:
-- [ ] G2 the fix: the contract above, plus unit tests
+      ruling: confirmed on int-374 3edbc396
+      evidence: 3edbc396 adds 325 lines in case-names.txt and 317 lines to nsh-test main.rs and removes none, no production change; blobs main.rs 2fcb46ac and case-names.txt c7531ec6; the two new tests read the source and do not run the suite; on the box with 1.88.0 the name list test passes with 325 names and int374_tmp_paths_are_not_shared_across_cases fails with the message /tmp/nsh_t1.txt is used by more than one case: ls_pipe_grep_tmp, cat_reads_file; a scratch edit that dropped the tilde_basic registration made the name list test fail with registered 324 cases, committed list has 325; novashell 389 passed, nsh-test 7 passed 1 failed
+- [x] G2 the fix: the contract above, plus unit tests
       that need the new helpers: NSH_TEST_JOBS=1 is
       serial, an unset value is at most eight, a
       synthetic Failed case stays Failed on the pool,
@@ -136,9 +136,9 @@ speedup: the nsh-test binary parallels by default.
       ask: the pool is in, the case set and
       assertions are unchanged, and nothing
       else moved
-      ruling:
-      evidence:
-- [ ] G3 box proof: a scratch nsh whose safety_guard
+      ruling: confirmed on int-374 06e19078, with the follow-up 46485830
+      evidence: 06e19078 changes only nsh-test main.rs, 530 added 116 removed, blob 78effc8b: NSH_TEST_JOBS sets the workers, default at most eight, the two INT-257 devshell cases share a wait group applied by name, the fixture home is built once, cat_reads_file uses /tmp/nsh_t1_cat.txt, and a panic in a case becomes a Failed result because the first prototype let a panic kill a worker and Eric fixed that before the commit; 13 new unit tests; case-names.txt unchanged, so the 325 names and their order equal main; 46485830 changes only main.rs, 111 added 111 removed and 4 and 4 with whitespace ignored, blob 599a9d74: it clears three clippy warnings G2 added (a manual clamp, a helper only tests use, an uninlined format) and the rustfmt hunks, so clippy shows 202 nsh-test warnings as on main and rustfmt check shows 0 hunks; cargo test -p novashell -p nsh-test gives novashell 389 passed and nsh-test 21 passed 0 failed on the box, on Cursor and on the laptop; box full run with TERM xterm-256color: 298 of 325 passed, the same 27 setup failures as serial, serial about 160s, eight workers about 20 to 23s; one of six eight-worker runs on the final code saw repl_277_g5_ctrl_c_ends_the_foreground_child_not_the_shell time out at 20s and it passed in the other five, so it goes on the findings list as a timing sensitivity and is not a gate change
+- [x] G3 box proof: a scratch nsh whose safety_guard
       check returns None is run through the pool
       (NSH_TEST_JOBS=8).
       dashc_reaches_the_safety_guard fails, and every
@@ -148,17 +148,17 @@ speedup: the nsh-test binary parallels by default.
       part of doors.
       ask: a broken nsh still fails the
       affected cases on the pool
-      ruling:
-      evidence:
-- [ ] G4 laptop: nsh-test unit tests, doors and d as
+      ruling: confirmed on the box on 06e19078, no commit
+      evidence: with safety_guard check forced to return None in a scratch copy, the pool at eight workers passed 287 of 325 against 298 of 325 for the good nsh; exactly 11 cases flipped from pass to fail and nothing else: dashc_guard_sees_every_command_in_a_brace_group, dashc_guard_sees_every_stage_of_a_pipeline, dashc_guard_sees_inside_groups_and_loops, dashc_never_reaches_sudo, dashc_reaches_the_safety_guard, repl_195_bare_command_word_still_reaches_the_safety_guard, repl_195_quoted_command_word_reaches_the_safety_guard, repl_196_a_declined_construct_is_still_guarded, repl_197_alias_expansion_reaches_the_safety_guard, repl_197_an_alias_expanding_to_a_gated_command_is_gated, repl_segment_after_and_reaches_the_guard; so the pool leaks no state between cases and the suite keeps its sensitivity; the mutation was in a scratch copy and the tree stayed clean; notes in /workspace/0-core-notes/int374/g3 on the box
+- [x] G4 laptop: nsh-test unit tests, doors and d as
       on main. The nsh-test door wall is reported. The
       pass/fail set matches that machine's main run.
       No live state.db repair. rustc on the laptop is
       1.99.1; the box numbers are not a laptop
       guarantee.
       ask: the laptop agrees
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 46485830
+      evidence: on the laptop at 46485830 with HEAD checked against origin: cargo test -p novashell -p nsh-test gave novashell 389 passed and nsh-test 21 passed 0 failed; doors passed 4 of 4 with the nsh-test door at 28.0s, 30.8s on the earlier run at 06e19078, against about 150s before this intent; d showed HEALTHY 100 percent 27 of 27 with the ledger valid and the tree clean; the doors nsh-test door passing is the laptop pass/fail comparison; no live state.db repair
 
 ## Job order
 Jobs run on branch int-374 only. Agents never push to
