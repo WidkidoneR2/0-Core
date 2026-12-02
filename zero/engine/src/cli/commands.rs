@@ -260,9 +260,7 @@ pub enum DecisionCommand {
 
 #[derive(Debug)]
 pub enum DoctorCommand {
-    Run {
-        preflight: bool,
-    },
+    Run,
     Aliases {
         subcmd: Option<String>,
     },

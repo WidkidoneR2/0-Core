@@ -156,7 +156,7 @@ pub fn parse() -> Command {
             PluginCommands::Status { name } => PluginCommand::Status { name },
         }),
         Commands::Doctor { command } => Command::Doctor(match command {
-            DoctorCommands::Run { preflight } => DoctorCommand::Run { preflight },
+            DoctorCommands::Run => DoctorCommand::Run,
             DoctorCommands::Aliases { subcmd } => DoctorCommand::Aliases { subcmd },
             DoctorCommands::Entropy {
                 baseline,

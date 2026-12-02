@@ -580,10 +580,7 @@ pub enum FridayMapCommand {
 #[derive(Subcommand)]
 pub enum DoctorCommands {
     /// Run full health check
-    Run {
-        #[arg(long)]
-        preflight: bool,
-    },
+    Run,
     /// Audit aliases
     Aliases { subcmd: Option<String> },
     /// Check configuration entropy/drift

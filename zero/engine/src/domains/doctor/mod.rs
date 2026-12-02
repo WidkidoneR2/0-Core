@@ -281,9 +281,30 @@ pub(crate) fn health_percent(passed: u32, determinable: u32, critical_broken: bo
     Some(if critical_broken { raw.min(50) } else { raw })
 }
 
+/// INT-376: how many judging checks failed. Info-tier checks measure truly but never judge,
+/// so they cannot count, the same rule `verdict` applies. Warn, Unknown and Blocked are not
+/// failures here: they say a check was not clean, not that it failed.
+pub fn failed_count(checks: &[CheckResult]) -> usize {
+    checks
+        .iter()
+        .filter(|c| c.tier != Tier::Info && c.status == Status::Fail)
+        .count()
+}
+
+/// INT-376: the exit status of `core doctor run`, from the checks alone. 1 when at least one
+/// judging check Failed, else 0. A pure function so a test can state the rule without a
+/// process: the doctor used to exit 0 whatever it found.
+pub fn exit_code(checks: &[CheckResult]) -> i32 {
+    if failed_count(checks) > 0 {
+        1
+    } else {
+        0
+    }
+}
+
 /// Runs the checks, prints the report and returns the results, so the dispatcher can
 /// hand them to Friday (INT-368). Health, the cache and the event are written here.
-pub fn run(ctx: &AppContext, _preflight: bool) -> CoreResult<Vec<CheckResult>> {
+pub fn run(ctx: &AppContext) -> CoreResult<Vec<CheckResult>> {
     ctx.capabilities.require(
         "doctor",
         &[
@@ -2023,4 +2044,61 @@ fn from_engine() -> Vec<CheckResult> {
         });
     }
     out
+}
+
+/// INT-376: what `core doctor run` exits with, decided from the checks alone.
+#[cfg(test)]
+mod exit_code_tests {
+    use super::{exit_code, failed_count, CheckResult, Status, Tier};
+
+    fn check(status: Status, tier: Tier) -> CheckResult {
+        CheckResult {
+            section: "System".to_string(),
+            id: "t".to_string(),
+            name: "t".to_string(),
+            status,
+            tier,
+            message: String::new(),
+            fix: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_judging_check_exits_1_in_every_tier() {
+        for tier in [Tier::Critical, Tier::System, Tier::User] {
+            let checks = [check(Status::Pass, tier), check(Status::Fail, tier)];
+            assert_eq!(exit_code(&checks), 1, "{tier:?}");
+            assert_eq!(failed_count(&checks), 1, "{tier:?}");
+        }
+    }
+
+    #[test]
+    fn warn_unknown_blocked_and_pass_exit_0() {
+        let checks = [
+            check(Status::Pass, Tier::Critical),
+            check(Status::Warn, Tier::System),
+            check(Status::Unknown, Tier::Critical),
+            check(Status::Blocked, Tier::User),
+        ];
+        assert_eq!(exit_code(&checks), 0);
+        assert_eq!(failed_count(&checks), 0);
+    }
+
+    #[test]
+    fn an_info_tier_failure_never_counts_and_nothing_exits_0() {
+        assert_eq!(exit_code(&[check(Status::Fail, Tier::Info)]), 0);
+        assert_eq!(exit_code(&[]), 0);
+    }
+
+    #[test]
+    fn the_count_is_every_failed_judging_check() {
+        let checks = [
+            check(Status::Fail, Tier::Critical),
+            check(Status::Fail, Tier::System),
+            check(Status::Fail, Tier::Info),
+            check(Status::Pass, Tier::System),
+        ];
+        assert_eq!(failed_count(&checks), 2);
+        assert_eq!(exit_code(&checks), 1);
+    }
 }

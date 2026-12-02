@@ -63,13 +63,23 @@ pub fn dispatch(cmd: Command, ctx: &AppContext) -> CoreResult<()> {
                 ],
             )?;
             match c {
-                DoctorCommand::Run { preflight } => {
+                DoctorCommand::Run => {
                     // INT-368: health, the report, the cache and the event are decided and
                     // written first; Friday's section follows and cannot change them.
-                    let checks = crate::domains::doctor::run(ctx, preflight)?;
+                    let checks = crate::domains::doctor::run(ctx)?;
                     optional_friday(|| {
                         crate::domains::friday::after_doctor::after_doctor(ctx, &checks)
                     });
+                    // INT-376: the exit comes from the checks, after Friday's step, so Friday
+                    // cannot change it. The report is already printed in full, so the error
+                    // is Reported: non-zero exit and a CommandFailed event, no second line
+                    // (main prefixes the command name to the event text).
+                    if crate::domains::doctor::exit_code(&checks) != 0 {
+                        return Err(crate::errors::CoreError::Reported(format!(
+                            "{} check(s) failed",
+                            crate::domains::doctor::failed_count(&checks)
+                        )));
+                    }
                     Ok(())
                 }
                 DoctorCommand::Aliases { subcmd } => {
