@@ -95,7 +95,7 @@ name = "Rust Docs"
 section = "\U0001F33F Git & Code"
 tier = "user"
 probe = "rust_docs"
-severities = ["pass", "warn"]
+severities = ["pass", "warn", "fail"]
 recovery = "See them: cargo doc -p core --no-deps"
 
 [[check]]

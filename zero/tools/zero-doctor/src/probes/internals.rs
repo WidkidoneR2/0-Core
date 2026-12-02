@@ -110,10 +110,12 @@ pub fn friday() -> Measurement {
     }
 }
 
-/// `cargo doc` emits no warnings.
+/// `cargo doc` builds and emits no warnings.
 ///
 /// Bounded at 3 seconds by a worker thread, so a stuck or locked cargo yields `unknown` rather
-/// than hanging the doctor. Warnings here are cosmetic, so they warn and never fail.
+/// than hanging the doctor. Warnings here are cosmetic, so they warn. A `cargo doc` that exits
+/// non-zero did not build the docs, so it fails (INT-376): it used to read as "clean" because
+/// the failure prints no warning summary line.
 ///
 /// ⭐ PARSE RUSTDOC'S OWN SUMMARY LINE, DO NOT COUNT "warning:" LINES. The summary is itself a
 /// line containing the word, so counting would double-count -- confirmed by INT-151 calibration.
@@ -136,20 +138,36 @@ pub fn rust_docs() -> Measurement {
     match rx.recv_timeout(std::time::Duration::from_secs(3)) {
         Ok(Ok(output)) => {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            // No summary line means clean docs: rustdoc emits none when there is nothing to say.
-            let warns: u32 = stderr
-                .lines()
-                .find(|l| l.contains("generated") && l.contains("warning"))
-                .and_then(|l| l.split_whitespace().find_map(|w| w.parse::<u32>().ok()))
-                .unwrap_or(0);
-            if warns == 0 {
-                Measurement::pass("cargo doc clean, 0 warnings")
-            } else {
-                Measurement::warn(format!("{} rustdoc warning(s)", warns))
-            }
+            docs_measurement(output.status.success(), &stderr)
         }
         // Timed out, or cargo could not be spawned. Neither is a statement about the docs.
         _ => Measurement::unknown("docs not checked (cargo busy or unavailable)"),
+    }
+}
+
+/// What a finished `cargo doc` says about the docs, from its exit status and its stderr.
+/// Pure, so a test can state the rule without running cargo.
+///
+/// A non-zero exit is a failure whatever stderr holds. On success, no summary line means
+/// clean docs: rustdoc emits none when there is nothing to say.
+pub(crate) fn docs_measurement(succeeded: bool, stderr: &str) -> Measurement {
+    if !succeeded {
+        let why = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("error"))
+            .unwrap_or("no error line on stderr");
+        return Measurement::fail(format!("cargo doc failed: {why}"));
+    }
+    let warns: u32 = stderr
+        .lines()
+        .find(|l| l.contains("generated") && l.contains("warning"))
+        .and_then(|l| l.split_whitespace().find_map(|w| w.parse::<u32>().ok()))
+        .unwrap_or(0);
+    if warns == 0 {
+        Measurement::pass("cargo doc clean, 0 warnings")
+    } else {
+        Measurement::warn(format!("{} rustdoc warning(s)", warns))
     }
 }
 
@@ -350,5 +368,24 @@ mod tests {
             severities.contains("\"fail\""),
             "checks.toml declares {severities} for rust_docs, so a failed cargo doc would be reported as unknown"
         );
+    }
+
+    #[test]
+    fn a_failed_cargo_doc_is_a_failure_not_clean() {
+        let m = docs_measurement(false, "error: manifest path `x` does not exist\n");
+        assert_eq!(m.status, Status::Fail);
+        assert!(m.message.contains("manifest path"), "{}", m.message);
+        let m = docs_measurement(false, "");
+        assert_eq!(m.status, Status::Fail);
+        assert!(m.message.contains("no error line"), "{}", m.message);
+    }
+
+    #[test]
+    fn a_successful_cargo_doc_is_clean_or_warns_by_its_summary_line() {
+        assert_eq!(docs_measurement(true, "").status, Status::Pass);
+        let two = "warning: `core` (lib doc) generated 2 warnings\n";
+        let m = docs_measurement(true, two);
+        assert_eq!(m.status, Status::Warn);
+        assert!(m.message.starts_with("2 "), "{}", m.message);
     }
 }
