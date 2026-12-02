@@ -3,7 +3,7 @@ id: 377
 date: 2026-12-02
 type: fix
 title: "nsh re-reads the status of the command it just ran from a cache file that every shell and test shares, so another writer can turn a failure into 0 and a record test fails on some runs, so the engine must keep the status the executor reported"
-status: planned
+status: in-progress
 tags: [novashell, nsh, tests]
 depends_on: []
 format: 3
@@ -160,7 +160,7 @@ used by prompt.rs, intent_tui.rs and core_integration.rs.
   complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests only, no production change.
+- [x] G1 red first: tests only, no production change.
       In zero/shell/novashell/src/record.rs, the two
       tests of The Solution, named
       int377_a_status_file_cannot_change_the_engine_status
@@ -173,9 +173,9 @@ used by prompt.rs, intent_tui.rs and core_integration.rs.
       the engine kept.
       ask: the red tests fail on main for the reason in
       The Problem, and nothing else changes
-      ruling:
-      evidence:
-- [ ] G2 the fix: friday_daemon_event takes the status from
+      ruling: confirmed on int-377 7dc043cc
+      evidence: Cursor job on origin/int-377 7dc043cc (parent 4e77bd50): one file, record.rs, 91 insertions and 0 deletions, blob baa3c511, main.rs unchanged; cargo test -p novashell int377 gave 0 passed and 2 failed with the expected messages (record.rs:618 observed last_exit_status_file in its body; child at record.rs:565 engine status Some(1) with success in the status file, left Some(0) right Some(1), parent at :599); the whole suite gave 389 passed and 2 failed, only those two; clippy shows only the zero-core 19 and zero-git 39 warnings of main, none in record.rs; rustfmt has no diff in record.rs; the G3 box run repeated it: the two tests failed 100 of 100 runs on 7dc043cc
+- [x] G2 the fix: friday_daemon_event takes the status from
       engine.last_exit(), same mapping, one hunk in
       main.rs. Both G1 tests go green. cargo test -p
       novashell passes 391. The record tests pass 400 of
@@ -186,9 +186,9 @@ used by prompt.rs, intent_tui.rs and core_integration.rs.
       hunks in main.rs and record.rs none, as on main.
       ask: the engine status after a command cannot be
       changed by the status file
-      ruling:
-      evidence:
-- [ ] G3 box proof: with env -i, a scratch HOME and a
+      ruling: confirmed on int-377 c9cbacfa
+      evidence: Cursor job on origin/int-377 c9cbacfa (parent 7dc043cc): one file, main.rs, 6 insertions and 11 deletions, blob 676c2532, record.rs unchanged; the two int377 tests passed; cargo test -p novashell gave 391 passed and 0 failed; record:: gave 20 of 20 clean runs of 9 passed in the Cursor run and 400 of 400 clean runs in the G3 box run with four loops rewriting the status file (33 failures in 400 on main with the same loops); on the box before the jobs, the same two diffs on 7908c34b gave 400 of 400 clean whole-suite runs against 13 failures in 1000 on main, all the one record test; clippy shows only the zero-core 19 and zero-git 39 warnings, none in main.rs; rustfmt has no diff in main.rs or record.rs
+- [x] G3 box proof: with env -i, a scratch HOME and a
       scratch ZERO_STATE_DIR, never a live one. The two
       G1 tests fail on main and pass on the branch, 100
       runs each. nsh -c 'false; echo rc=$?', 'true; echo
@@ -198,17 +198,17 @@ used by prompt.rs, intent_tui.rs and core_integration.rs.
       box gives the same result list on main and the
       branch. No commit.
       ask: nothing a user can see changed
-      ruling:
-      evidence:
-- [ ] G4 laptop: cargo test -p novashell -p nsh-test (the
+      ruling: confirmed on the box on c9cbacfa, no commit
+      evidence: box proof, no commit: fresh clone of origin/int-377 c9cbacfa with main.rs blob 676c2532 and record.rs blob baa3c511 as expected, env -i and scratch HOME, state and cache dirs; the two int377 tests passed 100 of 100 runs on the branch and failed 100 of 100 on the G1 tree 7dc043cc; nsh -c with false, true and sh -c exit 3, 100 runs each with and without a loop rewriting the status file, gave rc 1, 0 and 3 on both main and the branch, no difference; nsh-test gave 299 of 325 on both with the same 26 box-setup failures row for row; core intent validate on the branch: All 77 intents valid; cargo test -p novashell gave 391 passed 0 failed on the branch and 389 passed 0 failed on main
+- [x] G4 laptop: cargo test -p novashell -p nsh-test (the
       shell door), doors run three times, d. The flaky
       record test passes every time; d shows the same
       report; the prompt caret still turns red after a
       failed command and back after a success. No live
       state.db repair.
       ask: the laptop agrees
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on c9cbacfa
+      evidence: laptop on c9cbacfa: cargo test -p novashell -p nsh-test gave 391 passed 0 failed and 21 passed 0 failed; doors run three times gave 4 passed 0 failed each time (core, shell, nsh-test, validate); d gave HEALTHY 100 percent 27 of 27 with All 77 intents valid, same report as before; nsh -c printed rc=1 for false, rc=0 for true and rc=3 for sh -c exit 3; in the branch shell the prompt showed the red status marker 1 after false and cleared after true; the flaky record test did not fail in any laptop run; no live state.db repair
 
 ## Job order
 Jobs run on branch int-377 only. Agents never push to
