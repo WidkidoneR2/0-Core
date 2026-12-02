@@ -8241,3 +8241,320 @@ mod nsh_test_source_warning_tests {
         assert!(!text.contains("0-core"), "{text}");
     }
 }
+
+#[cfg(test)]
+mod int374_g1_tests {
+    /// INT-374 G1: lock the registered case names and refuse a /tmp path
+    /// used by more than one named case. These tests read the source; they
+    /// do not run the 325-case binary.
+
+    const SOURCE: &str = include_str!("main.rs");
+    const LOCKED_NAMES: &str = include_str!("case-names.txt");
+
+    fn all_tests_body(src: &str) -> Result<&str, String> {
+        let start = src
+            .find("fn all_tests()")
+            .ok_or_else(|| "fn all_tests() was not found".to_string())?;
+        let rest = &src[start..];
+        let end = rest
+            .find("\n    results\n}")
+            .ok_or_else(|| "the end of all_tests was not found".to_string())?;
+        Ok(&rest[..end])
+    }
+
+    /// Decode a Rust string literal. `at` points at the opening quote.
+    fn rust_string_at(src: &str, at: usize) -> Result<(String, usize), String> {
+        let bytes = src.as_bytes();
+        if at >= bytes.len() || bytes[at] != b'"' {
+            return Err("expected a string literal".into());
+        }
+        let mut i = at + 1;
+        let mut out = String::new();
+        while i < bytes.len() {
+            let c = bytes[i];
+            if c == b'\\' {
+                let nxt = *bytes.get(i + 1).ok_or("unterminated string escape")?;
+                let ch = match nxt {
+                    b'n' => '\n',
+                    b'r' => '\r',
+                    b't' => '\t',
+                    b'0' => '\0',
+                    b'\\' => '\\',
+                    b'"' => '"',
+                    b'\'' => '\'',
+                    other => {
+                        return Err(format!("unsupported string escape: \\{}", other as char));
+                    }
+                };
+                out.push(ch);
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                return Ok((out, i + 1));
+            }
+            out.push(c as char);
+            i += 1;
+        }
+        Err("unterminated string literal".into())
+    }
+
+    fn first_rust_string(src: &str) -> Result<(String, usize), String> {
+        let at = src
+            .find('"')
+            .ok_or_else(|| "no string literal found".to_string())?;
+        rust_string_at(src, at)
+    }
+
+    fn leak_stem_names(body: &str) -> Result<Vec<String>, String> {
+        let key = "for (name, payload, diverges) in [";
+        let start = body
+            .find(key)
+            .ok_or_else(|| "the leak name table was not found".to_string())?;
+        let rest = &body[start + key.len()..];
+        let end = rest
+            .find("] {")
+            .ok_or_else(|| "the leak name table has no end".to_string())?;
+        let table = &rest[..end];
+        // Only the first string of each row, which starts at the beginning of
+        // the line. A Some("...") reason on the same row is not a name.
+        let mut names = Vec::new();
+        for raw in table.lines() {
+            let t = raw.trim_start();
+            if !t.starts_with("(\"") {
+                continue;
+            }
+            let quote_at = raw.find('"').ok_or("leak row has no string")?;
+            let (name, _) = rust_string_at(raw, quote_at)?;
+            names.push(name);
+        }
+        if names.is_empty() {
+            return Err("the leak name table was empty".into());
+        }
+        Ok(names)
+    }
+
+    fn conform_lines(src: &str) -> Result<Vec<String>, String> {
+        let key = "const CONFORMANCE_CASES:";
+        let start = src
+            .find(key)
+            .ok_or_else(|| "CONFORMANCE_CASES was not found".to_string())?;
+        let rest = &src[start..];
+        let end = rest
+            .find("\n];")
+            .ok_or_else(|| "CONFORMANCE_CASES has no end".to_string())?;
+        let table = &rest[..end];
+        let mut lines = Vec::new();
+        for raw in table.lines() {
+            let t = raw.trim_start();
+            if !t.starts_with("(\"") {
+                continue;
+            }
+            let quote_at = raw.find('"').ok_or("conformance row has no string")?;
+            let (line, _) = rust_string_at(raw, quote_at)?;
+            lines.push(line);
+        }
+        if lines.is_empty() {
+            return Err("CONFORMANCE_CASES had no rows".into());
+        }
+        Ok(lines)
+    }
+
+    enum PushKind {
+        Named(String),
+        LeakLoop,
+        ConformLoop,
+    }
+
+    fn push_kind(chunk: &str) -> Result<PushKind, String> {
+        let inner = chunk
+            .strip_prefix("results.push(")
+            .ok_or("chunk is not a results.push")?
+            .trim_start();
+        if inner.starts_with("test(") || inner.starts_with("repo_test(") {
+            let after = inner
+                .split_once('(')
+                .map(|(_, r)| r.trim_start())
+                .unwrap_or("");
+            if after.starts_with('"') {
+                let (name, _) = first_rust_string(after)?;
+                return Ok(PushKind::Named(name));
+            }
+            if inner.contains("leak_{}") {
+                return Ok(PushKind::LeakLoop);
+            }
+            if inner.contains("conform_{}") {
+                return Ok(PushKind::ConformLoop);
+            }
+        }
+        Err(format!(
+            "unrecognised results.push: {}",
+            inner.chars().take(80).collect::<String>()
+        ))
+    }
+
+    fn push_chunks(body: &str) -> Vec<&str> {
+        let mut starts = Vec::new();
+        let mut search = 0;
+        while let Some(rel) = body[search..].find("results.push(") {
+            let at = search + rel;
+            starts.push(at);
+            search = at + 1;
+        }
+        let mut chunks = Vec::new();
+        for (i, &at) in starts.iter().enumerate() {
+            let end = starts.get(i + 1).copied().unwrap_or(body.len());
+            chunks.push(&body[at..end]);
+        }
+        chunks
+    }
+
+    fn registered_case_names(src: &str) -> Result<Vec<String>, String> {
+        let body = all_tests_body(src)?;
+        let leak = leak_stem_names(body)?;
+        let conform = conform_lines(src)?;
+        let mut names = Vec::new();
+        for chunk in push_chunks(body) {
+            match push_kind(chunk)? {
+                PushKind::Named(name) => names.push(name),
+                PushKind::LeakLoop => {
+                    for stem in &leak {
+                        names.push(format!("leak_{stem}"));
+                    }
+                }
+                PushKind::ConformLoop => {
+                    for line in &conform {
+                        names.push(format!("conform_{}", super::slug(line)));
+                    }
+                }
+            }
+        }
+        Ok(names)
+    }
+
+    /// Paths of the form /tmp/<name>, so a bare /tmp directory is not a hit.
+    /// A path must contain a letter or digit after /tmp/ so a comment like
+    /// /tmp/... is not treated as a file.
+    fn tmp_file_paths(text: &str) -> Vec<String> {
+        let bytes = text.as_bytes();
+        let needle = b"/tmp/";
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + needle.len() <= bytes.len() {
+            if &bytes[i..i + needle.len()] == needle {
+                let mut j = i + needle.len();
+                while j < bytes.len() {
+                    let c = bytes[j];
+                    if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-' || c == b'/'
+                    {
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let path = &text[i..j];
+                if path[5..].chars().any(|c| c.is_ascii_alphanumeric()) {
+                    out.push(path.to_string());
+                }
+                i = j;
+                continue;
+            }
+            i += 1;
+        }
+        out
+    }
+
+    fn shared_tmp_paths(src: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+        let body = all_tests_body(src)?;
+        let leak = leak_stem_names(body)?;
+        let conform = conform_lines(src)?;
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut by_path: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut add = |path: String, case: String| {
+            let entry = by_path.entry(path).or_default();
+            if !entry.contains(&case) {
+                entry.push(case);
+            }
+        };
+        for chunk in push_chunks(body) {
+            match push_kind(chunk)? {
+                PushKind::Named(name) => {
+                    let mut seen = BTreeSet::new();
+                    for path in tmp_file_paths(chunk) {
+                        if seen.insert(path.clone()) {
+                            add(path, name.clone());
+                        }
+                    }
+                }
+                PushKind::LeakLoop => {
+                    for stem in &leak {
+                        let case = format!("leak_{stem}");
+                        let mut seen = BTreeSet::new();
+                        for path in tmp_file_paths(chunk) {
+                            if seen.insert(path.clone()) {
+                                add(path, case.clone());
+                            }
+                        }
+                    }
+                }
+                PushKind::ConformLoop => {
+                    for line in &conform {
+                        let case = format!("conform_{}", super::slug(line));
+                        let mut seen = BTreeSet::new();
+                        for path in tmp_file_paths(line) {
+                            if seen.insert(path.clone()) {
+                                add(path, case.clone());
+                            }
+                        }
+                        // Shared loop body paths would race across these cases.
+                        for path in tmp_file_paths(chunk) {
+                            if seen.insert(path.clone()) {
+                                add(path, case.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(by_path
+            .into_iter()
+            .filter(|(_, names)| names.len() > 1)
+            .collect())
+    }
+
+    #[test]
+    fn int374_case_names_match_the_committed_list() {
+        let got = registered_case_names(SOURCE).expect("the case-name scan should work");
+        let locked: Vec<&str> = LOCKED_NAMES.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(
+            got.len(),
+            locked.len(),
+            "registered {} cases, committed list has {}",
+            got.len(),
+            locked.len()
+        );
+        assert_eq!(
+            got.len(),
+            325,
+            "expected 325 registered cases, got {}",
+            got.len()
+        );
+        assert_eq!(got, locked);
+    }
+
+    #[test]
+    fn int374_tmp_paths_are_not_shared_across_cases() {
+        let shared = shared_tmp_paths(SOURCE).expect("the /tmp path scan should work");
+        if shared.is_empty() {
+            return;
+        }
+        let msg = shared
+            .iter()
+            .map(|(path, names)| {
+                format!("{path} is used by more than one case: {}", names.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        panic!("{msg}");
+    }
+}
