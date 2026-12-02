@@ -24,9 +24,11 @@ fn optional_friday(step: impl FnOnce()) {
 pub fn dispatch(cmd: Command, ctx: &AppContext) -> CoreResult<()> {
     match cmd {
         Command::Status => {
-            // INT-368: Friday's reasoning is read here and handed to the Core report.
-            let observations = crate::domains::friday::reasoning::reason(ctx).unwrap_or_default();
-            crate::domains::status::run(ctx, &observations)
+            // INT-375: Core's report first and complete. Friday's lines, and the reasoning
+            // that feeds them, run after it inside optional_friday.
+            crate::domains::status::run(ctx)?;
+            optional_friday(|| crate::domains::friday::status_section(ctx));
+            Ok(())
         }
         Command::Fingerprint(c) => crate::domains::fingerprint::run(c),
         Command::Version => {
@@ -1042,5 +1044,22 @@ pub fn dispatch(cmd: Command, ctx: &AppContext) -> CoreResult<()> {
         Command::Capabilities { json, domain } => {
             crate::domains::capabilities::list(ctx, json, domain.as_deref())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::optional_friday;
+
+    #[test]
+    fn a_panicking_optional_step_does_not_propagate() {
+        optional_friday(|| panic!("optional step failed on purpose"));
+    }
+
+    #[test]
+    fn an_optional_step_that_succeeds_runs() {
+        let mut ran = false;
+        optional_friday(|| ran = true);
+        assert!(ran);
     }
 }

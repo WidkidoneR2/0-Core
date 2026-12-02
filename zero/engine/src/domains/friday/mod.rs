@@ -4,11 +4,13 @@ pub mod after_doctor;
 pub mod attention;
 pub mod events;
 pub mod reasoning;
+pub mod sections;
 pub mod types;
 use crate::app::context::AppContext;
 use crate::errors::CoreResult;
 use colored::*;
 use rusqlite::params;
+pub use sections::status_section;
 /// Create all Friday tables
 static CREATE_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS friday_observations (
