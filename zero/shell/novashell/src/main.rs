@@ -4803,17 +4803,12 @@ fn friday_daemon_event(
     last_intent: &mut Option<String>,
 ) {
     let cmd_str = base_cmd;
-    // Read exit status from cache file written above
-    let exit_code: i32 = {
-        // INT-247 Layer 3a: the second reader of the caret channel. Writer and both readers
-        // now name the same accessor, so the file has one owner instead of three spellings.
-        let status =
-            std::fs::read_to_string(zero_core::paths::last_exit_status_file()).unwrap_or_default();
-        if status.trim() == "success" {
-            0
-        } else {
-            1
-        }
+    // The caret file is written from engine.last_exit() just before this call, with this same
+    // mapping. Take the value from its source instead of re-reading the shared file.
+    let exit_code: i32 = if engine.last_exit().map(|c| c == 0).unwrap_or(true) {
+        0
+    } else {
+        1
     };
     engine.set_last_exit(Some(exit_code));
     let now_ts = std::time::SystemTime::now()
