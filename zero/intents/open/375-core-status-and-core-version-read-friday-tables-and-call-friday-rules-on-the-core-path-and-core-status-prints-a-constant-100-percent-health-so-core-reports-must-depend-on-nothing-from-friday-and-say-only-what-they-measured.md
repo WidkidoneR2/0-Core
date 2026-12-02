@@ -3,7 +3,7 @@ id: 375
 date: 2026-12-02
 type: fix
 title: "core status and core version read Friday tables and call Friday rules on the Core path, and core status prints a constant 100 percent health, so Core reports must depend on nothing from Friday and say only what they measured"
-status: planned
+status: in-progress
 tags: [core, friday, status]
 depends_on: []
 format: 3
@@ -189,7 +189,7 @@ state.db and never spawn a second core.
   complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests in zero/engine only, no
+- [x] G1 red first: tests in zero/engine only, no
       production change. Source scans in domains/mod.rs:
       status.rs has no non-comment line naming friday,
       Friday or observations; the Status and Version
@@ -207,9 +207,9 @@ state.db and never spawn a second core.
       ask: the scans fail on main for the reasons in The
       Problem, the ratchet passes, and nothing else
       changes
-      ruling:
-      evidence:
-- [ ] G2 core status: the Solution for status. status::run
+      ruling: confirmed on int-375 30035f0c
+      evidence: 30035f0c changes only zero/engine/src/domains/mod.rs, 280 added 0 removed, blob 2c466ac6, no production change; it adds the module int375_report_independence_tests with six tests that read source files and never run core or open a state.db; on the box at main 6d937ae7 plus this diff cargo test -p core int375 gave 1 passed and 5 failed: the five scans fail for the reasons in The Problem (status.rs names Friday or observations on 7 lines and holds a constant 100% on 3 lines, the Status arm names Friday outside optional_friday on 1 line, the Version arm on 3 lines, and parser.rs and the dispatcher carry an intelligence number) and the ratchet int375_friday_names_stay_inside_friday_and_the_known_readers passes; the whole crate gave 406 passed and 5 failed against 405 passed and 0 failed on main; on a scratch simulation of the fix all six passed, and five scratch mutations each failed alone for their own reason (a new friday_ name in runtime/mod.rs, a stale daemon entry, a Friday call outside optional_friday, a 100% literal in status.rs, an intelligence number in parser.rs); clippy for core 717 warnings as on main; rustfmt shows no new hunks
+- [x] G2 core status: the Solution for status. status::run
       takes no Friday input; Health reads the latest
       health_patterns row with its age or says it is not
       measured; no Integrity number; the composing
@@ -226,9 +226,9 @@ state.db and never spawn a second core.
       on the box before the commit is sent.
       ask: core status depends on nothing from Friday
       and prints only what Core measured
-      ruling:
-      evidence:
-- [ ] G3 core version: the Solution for version. The
+      ruling: confirmed on int-375 69f3169a
+      evidence: 69f3169a changes four files under zero/engine/src: domains/status.rs 287 added 130 removed blob 5d936459, domains/friday/sections.rs new with 188 lines blob eee841c7, domains/friday/mod.rs 2 added blob 0453c48c, app/dispatcher.rs 22 added 3 removed blob cf83584b; these blobs equal the patch tested on the box; status::run takes no Friday input, reads the latest health_patterns row with its age or prints not measured, prints no Integrity number, and the Status arm calls status::run then optional_friday with friday::status_section; on the box cargo test -p core gave 423 passed and 2 failed, the two being the version scans that stay red until G3, and the three status scans and the ratchet passed; clippy for core 715 warnings against 717 on main, rustfmt 0 hunks on the four touched files; binary runs on copies of scratch fixtures, all exit 0: no Friday tables gave Core text only with Health not measured here and no Memory line; seeded Friday tables gave the same Core text and then after the Recommendation Memory 3 decisions recorded, 5 knowledge facts and 1 active contradiction; a health row of 96 percent 3 hours old gave Health 96% (doctor run 3h ago) where main printed 100%; the laptop run is under G5
+- [x] G3 core version: the Solution for version. The
       Version arm prints the core version, the Project 0
       version and the tagline; the intelligence and
       Friday lines move into friday::version_section
@@ -239,9 +239,9 @@ state.db and never spawn a second core.
       G2.
       ask: core version and core --version agree and
       carry no invented number
-      ruling:
-      evidence:
-- [ ] G4 box proof: on a scratch HOME and a scratch
+      ruling: confirmed on int-375 fe3de25f
+      evidence: fe3de25f changes four files under zero/engine/src: app/dispatcher.rs 4 added 29 removed blob 13b83b02, cli/parser.rs 15 added 1 removed blob 3d8a04f8, domains/friday/mod.rs 1 added 1 removed blob 022d5f43, domains/friday/sections.rs 100 added blob 7e40bd33; these blobs equal the patch tested on the box; the Version arm prints the core version, the Project 0 version and the tagline, and friday::version_section runs inside optional_friday; on the box cargo test -p core gave 429 passed and 0 failed (main 405), cargo test -p core int375 gave 7 passed and 0 failed, clippy for core 715 warnings against 717 on main, rustfmt 0 hunks on the four touched files; binary runs on copies of scratch fixtures: core version and core --version both print core 5.6.1, core version adds Project 0 1.0.0 and the tagline, a Friday facts and patterns line follows only when the Friday tables are readable, and an intelligence line prints only when both domain_state keys are stored (with both keys added to a scratch copy it printed intelligence v9 and the scratch name); the laptop run is under G5
+- [x] G4 box proof: on a scratch HOME and a scratch
       state.db, never a live one. With reason() forced to
       panic in a scratch copy, core status exits 0 and
       prints the same Core text as without the panic
@@ -253,17 +253,17 @@ state.db and never spawn a second core.
       commit.
       ask: Friday absent, failing or panicking changes
       nothing in the Core report
-      ruling:
-      evidence:
-- [ ] G5 laptop: cargo test -p core and the shell door
+      ruling: confirmed on the box on fe3de25f, no commit
+      evidence: box tree equal to fe3de25f (git tree 6d1049bf) with scratch HOME and ZERO_STATE_DIR and copies of four scratch fixtures (no Friday tables, Friday tables seeded, a health row only, both), never a live state.db; three temporary edits, each built, run and reverted and none committed: a panic at the top of reasoning::reason, a panic in stored_intelligence (the query path of version_section) and a panic in count (the query helper shared by both Friday sections); core status, core version and core --version exited 0 in every run; with reason() panicking, core status on the seeded fixtures printed the whole Core report, equal to the run without the panic minus the Friday lines, no Friday line reached stdout, and the panic message went to stderr only; on the fixtures with no Friday tables reason() is never called and stderr stayed empty; without a panic the Core part of status is identical for no Friday tables and seeded tables and only the Friday lines after it differ; with the panic in stored_intelligence or in count, core version printed the full Core text with exit 0 and the panic on stderr; core --version never touched Friday; after the revert git diff was empty, the staged diff matched the G3 patch (sha256 affe8601a6513e21) and cargo test -p core gave 429 passed and 0 failed; notes in /workspace/0-core-notes/int375/g4 on the box
+- [x] G5 laptop: cargo test -p core and the shell door
       (cargo test -p novashell -p nsh-test), doors and d
       as on main, then core status, core version and
       core --version run once on the laptop and pasted.
       The Health line shows the doctor's real number or
       "not measured". No live state.db repair.
       ask: the laptop agrees
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on fe3de25f
+      evidence: Christian ran it on the laptop at fe3de25f with the tree clean and HEAD checked against origin: cargo test -p core gave 429 passed and 0 failed; cargo test -p novashell -p nsh-test gave novashell 389 passed and nsh-test 21 passed 0 failed; doors passed 4 of 4 (core 0.4s, shell 0.5s, nsh-test 23.1s, validate 0.0s); d showed HEALTHY 100 percent 27 of 27 with the ledger valid for 77 intents and the tree clean; core status printed the Core text first: Health 100% (doctor run under a minute ago), 0 intents active, Today 1 deploy(s) 0 commit(s), the Recommendation, and after it Memory 5 decisions recorded, 1293 knowledge facts; no Integrity number; core version printed core 5.6.1, Project 0 1.0.0 and the tagline, then an intelligence v53 (Ground State) line and a Friday line with 1293 facts and 19 patterns; core --version printed core 5.6.1; the intelligence line prints from domain_state values only when both keys are stored and nothing in the tree writes them, so it is a stored value and not a measurement; it is within this intent and goes to the doctor and Integrity batch as a finding (doctor/mod.rs lines 538 to 546 and this line) and is not changed here; no live state.db repair
 
 ## Job order
 Jobs run on branch int-375 only. Agents never push to
