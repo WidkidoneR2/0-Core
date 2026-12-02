@@ -111,3 +111,283 @@ mod int368_layering_tests {
         );
     }
 }
+
+/// INT-375: Core reports say only what Core measured. `core status` and `core version`
+/// must not read Friday, and Friday's part runs only inside `optional_friday`. These are
+/// source scans, like the INT-368 test above: they read the files and never run Core or
+/// open a state.db. The first five fail until the status and version fixes land; the
+/// last one is a ratchet that is green now and can only get stricter.
+#[cfg(test)]
+mod int375_report_independence_tests {
+    use std::path::{Path, PathBuf};
+
+    fn src() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+    }
+
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read src dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn read(rel: &str) -> String {
+        std::fs::read_to_string(src().join(rel)).expect("read source")
+    }
+
+    /// Lines of `text` that are not comments, as (1-based line number, line).
+    fn code_lines(text: &str) -> Vec<(usize, &str)> {
+        text.lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim_start().starts_with("//"))
+            .map(|(n, l)| (n + 1, l))
+            .collect()
+    }
+
+    /// The part of a file before its first test module, so a unit test that names the
+    /// words this scan forbids is not counted as report code.
+    fn before_tests(text: &str) -> &str {
+        let marker = concat!("#[cfg(", "test)]");
+        match text.find(marker) {
+            Some(at) => &text[..at],
+            None => text,
+        }
+    }
+
+    /// The match arm that starts at the line beginning with `head`, up to the next arm at
+    /// the same indent, as (first line number, text).
+    fn match_arm(text: &str, head: &str) -> (usize, String) {
+        let lines: Vec<&str> = text.lines().collect();
+        let start = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with(head))
+            .unwrap_or_else(|| panic!("arm {head} not found in dispatcher.rs"));
+        let indent = lines[start].len() - lines[start].trim_start().len();
+        let mut end = start + 1;
+        while end < lines.len() {
+            let l = lines[end];
+            let here = l.len() - l.trim_start().len();
+            if here == indent && l.trim_start().starts_with("Command::") {
+                break;
+            }
+            end += 1;
+        }
+        (start + 1, lines[start..end].join("\n"))
+    }
+
+    /// `arm` with every `optional_friday( ... )` call blanked out (newlines kept, so line
+    /// numbers stay true) and comment lines blanked, leaving only what runs outside it.
+    fn outside_optional_friday(arm: &str) -> String {
+        let step = concat!("optional_", "friday(");
+        let mut masked: Vec<u8> = arm
+            .lines()
+            .map(|l| {
+                if l.trim_start().starts_with("//") {
+                    " ".repeat(l.len())
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into_bytes();
+        while let Some(at) = String::from_utf8_lossy(&masked).find(step) {
+            let mut depth = 0usize;
+            let mut in_str = false;
+            let mut i = at + step.len() - 1;
+            let mut end = None;
+            while i < masked.len() {
+                let c = masked[i];
+                if in_str {
+                    if c == b'\\' {
+                        i += 1;
+                    } else if c == b'"' {
+                        in_str = false;
+                    }
+                } else if c == b'"' {
+                    in_str = true;
+                } else if c == b'(' {
+                    depth += 1;
+                } else if c == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(i);
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            let end = end.expect("optional step call is not closed");
+            for b in &mut masked[at..=end] {
+                if *b != b'\n' {
+                    *b = b' ';
+                }
+            }
+        }
+        String::from_utf8(masked).expect("valid utf-8 source")
+    }
+
+    /// Lines of `text` (first line is `first`) whose lowercase form holds any needle.
+    fn hits(text: &str, first: usize, needles: &[&str]) -> Vec<String> {
+        text.lines()
+            .enumerate()
+            .filter(|(_, l)| {
+                let low = l.to_lowercase();
+                needles.iter().any(|n| low.contains(n))
+            })
+            .map(|(n, l)| format!("{}: {}", first + n, l.trim()))
+            .collect()
+    }
+
+    #[test]
+    fn int375_status_rs_names_no_friday_and_no_observations() {
+        let text = read("domains/status.rs");
+        let code = before_tests(&text);
+        let found: Vec<String> = code_lines(code)
+            .into_iter()
+            .filter(|(_, l)| {
+                let low = l.to_lowercase();
+                low.contains(concat!("fri", "day")) || low.contains("observation")
+            })
+            .map(|(n, l)| format!("{n}: {}", l.trim()))
+            .collect();
+        assert!(
+            found.is_empty(),
+            "domains/status.rs names Friday or observations; core status must not read Friday:\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn int375_status_rs_has_no_constant_100_percent() {
+        let text = read("domains/status.rs");
+        let code = before_tests(&text);
+        let found: Vec<String> = code_lines(code)
+            .into_iter()
+            .filter(|(_, l)| l.contains(concat!("100", "%")))
+            .map(|(n, l)| format!("{n}: {}", l.trim()))
+            .collect();
+        assert!(
+            found.is_empty(),
+            "domains/status.rs holds a constant 100% that nothing measured:\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn int375_status_arm_names_friday_only_inside_optional_friday() {
+        let text = read("app/dispatcher.rs");
+        let (first, arm) = match_arm(&text, "Command::Status =>");
+        let outside = outside_optional_friday(&arm);
+        let found = hits(&outside, first, &[concat!("fri", "day")]);
+        assert!(
+            found.is_empty(),
+            "dispatcher.rs Command::Status names Friday outside optional_friday:\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn int375_version_arm_names_friday_only_inside_optional_friday() {
+        let text = read("app/dispatcher.rs");
+        let (first, arm) = match_arm(&text, "Command::Version =>");
+        let outside = outside_optional_friday(&arm);
+        let found = hits(&outside, first, &[concat!("fri", "day")]);
+        assert!(
+            found.is_empty(),
+            "dispatcher.rs Command::Version names Friday outside optional_friday:\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn int375_version_text_carries_no_invented_intelligence_number() {
+        let needle = concat!("intelli", "gence");
+        let parser = read("cli/parser.rs");
+        let mut found: Vec<String> = code_lines(&parser)
+            .into_iter()
+            .filter(|(_, l)| l.to_lowercase().contains(needle))
+            .map(|(n, l)| format!("cli/parser.rs {n}: {}", l.trim()))
+            .collect();
+        let text = read("app/dispatcher.rs");
+        let (first, arm) = match_arm(&text, "Command::Version =>");
+        let outside = outside_optional_friday(&arm);
+        found.extend(
+            hits(&outside, first, &[needle])
+                .into_iter()
+                .map(|h| format!("app/dispatcher.rs {h}")),
+        );
+        assert!(
+            found.is_empty(),
+            "core version and core --version print an intelligence number nothing measured:\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// Ratchet, green on main. Outside Friday's own domains and the composition root, only
+    /// the known readers below may name a `friday_` table or key. This list may only shrink:
+    /// a listed reader that no longer names one fails here until it is removed from the list.
+    /// status.rs and the dispatcher have their own scans above.
+    #[test]
+    fn int375_friday_names_stay_inside_friday_and_the_known_readers() {
+        let known = [
+            "domains/partner",
+            "domains/autonomy",
+            "domains/strategy",
+            "domains/synthesis",
+            "domains/genealogy",
+            "domains/daemon",
+        ];
+        let exempt = [
+            "domains/friday",
+            "domains/friday_arch",
+            "app/dispatcher.rs",
+            "domains/status.rs",
+            "domains/mod.rs",
+        ];
+        let root = src();
+        let needle = concat!("fri", "day_");
+        let mut files = Vec::new();
+        rust_files(&root, &mut files);
+        files.sort();
+        let mut unlisted: Vec<String> = Vec::new();
+        let mut named: Vec<PathBuf> = Vec::new();
+        for file in files {
+            let rel = file.strip_prefix(&root).expect("under src").to_path_buf();
+            if exempt.iter().any(|e| rel.starts_with(e)) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).expect("read source");
+            let lines: Vec<usize> = code_lines(&text)
+                .into_iter()
+                .filter(|(_, l)| l.contains(needle))
+                .map(|(n, _)| n)
+                .collect();
+            if lines.is_empty() {
+                continue;
+            }
+            named.push(rel.clone());
+            if !known.iter().any(|k| rel.starts_with(k)) {
+                unlisted.push(format!("{}:{}", rel.display(), lines[0]));
+            }
+        }
+        let stale: Vec<&str> = known
+            .iter()
+            .copied()
+            .filter(|k| !named.iter().any(|r| r.starts_with(k)))
+            .collect();
+        assert!(
+            unlisted.is_empty(),
+            "files outside Friday name a friday_ table or key; read it through Friday, do not add to the list: {unlisted:?}"
+        );
+        assert!(
+            stale.is_empty(),
+            "known readers that no longer name a friday_ table or key; remove them from the list: {stale:?}"
+        );
+    }
+}
