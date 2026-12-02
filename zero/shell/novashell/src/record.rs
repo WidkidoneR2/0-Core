@@ -534,4 +534,95 @@ mod tests {
             "closed once; the second close found no stopped row"
         );
     }
+
+    /// INT-377. The engine status after a command is what the executor reported. friday_daemon_event
+    /// used to overwrite it from the shared caret file, so a "success" written there by anything
+    /// else (another test, a second shell) turned a failed command into status 0. This test runs
+    /// in a child process with its own HOME and cache directory, where nothing else writes the file,
+    /// so it cannot be raced and it never touches the real cache directory.
+    #[test]
+    fn int377_a_status_file_cannot_change_the_engine_status() {
+        const CHILD: &str = "NSH_INT377_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let file = zero_core::paths::last_exit_status_file();
+            std::fs::create_dir_all(file.parent().expect("cache dir")).expect("cache dir");
+            // (engine status, text in the file, status after the event). The caret channel is 0 or 1.
+            for (engine_status, text, want) in [
+                (Some(1), "success", Some(1)),
+                (Some(0), "failure", Some(0)),
+                (Some(2), "success", Some(1)),
+            ] {
+                std::fs::write(&file, text).expect("write the status file");
+                let mut e = engine();
+                e.set_last_exit(engine_status);
+                crate::friday_daemon_event(
+                    &mut e,
+                    "true",
+                    None,
+                    &mut std::collections::HashSet::new(),
+                    &mut None,
+                );
+                assert_eq!(
+                    e.last_exit(),
+                    want,
+                    "engine status {engine_status:?} with {text:?} in the status file"
+                );
+            }
+            return;
+        }
+        let base = std::env::temp_dir().join(format!(
+            "nsh-int377-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "record::tests::int377_a_status_file_cannot_change_the_engine_status",
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HOME", base.join("home"))
+            .env("XDG_CACHE_HOME", base.join("cache"))
+            .env("XDG_STATE_HOME", base.join("state"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "child {}: {text}", out.status);
+        assert!(
+            text.contains("1 passed"),
+            "the child test did not run: {text}"
+        );
+    }
+
+    /// INT-377. The same rule as a scan: friday_daemon_event names no status file. The file is the
+    /// prompt's caret channel, written from engine.last_exit() and read by the prompt; reading it
+    /// back into the engine is what let another writer change the status.
+    #[test]
+    fn int377_friday_daemon_event_does_not_read_the_status_file() {
+        let src = include_str!("main.rs");
+        let header = concat!("fn friday_", "daemon_event(");
+        let start = src.find(header).expect("friday_daemon_event is in main.rs");
+        let rest = &src[start..];
+        let end = rest.find("\n}\n").map(|i| i + 2).unwrap_or(rest.len());
+        let body = &rest[..end];
+        for needle in [concat!("last_exit_", "status_file"), "read_to_string"] {
+            assert!(
+                !body.contains(needle),
+                "expected friday_daemon_event to take the status from the engine; observed {needle:?} in its body"
+            );
+        }
+        assert!(
+            body.contains("engine.last_exit()"),
+            "expected friday_daemon_event to read engine.last_exit()"
+        );
+    }
 }
