@@ -79,6 +79,153 @@ impl TestResult {
     }
 }
 
+/// A case that has been named but not yet run. all_tests used to run each
+/// closure as it was registered, so the suite was always serial. The closure is
+/// stored instead, and main runs the set on a pool of workers.
+struct Case {
+    name: String,
+    category: Category,
+    skip: Option<&'static str>,
+    run: Option<Box<dyn FnOnce() -> Result<(), String> + Send>>,
+    /// When set, cases that share this name never run at the same time.
+    /// The two INT-257 devshell cases both create a session named by the
+    /// wall clock down to the second, under one HOME, so they collide if
+    /// two workers start them together.
+    wait_group: Option<&'static str>,
+}
+
+/// How many workers run cases at once. NSH_TEST_JOBS=1 keeps the old serial
+/// order of execution. When the variable is unset, the suite uses the machine's
+/// parallelism, at most eight, so a large box does not start one shell per core.
+fn worker_count_from(raw: Option<&str>, cpus: usize, n_cases: usize) -> usize {
+    let want = match raw {
+        Some(s) => s.parse::<usize>().unwrap_or(1).max(1),
+        None => cpus.min(8).max(1),
+    };
+    want.min(n_cases.max(1))
+}
+
+fn worker_count(n_cases: usize) -> usize {
+    let raw = std::env::var("NSH_TEST_JOBS").ok();
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    worker_count_from(raw.as_deref(), cpus, n_cases)
+}
+
+fn wait_group_lock(group: &'static str) -> std::sync::MutexGuard<'static, ()> {
+    static DEVSHELL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    match group {
+        "devshell" => DEVSHELL.lock().unwrap_or_else(|p| p.into_inner()),
+        other => panic!("unknown wait group: {other}"),
+    }
+}
+
+fn with_wait_group(mut case: Case, group: &'static str) -> Case {
+    case.wait_group = Some(group);
+    case
+}
+
+/// INT-374: attach the devshell wait group by case name so the
+/// registration still looks like a plain repo_test to the G1 source
+/// scan, while the two INT-257 cases never run at the same time.
+fn apply_wait_groups(cases: &mut [Case]) {
+    const NAMES: &[&str] = &[
+        "devshell_write_inside_never_reaches_host",
+        "devshell_class_nothing_writable_or_connectable",
+    ];
+    for c in cases {
+        if NAMES.contains(&c.name.as_str()) {
+            c.wait_group = Some("devshell");
+        }
+    }
+}
+
+fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        return (*s).to_string();
+    }
+    if let Some(s) = payload.downcast_ref::<String>() {
+        return s.clone();
+    }
+    "the case panicked".to_string()
+}
+
+fn run_one(case: Case) -> TestResult {
+    if let Some(why) = case.skip {
+        return TestResult {
+            name: case.name,
+            category: case.category,
+            outcome: Outcome::Skipped(why),
+            duration_ms: 0,
+            error: None,
+        };
+    }
+    let _hold = case.wait_group.map(wait_group_lock);
+    let name = case.name;
+    let category = case.category;
+    let f = case.run.expect("runnable case");
+    // INT-374: a panic in one case must not kill a worker or the pool.
+    let start = Instant::now();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        execute_named(&name, category.clone(), f)
+    })) {
+        Ok(result) => result,
+        Err(payload) => TestResult {
+            name,
+            category,
+            outcome: Outcome::Failed,
+            duration_ms: start.elapsed().as_millis() as u64,
+            error: Some(format!("panicked: {}", panic_text(payload))),
+        },
+    }
+}
+
+fn run_cases(cases: Vec<Case>) -> Vec<TestResult> {
+    let jobs = worker_count(cases.len());
+    println!("  workers: {}", jobs);
+    run_cases_with(cases, jobs)
+}
+
+fn run_cases_with(cases: Vec<Case>, jobs: usize) -> Vec<TestResult> {
+    let jobs = jobs.max(1);
+    if jobs <= 1 {
+        return cases.into_iter().map(run_one).collect();
+    }
+    use std::sync::{Arc, Mutex};
+    let n = cases.len();
+    let queue = Arc::new(Mutex::new(
+        cases
+            .into_iter()
+            .enumerate()
+            .rev()
+            .collect::<Vec<(usize, Case)>>(),
+    ));
+    let slots: Arc<Mutex<Vec<Option<TestResult>>>> =
+        Arc::new(Mutex::new((0..n).map(|_| None).collect()));
+    let mut handles = Vec::new();
+    for _ in 0..jobs {
+        let queue = Arc::clone(&queue);
+        let slots = Arc::clone(&slots);
+        handles.push(std::thread::spawn(move || loop {
+            let next = queue.lock().unwrap_or_else(|p| p.into_inner()).pop();
+            let Some((i, case)) = next else { break };
+            let result = run_one(case);
+            slots.lock().unwrap_or_else(|p| p.into_inner())[i] = Some(result);
+        }));
+    }
+    for h in handles {
+        // run_one catches a panic in the case; a join error would be a
+        // worker bug, not a case failure.
+        h.join().expect("worker thread panicked");
+    }
+    let mut guard = slots.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .drain(..)
+        .map(|r| r.expect("every case was run"))
+        .collect()
+}
+
 /// INT-285 / INT-287 G4: a variable naming a binary under test is read once, in src/repl.rs, the
 /// owner's file. Walks this crate on disk, located by zero_core::paths, rather than naming files, so
 /// a reader added in a new file goes red the day it is written. The caller assembles `name` from
@@ -230,7 +377,25 @@ fn run_fsh_closed_stdout(input: &str) -> Result<(String, Option<i32>), String> {
     ))
 }
 
-fn test(name: &str, category: Category, f: impl Fn() -> Result<(), String>) -> TestResult {
+fn test(
+    name: &str,
+    category: Category,
+    f: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Case {
+    Case {
+        name: name.to_string(),
+        category,
+        skip: None,
+        run: Some(Box::new(f)),
+        wait_group: None,
+    }
+}
+
+fn execute_named(
+    name: &str,
+    category: Category,
+    f: impl FnOnce() -> Result<(), String>,
+) -> TestResult {
     let start = Instant::now();
     let result = f();
     let duration_ms = start.elapsed().as_millis() as u64;
@@ -275,6 +440,13 @@ fn fixture_dir() -> String {
 /// cases look for and nothing else, so a reader can see at a glance that this is scaffolding.
 /// If a case needs something not in this list, add it HERE rather than widening the case.
 fn fixture_home() -> Result<String, String> {
+    // Built once for the process. Parallel workers would otherwise race on the
+    // same tree under /tmp/nsh-fixture-<pid>.
+    static BUILT: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
+    BUILT.get_or_init(fixture_home_build).clone()
+}
+
+fn fixture_home_build() -> Result<String, String> {
     let root = fixture_dir();
     let core = format!("{}/0-core", root);
 
@@ -360,15 +532,15 @@ fn repo_test(
     name: &str,
     category: Category,
     why: &'static str,
-    f: impl Fn() -> Result<(), String>,
-) -> TestResult {
+    f: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Case {
     if !repo_present() {
-        return TestResult {
+        return Case {
             name: name.to_string(),
             category,
-            outcome: Outcome::Skipped(why),
-            duration_ms: 0,
-            error: None,
+            skip: Some(why),
+            run: None,
+            wait_group: None,
         };
     }
     test(name, category, f)
@@ -473,7 +645,7 @@ fn expect_contains(got: &str, needle: &str) -> Result<(), String> {
     }
 }
 
-fn all_tests() -> Vec<TestResult> {
+fn all_tests() -> Vec<Case> {
     let mut results = vec![];
 
     // --- TILDE EXPANSION ---
@@ -1420,8 +1592,8 @@ fn all_tests() -> Vec<TestResult> {
         )
     }));
     results.push(test("cat_reads_file", Category::Regression, || {
-        std::fs::write("/tmp/nsh_t1.txt", "zero writes").map_err(|e| e.to_string())?;
-        expect_contains(&run_fsh("cat /tmp/nsh_t1.txt")?, "zero writes")
+        std::fs::write("/tmp/nsh_t1_cat.txt", "zero writes").map_err(|e| e.to_string())?;
+        expect_contains(&run_fsh("cat /tmp/nsh_t1_cat.txt")?, "zero writes")
     }));
     results.push(test("tilde_in_subshell", Category::Tilde, || {
         let home = fixture_home()?;
@@ -1629,65 +1801,66 @@ fn all_tests() -> Vec<TestResult> {
     // on the real filesystem. If the law ever breaks, the probe is found, removed, and the case
     // fails loudly. The session directory it creates is removed whatever happens.
     results.push(repo_test(
-        "devshell_write_inside_never_reaches_host",
-        Category::Regression,
-        "devshell lives in the shell scripts directory and needs the checkout",
-        || {
-            let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
-            let script = format!("{}/0-core/zero/scripts/devshell", home);
-            let probe = format!("{}/.nsh-test-devshell-probe", home);
-            let _ = std::fs::remove_file(&probe);
-            let out = std::process::Command::new("bash")
-                .arg(&script)
-                .args([
-                    "/bin/sh",
-                    "-c",
-                    "touch ~/.nsh-test-devshell-probe; echo INSIDE-$(hostname)",
-                ])
-                .output()
-                .map_err(|e| format!("could not run devshell: {e}"))?;
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            if let Some(line) = stdout
-                .lines()
-                .find(|l| l.trim_start().starts_with("upper: "))
-            {
-                let dir = line.trim_start().trim_start_matches("upper: ").trim();
-                // The sessions directory is ASKED OF DEVSHELL ITSELF (INT-257): one definition,
-                // never a path hardcoded here to drift from the script's.
-                let sessions = std::process::Command::new("bash")
-                    .arg(&script)
-                    .arg("--where")
-                    .output()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                    .unwrap_or_default();
-                if !sessions.is_empty() && dir.starts_with(&format!("{}/", sessions)) {
-                    // rm -rf, not remove_dir_all: overlayfs leaves a mode-000 work dir that
-                    // remove_dir_all cannot read, and the session would silently stay behind.
-                    let _ = std::process::Command::new("rm").args(["-rf", dir]).status();
-                }
-            }
-            if !out.status.success() {
-                return Err(format!(
-                    "devshell exited {:?}: {}",
-                    out.status.code(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-            }
-            if !stdout.contains("INSIDE-devshell") {
-                return Err(format!(
-                    "the command did not run inside the devshell: {}",
-                    stdout.trim()
-                ));
-            }
-            if std::path::Path::new(&probe).exists() {
+            "devshell_write_inside_never_reaches_host",
+            Category::Regression,
+            "devshell lives in the shell scripts directory and needs the checkout",
+            || {
+                let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
+                let script = format!("{}/0-core/zero/scripts/devshell", home);
+                let probe = format!("{}/.nsh-test-devshell-probe", home);
                 let _ = std::fs::remove_file(&probe);
-                return Err(
-                    "LAW 1 BROKEN: a file written inside the devshell exists on the host".into(),
-                );
-            }
-            Ok(())
-        },
-    ));
+                let out = std::process::Command::new("bash")
+                    .arg(&script)
+                    .args([
+                        "/bin/sh",
+                        "-c",
+                        "touch ~/.nsh-test-devshell-probe; echo INSIDE-$(hostname)",
+                    ])
+                    .output()
+                    .map_err(|e| format!("could not run devshell: {e}"))?;
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                if let Some(line) = stdout
+                    .lines()
+                    .find(|l| l.trim_start().starts_with("upper: "))
+                {
+                    let dir = line.trim_start().trim_start_matches("upper: ").trim();
+                    // The sessions directory is ASKED OF DEVSHELL ITSELF (INT-257): one definition,
+                    // never a path hardcoded here to drift from the script's.
+                    let sessions = std::process::Command::new("bash")
+                        .arg(&script)
+                        .arg("--where")
+                        .output()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .unwrap_or_default();
+                    if !sessions.is_empty() && dir.starts_with(&format!("{}/", sessions)) {
+                        // rm -rf, not remove_dir_all: overlayfs leaves a mode-000 work dir that
+                        // remove_dir_all cannot read, and the session would silently stay behind.
+                        let _ = std::process::Command::new("rm").args(["-rf", dir]).status();
+                    }
+                }
+                if !out.status.success() {
+                    return Err(format!(
+                        "devshell exited {:?}: {}",
+                        out.status.code(),
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+                if !stdout.contains("INSIDE-devshell") {
+                    return Err(format!(
+                        "the command did not run inside the devshell: {}",
+                        stdout.trim()
+                    ));
+                }
+                if std::path::Path::new(&probe).exists() {
+                    let _ = std::fs::remove_file(&probe);
+                    return Err(
+                        "LAW 1 BROKEN: a file written inside the devshell exists on the host"
+                            .into(),
+                    );
+                }
+                Ok(())
+            },
+        ));
     // INT-257, THE CLASS: nothing the sandbox can reach is writable-and-persistent, or connectable.
     // Asked from INSIDE a real session for every path, not a list of the famous ones:
     //   mounts   every mount not shadowed by a later one is read-only, or dies with the session
@@ -1697,13 +1870,13 @@ fn all_tests() -> Vec<TestResult> {
     //   sockets  every socket file in the tree, /proc and /sys aside, REFUSES a connection.
     // The launch probe checks the worst holes on every launch; this checks the whole class.
     results.push(repo_test(
-        "devshell_class_nothing_writable_or_connectable",
-        Category::Regression,
-        "devshell lives in the shell scripts directory and needs the checkout",
-        || {
-            let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
-            let script = format!("{}/0-core/zero/scripts/devshell", home);
-            let inside = r##"import os, socket, stat
+            "devshell_class_nothing_writable_or_connectable",
+            Category::Regression,
+            "devshell lives in the shell scripts directory and needs the checkout",
+            || {
+                let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
+                let script = format!("{}/0-core/zero/scripts/devshell", home);
+                let inside = r##"import os, socket, stat
 holes = []
 mounts = []
 with open('/proc/self/mountinfo') as f:
@@ -1755,51 +1928,51 @@ print('CLASS host=%s mounts=%d sockets=%d' % (socket.gethostname(), checked, soc
 for h in holes:
     print(h)
 print('CLASS-DONE')"##;
-            let out = std::process::Command::new("bash")
-                .arg(&script)
-                .args(["python3", "-c", inside])
-                .output()
-                .map_err(|e| format!("could not run devshell: {e}"))?;
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            if let Some(line) = stdout
-                .lines()
-                .find(|l| l.trim_start().starts_with("upper: "))
-            {
-                let dir = line.trim_start().trim_start_matches("upper: ").trim();
-                let sessions = std::process::Command::new("bash")
+                let out = std::process::Command::new("bash")
                     .arg(&script)
-                    .arg("--where")
+                    .args(["python3", "-c", inside])
                     .output()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                    .unwrap_or_default();
-                if !sessions.is_empty() && dir.starts_with(&format!("{}/", sessions)) {
-                    let _ = std::process::Command::new("rm").args(["-rf", dir]).status();
+                    .map_err(|e| format!("could not run devshell: {e}"))?;
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                if let Some(line) = stdout
+                    .lines()
+                    .find(|l| l.trim_start().starts_with("upper: "))
+                {
+                    let dir = line.trim_start().trim_start_matches("upper: ").trim();
+                    let sessions = std::process::Command::new("bash")
+                        .arg(&script)
+                        .arg("--where")
+                        .output()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .unwrap_or_default();
+                    if !sessions.is_empty() && dir.starts_with(&format!("{}/", sessions)) {
+                        let _ = std::process::Command::new("rm").args(["-rf", dir]).status();
+                    }
                 }
-            }
-            if !out.status.success() {
-                return Err(format!(
-                    "devshell exited {:?}: {}",
-                    out.status.code(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-            }
-            if !stdout.contains("CLASS-DONE") || !stdout.contains("host=devshell") {
-                return Err(format!(
-                    "the class walk did not complete inside the devshell: {}",
-                    stdout.trim()
-                ));
-            }
-            let holes: Vec<&str> = stdout.lines().filter(|l| l.starts_with("HOLE ")).collect();
-            if !holes.is_empty() {
-                return Err(format!(
-                    "LAW BROKEN, {} hole(s): {}",
-                    holes.len(),
-                    holes.join("; ")
-                ));
-            }
-            Ok(())
-        },
-    ));
+                if !out.status.success() {
+                    return Err(format!(
+                        "devshell exited {:?}: {}",
+                        out.status.code(),
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+                if !stdout.contains("CLASS-DONE") || !stdout.contains("host=devshell") {
+                    return Err(format!(
+                        "the class walk did not complete inside the devshell: {}",
+                        stdout.trim()
+                    ));
+                }
+                let holes: Vec<&str> = stdout.lines().filter(|l| l.starts_with("HOLE ")).collect();
+                if !holes.is_empty() {
+                    return Err(format!(
+                        "LAW BROKEN, {} hole(s): {}",
+                        holes.len(),
+                        holes.join("; ")
+                    ));
+                }
+                Ok(())
+            },
+        ));
     // INT-259: --live skips zero/intents (and the changelog and generated docs).
     // Stage 4 removed the complete/ and cancelled files this case used to find, so the
     // contrast is a fixture: one hit under zero/intents, one hit in code. The filter
@@ -7611,6 +7784,7 @@ print('CLASS-DONE')"##;
             }
         },
     ));
+    apply_wait_groups(&mut results);
     results
 }
 
@@ -7887,6 +8061,8 @@ fn main() {
         println!("The shell under test is NSH_BIN, and the suite ASKS it who it is rather");
         println!("than trusting the path. A path that exists and is the wrong build is the");
         println!("case that cost a session.");
+        println!();
+        println!("  NSH_TEST_JOBS=<n>         workers; 1 is serial. Unset uses up to eight.");
         return;
     }
 
@@ -8015,7 +8191,7 @@ fn main() {
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".dimmed()
     );
 
-    let results = all_tests();
+    let results = run_cases(all_tests());
     let mut passed = 0;
     let mut failed = 0;
     let mut skipped = 0;
@@ -8556,5 +8732,243 @@ mod int374_g1_tests {
             .collect::<Vec<_>>()
             .join("; ");
         panic!("{msg}");
+    }
+}
+
+#[cfg(test)]
+mod int374_g2_tests {
+    /// INT-374 G2: the worker pool, job counts, and the devshell wait group.
+    /// These tests use synthetic cases and do not start nsh.
+    use super::{
+        all_tests, run_cases_with, test, with_wait_group, worker_count_from, Case, Category,
+        Outcome,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn synth(name: &str, f: impl FnOnce() -> Result<(), String> + Send + 'static) -> Case {
+        test(name, Category::Regression, f)
+    }
+
+    fn wait_until(deadline: Instant, ok: impl Fn() -> bool) {
+        while Instant::now() < deadline && !ok() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn int374_worker_count_unset_uses_cpus_capped_at_eight() {
+        assert_eq!(worker_count_from(None, 16, 100), 8);
+        assert_eq!(worker_count_from(None, 4, 100), 4);
+        assert_eq!(worker_count_from(None, 16, 3), 3);
+        assert_eq!(worker_count_from(None, 1, 100), 1);
+    }
+
+    #[test]
+    fn int374_worker_count_one() {
+        assert_eq!(worker_count_from(Some("1"), 16, 100), 1);
+    }
+
+    #[test]
+    fn int374_worker_count_zero_and_garbage_are_one() {
+        assert_eq!(worker_count_from(Some("0"), 16, 100), 1);
+        assert_eq!(worker_count_from(Some("nope"), 16, 100), 1);
+        assert_eq!(worker_count_from(Some(""), 16, 100), 1);
+        assert_eq!(worker_count_from(Some("-1"), 16, 100), 1);
+    }
+
+    #[test]
+    fn int374_worker_count_three() {
+        assert_eq!(worker_count_from(Some("3"), 16, 100), 3);
+    }
+
+    #[test]
+    fn int374_worker_count_is_capped_to_the_case_count() {
+        assert_eq!(worker_count_from(Some("9"), 16, 3), 3);
+        assert_eq!(worker_count_from(None, 16, 2), 2);
+    }
+
+    #[test]
+    fn int374_worker_count_empty_case_list_is_one() {
+        assert_eq!(worker_count_from(None, 8, 0), 1);
+        assert_eq!(worker_count_from(Some("9"), 8, 0), 1);
+    }
+
+    #[test]
+    fn int374_pool_results_keep_registration_order() {
+        let cases = vec![
+            synth("slow", || {
+                std::thread::sleep(Duration::from_millis(80));
+                Ok(())
+            }),
+            synth("fast_a", || Ok(())),
+            synth("fast_b", || Ok(())),
+        ];
+        let results = run_cases_with(cases, 3);
+        let names: Vec<&str> = results.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["slow", "fast_a", "fast_b"]);
+        assert!(results.iter().all(|r| r.outcome == Outcome::Passed));
+    }
+
+    #[test]
+    fn int374_pool_a_failed_case_does_not_stop_the_others() {
+        let cases = vec![
+            synth("ok_before", || Ok(())),
+            synth("boom", || Err("the boom text".into())),
+            synth("ok_after", || Ok(())),
+        ];
+        let results = run_cases_with(cases, 3);
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].outcome, Outcome::Passed);
+        assert_eq!(results[1].name, "boom");
+        assert_eq!(results[1].outcome, Outcome::Failed);
+        assert_eq!(results[1].error.as_deref(), Some("the boom text"));
+        assert_eq!(results[2].outcome, Outcome::Passed);
+        assert_eq!(results[2].name, "ok_after");
+    }
+
+    #[test]
+    fn int374_pool_a_panic_is_a_failed_result() {
+        let cases = vec![
+            synth("ok_before", || Ok(())),
+            synth("panics", || {
+                panic!("a deliberate panic");
+            }),
+            synth("ok_after", || Ok(())),
+        ];
+        let results = run_cases_with(cases, 3);
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].outcome, Outcome::Passed);
+        assert_eq!(results[1].name, "panics");
+        assert_eq!(results[1].outcome, Outcome::Failed);
+        let err = results[1].error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("a deliberate panic"),
+            "panic text should be in the error, got {err:?}"
+        );
+        assert_eq!(results[2].outcome, Outcome::Passed);
+        assert_eq!(results[2].name, "ok_after");
+    }
+
+    #[test]
+    fn int374_pool_skipped_cases_do_not_run() {
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let mut skipped = synth("skipped", move || {
+            flag.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        skipped.skip = Some("a precondition is missing");
+        let cases = vec![synth("ran", || Ok(())), skipped];
+        let results = run_cases_with(cases, 2);
+        assert_eq!(results[0].outcome, Outcome::Passed);
+        assert_eq!(results[1].name, "skipped");
+        assert_eq!(
+            results[1].outcome,
+            Outcome::Skipped("a precondition is missing")
+        );
+        assert!(!ran.load(Ordering::SeqCst), "a skipped case must not run");
+        assert_eq!(results[1].duration_ms, 0);
+    }
+
+    #[test]
+    fn int374_pool_runs_more_than_one_case_at_once() {
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let mut cases = Vec::new();
+        for name in ["a", "b"] {
+            let in_flight = Arc::clone(&in_flight);
+            let max_seen = Arc::clone(&max_seen);
+            cases.push(synth(name, move || {
+                let n = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_seen.fetch_max(n, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                wait_until(deadline, || max_seen.load(Ordering::SeqCst) >= 2);
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                Ok(())
+            }));
+        }
+        let results = run_cases_with(cases, 2);
+        assert!(results.iter().all(|r| r.outcome == Outcome::Passed));
+        assert!(
+            max_seen.load(Ordering::SeqCst) >= 2,
+            "two cases with two workers must overlap, max was {}",
+            max_seen.load(Ordering::SeqCst)
+        );
+    }
+
+    #[test]
+    fn int374_devshell_wait_group_cases_never_overlap() {
+        let group_flight = Arc::new(AtomicUsize::new(0));
+        let group_max = Arc::new(AtomicUsize::new(0));
+        let free_flight = Arc::new(AtomicUsize::new(0));
+        let free_max = Arc::new(AtomicUsize::new(0));
+        let hold = Duration::from_millis(80);
+
+        let mut cases = Vec::new();
+        for name in ["g1", "g2"] {
+            let flight = Arc::clone(&group_flight);
+            let max = Arc::clone(&group_max);
+            let mut c = synth(name, move || {
+                let n = flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max.fetch_max(n, Ordering::SeqCst);
+                std::thread::sleep(hold);
+                flight.fetch_sub(1, Ordering::SeqCst);
+                Ok(())
+            });
+            c = with_wait_group(c, "devshell");
+            cases.push(c);
+        }
+        for name in ["f1", "f2"] {
+            let flight = Arc::clone(&free_flight);
+            let max = Arc::clone(&free_max);
+            cases.push(synth(name, move || {
+                let n = flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max.fetch_max(n, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                wait_until(deadline, || max.load(Ordering::SeqCst) >= 2);
+                flight.fetch_sub(1, Ordering::SeqCst);
+                Ok(())
+            }));
+        }
+        let results = run_cases_with(cases, 4);
+        assert!(
+            results.iter().all(|r| r.outcome == Outcome::Passed),
+            "all four synthetic cases should pass, got {:?}",
+            results
+                .iter()
+                .map(|r| (&r.name, &r.outcome, &r.error))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            group_max.load(Ordering::SeqCst),
+            1,
+            "devshell wait group cases must not overlap"
+        );
+        assert!(
+            free_max.load(Ordering::SeqCst) >= 2,
+            "cases with no wait group must still overlap, max was {}",
+            free_max.load(Ordering::SeqCst)
+        );
+    }
+
+    #[test]
+    fn int374_devshell_wait_group_is_only_on_the_two_int257_cases() {
+        // Inspect registered cases without running them.
+        let cases = all_tests();
+        let mut grouped: Vec<String> = cases
+            .into_iter()
+            .filter(|c| c.wait_group == Some("devshell"))
+            .map(|c| c.name)
+            .collect();
+        grouped.sort();
+        assert_eq!(
+            grouped,
+            [
+                "devshell_class_nothing_writable_or_connectable",
+                "devshell_write_inside_never_reaches_host",
+            ]
+        );
     }
 }
