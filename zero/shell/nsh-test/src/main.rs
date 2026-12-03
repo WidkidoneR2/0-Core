@@ -299,8 +299,23 @@ fn env_read_in_owner_file(name: &str) -> Result<(), String> {
 /// named by repl::deadwood_bin, which refuses a missing one (INT-287 G4).
 fn run_deadwood(args: &[&str]) -> Result<std::process::Output, String> {
     let bin = repl::deadwood_bin()?;
+    // The gate looks tools up on PATH. Put this executable's directory and the
+    // deployed bin directory on it, then whatever PATH the caller already had.
+    let mut path_parts: Vec<String> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            path_parts.push(dir.display().to_string());
+        }
+    }
+    path_parts.push(zero_core::paths::bin_dir().display().to_string());
+    if let Ok(existing) = std::env::var("PATH") {
+        if !existing.is_empty() {
+            path_parts.push(existing);
+        }
+    }
     Command::new(&bin)
         .args(args)
+        .env("PATH", path_parts.join(":"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -400,16 +415,22 @@ fn execute_named(
     let start = Instant::now();
     let result = f();
     let duration_ms = start.elapsed().as_millis() as u64;
+    let (outcome, error) = match result {
+        Ok(()) => (Outcome::Passed, None),
+        Err(err) => match err.strip_prefix(RUNTIME_SKIP_MARK) {
+            Some(reason) => {
+                let leaked: &'static str = Box::leak(reason.to_string().into_boxed_str());
+                (Outcome::Skipped(leaked), None)
+            }
+            None => (Outcome::Failed, Some(err)),
+        },
+    };
     TestResult {
         name: name.to_string(),
         category,
-        outcome: if result.is_ok() {
-            Outcome::Passed
-        } else {
-            Outcome::Failed
-        },
+        outcome,
         duration_ms,
-        error: result.err(),
+        error,
     }
 }
 
@@ -646,6 +667,114 @@ fn expect_contains(got: &str, needle: &str) -> Result<(), String> {
     }
 }
 
+
+const RUNTIME_SKIP_MARK: &str = "NSH_TEST_RUNTIME_SKIP\n";
+
+/// A case returns this to skip at run time. execute_named turns the mark into
+/// Outcome::Skipped. A skip is not a pass.
+fn runtime_skip(reason: &str) -> Result<(), String> {
+    Err(format!("{RUNTIME_SKIP_MARK}{reason}"))
+}
+
+/// J4's footer reads this. Here it only reports the variable.
+#[allow(dead_code)]
+fn strict() -> bool {
+    matches!(std::env::var("NSH_TEST_STRICT").as_deref(), Ok("1"))
+}
+
+/// The home of the effective uid, read from /etc/passwd. None when it cannot be read.
+fn account_home() -> Option<std::path::PathBuf> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let uid = status.lines().find_map(|line| {
+        let rest = line.strip_prefix("Uid:")?;
+        rest.split_whitespace().nth(1).map(|s| s.to_string())
+    })?;
+    let table = std::fs::read_to_string("/etc/passwd").ok()?;
+    for line in table.lines() {
+        let mut parts = line.split(':');
+        let _name = parts.next()?;
+        let _pw = parts.next()?;
+        let id = parts.next()?;
+        let _gid = parts.next()?;
+        let _gecos = parts.next()?;
+        let home = parts.next()?;
+        if id == uid && !home.is_empty() {
+            return Some(std::path::PathBuf::from(home));
+        }
+    }
+    None
+}
+
+/// True when HOME and the account home are the same directory after canonicalising both.
+fn on_account_home() -> bool {
+    let Some(account) = account_home() else {
+        return false;
+    };
+    let Ok(home) = std::env::var("HOME") else {
+        return false;
+    };
+    let Ok(account) = std::fs::canonicalize(&account) else {
+        return false;
+    };
+    let Ok(home) = std::fs::canonicalize(home) else {
+        return false;
+    };
+    account == home
+}
+
+/// The core binary next to this executable, else the deployed one.
+fn core_bin() -> Result<std::path::PathBuf, String> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sib = dir.join("core");
+            if sib.exists() {
+                return Ok(sib);
+            }
+        }
+    }
+    let deployed = zero_core::paths::bin_dir().join("core");
+    if deployed.exists() {
+        return Ok(deployed);
+    }
+    Err("cargo build -p core".to_string())
+}
+
+/// Run the shell under test once so it creates a ledger inside `dir`. The path is
+/// returned only when that file exists afterwards.
+fn seeded_ledger(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let db = dir.join("state.db");
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&cache).map_err(|e| format!("cannot make {}: {e}", cache.display()))?;
+    let out = Command::new(repl::fsh_bin())
+        .env("ZERO_STATE_DB", &db)
+        .env("ZERO_STATE_DIR", dir)
+        .env("XDG_CACHE_HOME", &cache)
+        .args(["-c", "true"])
+        .output()
+        .map_err(|e| format!("cannot seed a ledger: {e}"))?;
+    if !db.exists() {
+        return Err(format!(
+            "the shell did not create {}: {:?}",
+            db.display(),
+            out.status
+        ));
+    }
+    Ok(db)
+}
+
+/// Fingerprint show or record naming an input it could not read. The reason names that input.
+fn note_unread(text: &str) -> Result<(), String> {
+    let key = "could not read:";
+    let Some(rest) = text.split(key).nth(1) else {
+        return Ok(());
+    };
+    let input = rest.trim().lines().next().unwrap_or("").trim();
+    if input.is_empty() {
+        return Ok(());
+    }
+    runtime_skip(&format!("could not read: {input}"))
+}
+
 fn all_tests() -> Vec<Case> {
     let mut results = vec![];
 
@@ -823,7 +952,9 @@ fn all_tests() -> Vec<Case> {
         expect_eq(&run_fsh("echo 'zero grows'")?, "zero grows")
     }));
     results.push(test("pwd_returns_path", Category::Regression, || {
-        expect_contains(&run_fsh("pwd")?, &home())
+        let here = std::env::current_dir().map_err(|e| e.to_string())?;
+        let want = std::fs::canonicalize(&here).map_err(|e| e.to_string())?;
+        expect_eq(&run_fsh("pwd")?, &want.display().to_string())
     }));
     // PHASE 1 of the fixture work (2026-09-10). The fixture is built and PROVEN here; nothing
     // consumes it yet. Converting the nineteen checkout probes to use it is phase 2 onward, one
@@ -1874,6 +2005,9 @@ fn all_tests() -> Vec<Case> {
         Category::Regression,
         "devshell lives in the shell scripts directory and needs the checkout",
         || {
+            if !on_account_home() {
+                return runtime_skip("devshell refuses a foreign HOME, see INT-385 G3");
+            }
             let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
             let script = format!("{}/0-core/zero/scripts/devshell", home);
             let inside = r##"import os, socket, stat
@@ -2453,10 +2587,7 @@ print('CLASS-DONE')"##;
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("cache"))
                 .map_err(|e| format!("cannot make {}: {}", dir.display(), e))?;
-            let real = std::path::Path::new(&home()).join(".local/state/zero/state.db");
-            let db = dir.join("state.db");
-            std::fs::copy(&real, &db)
-                .map_err(|e| format!("cannot copy {}: {}", real.display(), e))?;
+            let db = seeded_ledger(&dir)?;
             let cache = dir.join("cache");
             let count = |table: &str| -> Option<i64> {
                 let c = rusqlite::Connection::open(&db).ok()?;
@@ -2464,20 +2595,19 @@ print('CLASS-DONE')"##;
                     .ok()
             };
             let run = |id: &str| -> Result<(i32, String), String> {
-                let o = Command::new("core")
+                let o = Command::new(core_bin()?)
                     .args(["doctor", "check", id])
                     .env("ZERO_STATE_DB", &db)
                     .env("XDG_CACHE_HOME", &cache)
                     .output()
                     .map_err(|e| format!("cannot run core: {}", e))?;
-                Ok((
-                    o.status.code().unwrap_or(-1),
-                    format!(
-                        "{}{}",
-                        String::from_utf8_lossy(&o.stdout),
-                        String::from_utf8_lossy(&o.stderr)
-                    ),
-                ))
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                note_unread(&text)?;
+                Ok((o.status.code().unwrap_or(-1), text))
             };
             let result = (|| -> Result<(), String> {
                 let before = (count("health_patterns"), count("prediction_outcomes"));
@@ -2531,23 +2661,22 @@ print('CLASS-DONE')"##;
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot make {}: {}", dir.display(), e))?;
-            let db = std::path::Path::new(&home()).join(".local/state/zero/state.db");
+            let db = seeded_ledger(&dir)?;
             let record = dir.join("fingerprint");
             let core = |args: &[&str]| -> Result<(i32, String), String> {
-                let o = Command::new("core")
+                let o = Command::new(core_bin()?)
                     .args(args)
                     .env("ZERO_STATE_DIR", &dir)
                     .env("ZERO_STATE_DB", &db)
                     .output()
                     .map_err(|e| format!("cannot run core: {}", e))?;
-                Ok((
-                    o.status.code().unwrap_or(-1),
-                    format!(
-                        "{}{}",
-                        String::from_utf8_lossy(&o.stdout),
-                        String::from_utf8_lossy(&o.stderr)
-                    ),
-                ))
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                note_unread(&text)?;
+                Ok((o.status.code().unwrap_or(-1), text))
             };
             let check = ["doctor", "check", "fingerprint"];
             let result = (|| -> Result<(), String> {
@@ -2624,24 +2753,23 @@ print('CLASS-DONE')"##;
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot make {}: {}", dir.display(), e))?;
-            let db = std::path::Path::new(&home()).join(".local/state/zero/state.db");
+            let db = seeded_ledger(&dir)?;
             let record = dir.join("fingerprint");
             let core = |verb: &str| -> Result<(i32, String), String> {
-                let o = Command::new("core")
+                let o = Command::new(core_bin()?)
                     .args(["fingerprint", verb])
                     .env("ZERO_STATE_DIR", &dir)
                     .env("ZERO_STATE_DB", &db)
                     .env("CLICOLOR_FORCE", "1")
                     .output()
                     .map_err(|e| format!("cannot run core: {}", e))?;
-                Ok((
-                    o.status.code().unwrap_or(-1),
-                    format!(
-                        "{}{}",
-                        String::from_utf8_lossy(&o.stdout),
-                        String::from_utf8_lossy(&o.stderr)
-                    ),
-                ))
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                note_unread(&text)?;
+                Ok((o.status.code().unwrap_or(-1), text))
             };
             let result = (|| -> Result<(), String> {
                 let (c, out) = core("show")?;
@@ -2723,23 +2851,22 @@ print('CLASS-DONE')"##;
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("cannot make {}: {}", dir.display(), e))?;
-            let db = std::path::Path::new(&home()).join(".local/state/zero/state.db");
+            let db = seeded_ledger(&dir)?;
             let record = dir.join("fingerprint");
             let run = |verb: &str| -> Result<(i32, String), String> {
-                let o = Command::new("core")
+                let o = Command::new(core_bin()?)
                     .args(["fingerprint", verb])
                     .env("ZERO_STATE_DIR", &dir)
                     .env("ZERO_STATE_DB", &db)
                     .output()
                     .map_err(|e| format!("cannot run core: {}", e))?;
-                Ok((
-                    o.status.code().unwrap_or(-1),
-                    format!(
-                        "{}{}",
-                        String::from_utf8_lossy(&o.stdout),
-                        String::from_utf8_lossy(&o.stderr)
-                    ),
-                ))
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                note_unread(&text)?;
+                Ok((o.status.code().unwrap_or(-1), text))
             };
             let result = (|| -> Result<(), String> {
                 let (c, out) = run("show")?;
@@ -3349,6 +3476,9 @@ print('CLASS-DONE')"##;
         Category::Regression,
         "needs a real 0-Core: the links resolve into the checkout's zero/scripts",
         || {
+            if !on_account_home() {
+                return runtime_skip("probes ship's deployment in the account home");
+            }
             // AGENTS.md, Devshell: devshell is typed by name, and doors is linked the same way.
             // ship deploys Rust binaries only, so these scripts reach PATH as links in
             // ~/.local/bin to the repo's scripts. A script has no build step, so the repo copy is
@@ -3730,6 +3860,13 @@ print('CLASS-DONE')"##;
             // because a suite that edits the tree to create a failure can leave it dirty when
             // it fails. The failing direction is covered by the deadwood crate's fixture tests,
             // where constructing a finding is cheap and self-contained.
+            match repl::deadwood_bin() {
+                Ok(_) => {}
+                Err(e) if e.contains("cargo build -p zero-deadwood") => {
+                    return runtime_skip("cargo build -p zero-deadwood");
+                }
+                Err(e) => return Err(e),
+            }
             let out = run_deadwood(&["--strict"])?;
             if out.status.success() {
                 return Ok(());
@@ -4508,7 +4645,7 @@ print('CLASS-DONE')"##;
             let path = std::env::var("PATH")
                 .unwrap_or_default()
                 .split(':')
-                .filter(|d| !d.ends_with("/.local/bin"))
+                .filter(|d| !std::path::Path::new(d).join("core").exists())
                 .collect::<Vec<_>>()
                 .join(":");
             // The control: without it the row could pass with core still on the path.

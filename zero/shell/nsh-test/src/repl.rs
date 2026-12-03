@@ -95,14 +95,31 @@ fn absolute_shell(p: &str) -> String {
 /// one at paths::bin_dir, the same two arms as fsh_bin. A binary that is not on disk is refused
 /// with its path, never handed to PATH to resolve: a missing deadwood is not a passing check.
 pub fn deadwood_bin() -> Result<String, String> {
-    resolve_bin(
-        "DEADWOOD_BIN",
-        std::env::var("DEADWOOD_BIN").ok(),
-        zero_core::paths::bin_dir().join("zero-deadwood"),
-    )
+    if let Ok(named) = std::env::var("DEADWOOD_BIN") {
+        if std::path::Path::new(&named).exists() {
+            return Ok(named);
+        }
+        return Err(format!(
+            "DEADWOOD_BIN names a binary that does not exist: {named}"
+        ));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sib = dir.join("zero-deadwood");
+            if sib.exists() {
+                return Ok(sib.display().to_string());
+            }
+        }
+    }
+    let deployed = zero_core::paths::bin_dir().join("zero-deadwood");
+    if deployed.exists() {
+        return Ok(deployed.display().to_string());
+    }
+    Err("cargo build -p zero-deadwood".to_string())
 }
 
 /// The rule both arms keep: a named binary must exist, and so must the deployed fallback.
+#[cfg(test)]
 fn resolve_bin(
     var: &str,
     named: Option<String>,
