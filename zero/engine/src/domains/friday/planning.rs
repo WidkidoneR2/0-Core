@@ -10,6 +10,12 @@ fn now_ts() -> i64 {
         .unwrap_or(0)
 }
 static INIT_TABLES: &str = "
+-- INT-378: the session roll reads and writes friday_state, which only the second phase created.
+CREATE TABLE IF NOT EXISTS friday_state (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS friday_session_context (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id      TEXT NOT NULL,
