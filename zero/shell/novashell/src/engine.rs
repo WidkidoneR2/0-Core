@@ -163,6 +163,10 @@ pub(crate) struct Reported {
 
 impl Engine {
     pub fn new(db: StateDb, core_root: String, before_rules: Vec<BeforeRunRule>) -> Self {
+        // INT-383: in a test build, the cache home is a scratch directory before any command can
+        // write the caret file. Compiled out of every other build.
+        #[cfg(test)]
+        crate::test_env::scratch_cache_home();
         Self {
             shell_vars: HashMap::new(),
             last_exit_code: None,

@@ -16,3 +16,19 @@ static ENV: Mutex<()> = Mutex::new(());
 pub fn lock() -> MutexGuard<'static, ()> {
     ENV.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// INT-383: the cache home of every test in this binary is a scratch directory.
+///
+/// The executor writes the prompt's caret file, `zero/last-exit-status`, below the XDG cache
+/// home after every command it runs. A test that runs a command through an Engine therefore
+/// wrote the real file of whoever ran `cargo test`, and a live shell reads that file to colour
+/// its prompt. Engine::new calls this in test builds, so a test cannot forget it. The directory
+/// is named for this process and sits under the temp dir; it is set once, before the first
+/// Engine exists, and never changed again.
+pub fn scratch_cache_home() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("nsh-unit-cache-{}", std::process::id()));
+        std::env::set_var("XDG_CACHE_HOME", dir);
+    });
+}

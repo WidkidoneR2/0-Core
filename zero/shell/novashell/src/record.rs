@@ -544,6 +544,9 @@ mod tests {
     fn int377_a_status_file_cannot_change_the_engine_status() {
         const CHILD: &str = "NSH_INT377_CHILD";
         if std::env::var_os(CHILD).is_some() {
+            // INT-383: building an engine moves the cache home to a scratch directory, so build
+            // one first and resolve the file after it, or the file written is not the one named.
+            let _first = engine();
             let file = zero_core::paths::last_exit_status_file();
             std::fs::create_dir_all(file.parent().expect("cache dir")).expect("cache dir");
             // (engine status, text in the file, status after the event). The caret channel is 0 or 1.
