@@ -23,6 +23,7 @@ pub mod refuse;
 pub mod registry;
 #[cfg(feature = "db")]
 pub mod state_db;
+pub mod text;
 pub mod theme;
 pub mod version;
 #[cfg(feature = "ui")]
