@@ -14,7 +14,7 @@
 //! limit -- and a cap that writes a real kernel file and still lets the process run would be
 //! WORSE than the decoration it replaced, because it would look verified.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Where this user's delegated cgroup subtree lives, if there is one.
 ///
@@ -57,7 +57,7 @@ fn delegated_root() -> Option<PathBuf> {
                 }
             }
         }
-        if !here.pop() || here == *"/sys/fs/cgroup" {
+        if !here.pop() || here.as_path() == Path::new("/sys/fs/cgroup") {
             return None;
         }
     }
