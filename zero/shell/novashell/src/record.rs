@@ -649,17 +649,54 @@ mod tests {
     }
 
     /// INT-383, a guard. Moving the cache home must not stop the caret file from being written:
-    /// a failed command still leaves the word failure where the prompt reads it.
+    /// a failed command still leaves the word failure where the prompt reads it. Every engine in
+    /// this binary shares one scratch cache home, so another test's command can rewrite the file
+    /// between this command and the read. This test therefore runs in a child process with its own
+    /// cache directory, where nothing else writes the file, like the INT-377 test above.
     #[test]
     fn int383_a_failed_command_still_writes_failure_to_the_caret_file() {
-        let mut e = engine();
-        run(&mut e, "false");
-        let file = zero_core::paths::last_exit_status_file();
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
-        assert_eq!(
-            text.trim(),
-            "failure",
-            "expected failure in {file:?} after a failed command; observed {text:?}"
+        const CHILD: &str = "NSH_INT383_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let mut e = engine();
+            run(&mut e, "false");
+            let file = zero_core::paths::last_exit_status_file();
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            assert_eq!(
+                text.trim(),
+                "failure",
+                "expected failure in {file:?} after a failed command; observed {text:?}"
+            );
+            return;
+        }
+        let base = std::env::temp_dir().join(format!(
+            "nsh-int383-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "record::tests::int383_a_failed_command_still_writes_failure_to_the_caret_file",
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HOME", base.join("home"))
+            .env("XDG_STATE_HOME", base.join("state"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "child {}: {text}", out.status);
+        assert!(
+            text.contains("1 passed"),
+            "the child test did not run: {text}"
         );
     }
 }
