@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-test"
-version = "2.2.10"
+version = "2.3.0"
 dependencies = [
  "chrono",
  "colored",
