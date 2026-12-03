@@ -55,6 +55,13 @@ impl Intent {
     }
 }
 
+/// INT-379. The payload of the intent_started and intent_completed events: JSON, with the id as
+/// a JSON string. It was written with the backslashes of a Rust string left in the text, so no
+/// reader could parse it.
+fn intent_event_payload(id: &str) -> String {
+    format!(r#"{{"id":{}}}"#, crate::runtime::json_text(id))
+}
+
 fn intents_dir(ctx: &AppContext) -> PathBuf {
     ctx.fpath("intents")
 }
@@ -1361,7 +1368,7 @@ pub fn start(ctx: &AppContext, id: &str) -> CoreResult<()> {
         ctx,
         "intent",
         "intent_started",
-        &format!(r#"{{\"id\":\"{}\"}}"#, id),
+        &intent_event_payload(id),
         "core",
         None,
     );
@@ -3465,7 +3472,7 @@ pub fn complete_intent(
         ctx,
         "intent",
         "intent_completed",
-        &format!(r#"{{\"id\":\"{}\"}}"#, id),
+        &intent_event_payload(id),
         "core",
         None,
     );
@@ -8102,5 +8109,24 @@ mod int367_one_reader_tests {
         assert!(flight.is_empty(), "{flight:?}");
         // 913 has an id and a title and no status: the folder stands in, as before.
         assert_eq!(parsed, vec!["913 [open]".to_string()]);
+    }
+}
+
+/// INT-379. The payload of the intent events is JSON.
+#[cfg(test)]
+mod int379_tests {
+    use super::*;
+
+    #[test]
+    fn int379_intent_event_payload_is_json_with_the_id_as_a_string() {
+        let v: serde_json::Value = serde_json::from_str(&intent_event_payload("379")).unwrap();
+        assert_eq!(v["id"], "379");
+        assert_eq!(intent_event_payload("379"), r#"{"id":"379"}"#);
+    }
+
+    #[test]
+    fn int379_intent_event_payload_is_json_for_any_id_text() {
+        let v: serde_json::Value = serde_json::from_str(&intent_event_payload("a\"b\\c")).unwrap();
+        assert_eq!(v["id"], "a\"b\\c");
     }
 }

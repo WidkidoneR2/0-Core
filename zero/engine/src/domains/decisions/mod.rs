@@ -257,8 +257,11 @@ pub fn decide(ctx: &AppContext, description: &str, intent_id: Option<&str>) -> C
         "core",
         "ok",
         Some(&format!(
-            r#"{{"dec_id":"{}","description":"{}","context_hash":"{}","risk":{:.2}}}"#,
-            dec_id, description, fingerprint, risk
+            r#"{{"dec_id":{},"description":{},"context_hash":{},"risk":{:.2}}}"#,
+            crate::runtime::json_text(&dec_id),
+            crate::runtime::json_text(description),
+            crate::runtime::json_text(&fingerprint),
+            risk
         )),
     );
 

@@ -23,7 +23,11 @@ pub fn decide(ctx: &AppContext, what: &str, why: &str, ties_to: &str) -> CoreRes
         ctx,
         "decisions",
         "decision_recorded",
-        &format!(r#"{{"what":"{}","ties_to":"{}"}}"#, what, ties_to),
+        &format!(
+            r#"{{"what":{},"ties_to":{}}}"#,
+            crate::runtime::json_text(what),
+            crate::runtime::json_text(ties_to)
+        ),
         "core",
         None,
     );
