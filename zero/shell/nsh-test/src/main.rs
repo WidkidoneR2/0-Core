@@ -9047,3 +9047,357 @@ mod int383_hermetic_cache {
         }
     }
 }
+
+#[cfg(test)]
+mod nsh_test_int385_tests {
+    use std::process::{Command, Stdio};
+
+    fn production_source() -> &'static str {
+        let src = include_str!("main.rs");
+        let cut = src
+            .find("\nmod nsh_test_int385_tests")
+            .expect("the test module is in main.rs");
+        &src[..cut]
+    }
+
+    fn rust_string_at(src: &str, at: usize) -> Result<(String, usize), String> {
+        let bytes = src.as_bytes();
+        if at >= bytes.len() || bytes[at] != b'"' {
+            return Err("expected a string literal".into());
+        }
+        let mut i = at + 1;
+        let mut out = String::new();
+        while i < bytes.len() {
+            let c = bytes[i];
+            if c == b'\\' {
+                let nxt = *bytes.get(i + 1).ok_or("unterminated string escape")?;
+                let ch = match nxt {
+                    b'n' => '\n',
+                    b'r' => '\r',
+                    b't' => '\t',
+                    b'\\' => '\\',
+                    b'"' => '"',
+                    b'\'' => '\'',
+                    other => {
+                        return Err(format!("unsupported string escape: \\{}", other as char));
+                    }
+                };
+                out.push(ch);
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                return Ok((out, i + 1));
+            }
+            out.push(c as char);
+            i += 1;
+        }
+        Err("unterminated string literal".into())
+    }
+
+    fn fn_span(src: &str, name: &str) -> Option<(usize, usize)> {
+        let header = format!("fn {name}(");
+        let start = src.find(&header)?;
+        let rest = &src[start + header.len()..];
+        let end_rel = rest.find("\nfn ").unwrap_or(rest.len());
+        Some((start, start + header.len() + end_rel))
+    }
+
+    fn case_span(src: &str, name: &str) -> Option<(usize, usize)> {
+        let needle = format!("\"{name}\"");
+        let at = src.find(&needle)?;
+        let start = src[..at].rfind("results.push")?;
+        let after = at + needle.len();
+        let end = src[after..]
+            .find("\n    results.push")
+            .map(|i| after + i)
+            .unwrap_or(src.len());
+        Some((start, end))
+    }
+
+    fn contains_at(span: (usize, usize), at: usize) -> bool {
+        at >= span.0 && at < span.1
+    }
+
+    fn tool_present(name: &str) -> bool {
+        Command::new(name)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    fn account_home() -> String {
+        let uid = Command::new("id")
+            .arg("-u")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let table = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+        for line in table.lines() {
+            let parts: Vec<&str> = line.split(':').collect();
+            if parts.len() >= 6 && parts[2] == uid {
+                return parts[5].to_string();
+            }
+        }
+        String::new()
+    }
+
+    fn scratch_pair(label: &str) -> (String, String) {
+        let pid = std::process::id();
+        let home = format!("/tmp/int385-{label}-home-{pid}");
+        let state = format!("/tmp/int385-{label}-state-{pid}");
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&home).expect("scratch home");
+        std::fs::create_dir_all(&state).expect("scratch state dir");
+        let repo = super::core_root();
+        let _ = std::os::unix::fs::symlink(&repo, format!("{home}/0-core"));
+        (home, state)
+    }
+
+    fn run_devshell(home: &str, state: &str, allow_foreign: bool) -> (i32, String, String) {
+        let script = format!("{}/zero/scripts/devshell", super::core_root());
+        let mut cmd = Command::new("bash");
+        cmd.arg(&script)
+            .arg("sh")
+            .arg("-c")
+            .arg("echo ran")
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", home)
+            .env("ZERO_STATE_DIR", state)
+            .env("ZERO_STATE_DB", format!("{state}/state.db"))
+            .env("TERM", "xterm-256color")
+            .env("LANG", "C.UTF-8");
+        if allow_foreign {
+            cmd.env("DEVSHELL_ALLOW_FOREIGN_HOME", "1");
+        }
+        let out = cmd.output().expect("could not start devshell");
+        let code = out.status.code().unwrap_or(1);
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        (code, stdout, stderr)
+    }
+
+    #[test]
+    fn int385_devshell_refuses_a_home_that_is_not_the_account_home() {
+        if !tool_present("bwrap") || !tool_present("python3") {
+            eprintln!(
+                "int385_devshell_refuses_a_home_that_is_not_the_account_home: skipped, bwrap or python3 is absent"
+            );
+            return;
+        }
+        let (home, state) = scratch_pair("refuse");
+        let account = account_home();
+        assert!(
+            !account.is_empty() && account != home,
+            "the scratch home must differ from the account home"
+        );
+        let (code, stdout, stderr) = run_devshell(&home, &state, false);
+        let mut problems = Vec::new();
+        if code == 0 {
+            problems.push("exit was 0".to_string());
+        }
+        if stdout.contains("ran") {
+            problems.push("stdout contained ran".to_string());
+        }
+        if !stderr.contains(&home) || !stderr.contains(&account) {
+            problems.push("stderr did not name both homes".to_string());
+        }
+        assert!(
+            problems.is_empty(),
+            "{}; stdout {stdout:?}; stderr {stderr:?}",
+            problems.join("; ")
+        );
+    }
+
+    #[test]
+    fn int385_devshell_foreign_home_opt_in_names_itself() {
+        if !tool_present("bwrap") || !tool_present("python3") {
+            eprintln!(
+                "int385_devshell_foreign_home_opt_in_names_itself: skipped, bwrap or python3 is absent"
+            );
+            return;
+        }
+        let (home, state) = scratch_pair("optin");
+        let (_code, stdout, stderr) = run_devshell(&home, &state, true);
+        let combined = format!("{stdout}\n{stderr}");
+        assert!(
+            combined.contains("home=NOT-THE-ACCOUNT-HOME"),
+            "banner line did not contain home=NOT-THE-ACCOUNT-HOME; stdout {stdout:?}; stderr {stderr:?}"
+        );
+    }
+
+    #[test]
+    fn int385_unknown_category_is_refused() {
+        let src = production_source();
+        let start = src.find("fn main() {").expect("fn main is in main.rs");
+        let rest = &src[start..];
+        let end = rest.find("\n#[cfg(test)]").unwrap_or(rest.len());
+        let body = &rest[..end];
+        let cat_at = body
+            .find("let category_filter")
+            .expect("main reads a category filter");
+        let run_at = body
+            .find("run_cases(all_tests())")
+            .expect("main calls run_cases(all_tests())");
+        assert!(
+            cat_at < run_at,
+            "the category filter is read after run_cases(all_tests())"
+        );
+        let span = &body[cat_at..run_at];
+        let names = [
+            "repl",
+            "tilde",
+            "pipes",
+            "vocabulary",
+            "heredoc",
+            "signals",
+            "regression",
+            "performance",
+            "hostile",
+            "leak",
+        ];
+        let missing: Vec<&str> = names.iter().copied().filter(|n| !span.contains(n)).collect();
+        let exits = span.contains("exit(2)");
+        assert!(
+            exits && missing.is_empty(),
+            "category name is not validated against the declared categories before run_cases(all_tests()), or the refusal does not exit 2; missing {missing:?}; exit 2 present: {exits}"
+        );
+    }
+
+    #[test]
+    fn int385_stored_fact_has_no_doubled_percent() {
+        let src = production_source();
+        let (start, end) = fn_span(src, "store_results").expect("store_results is in main.rs");
+        let body = &src[start..end];
+        let doubled = format!("{}{}", '%', '%');
+        let mut hits = Vec::new();
+        let mut i = 0;
+        while let Some(rel) = body[i..].find("format!") {
+            let at = i + rel;
+            if let Some(q) = body[at..].find('"') {
+                let quote = at + q;
+                if let Ok((text, next)) = rust_string_at(body, quote) {
+                    if text.contains(&doubled) {
+                        hits.push(text);
+                    }
+                    i = next;
+                    continue;
+                }
+            }
+            i = at + "format!".len();
+        }
+        assert!(
+            hits.is_empty(),
+            "a format string in store_results contains two consecutive percent signs: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn int385_no_case_runs_core_from_path() {
+        let src = production_source();
+        let needle = "Command::new(\"core\")";
+        let n = src.matches(needle).count();
+        assert_eq!(
+            n, 0,
+            "observed {n} Command::new(\"core\") sites outside the test module"
+        );
+    }
+
+    #[test]
+    fn int385_no_case_names_the_live_ledger() {
+        let src = production_source();
+        let needle = ".local/state/zero/state.db";
+        let builder = fn_span(src, "fixture_home_build").expect("fixture builder");
+        let tree = case_span(src, "fixture_tree_is_complete").expect("fixture tree case");
+        let listed = case_span(src, "state_db_exists").expect("fixture ledger case");
+        let mut bad = 0usize;
+        let mut at = 0usize;
+        while let Some(rel) = src[at..].find(needle) {
+            let pos = at + rel;
+            let ok = contains_at(builder, pos)
+                || contains_at(tree, pos)
+                || contains_at(listed, pos);
+            if !ok {
+                bad += 1;
+            }
+            at = pos + needle.len();
+        }
+        assert_eq!(
+            bad, 0,
+            "observed {bad} sites of the live ledger path outside the fixture builder and the fixture-tree cases"
+        );
+    }
+
+    #[test]
+    fn int385_pwd_case_compares_the_launch_directory() {
+        let src = production_source();
+        let (start, end) = case_span(src, "pwd_returns_path").expect("pwd_returns_path is registered");
+        let chunk = &src[start..end];
+        assert!(
+            !(chunk.contains("expect_contains") && chunk.contains("home()")),
+            "pwd_returns_path still calls expect_contains with home()"
+        );
+    }
+
+    #[test]
+    fn int385_core_absent_case_removes_every_core_directory() {
+        let src = production_source();
+        let (start, end) = case_span(src, "repl_277_g3_core_absent_from_path_still_starts")
+            .expect("the core-absent case is registered");
+        let chunk = &src[start..end];
+        assert!(
+            !chunk.contains("/.local/bin"),
+            "repl_277_g3_core_absent still filters on the literal /.local/bin"
+        );
+    }
+
+    #[test]
+    fn int385_all_ten_categories_are_declared() {
+        let src = production_source();
+        let start = src.find("enum Category {").expect("Category enum");
+        let rest = &src[start..];
+        let end = rest.find('}').expect("Category enum ends");
+        let mut names = Vec::new();
+        for line in rest[..end].lines() {
+            let t = line.trim().trim_end_matches(',');
+            if t.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
+                && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                names.push(t.to_string());
+            }
+        }
+        assert_eq!(
+            names,
+            [
+                "Repl",
+                "Tilde",
+                "Pipes",
+                "Vocabulary",
+                "Heredoc",
+                "Signals",
+                "Regression",
+                "Performance",
+                "Hostile",
+                "Leak",
+            ]
+        );
+    }
+
+    #[test]
+    fn int385_case_names_are_unique() {
+        let cases = super::all_tests();
+        let names: Vec<String> = cases.iter().map(|c| c.name.clone()).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        let mut unique = sorted.clone();
+        unique.dedup();
+        assert_eq!(unique, sorted, "case names are not unique");
+    }
+}
