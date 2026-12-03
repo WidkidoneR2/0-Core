@@ -27,13 +27,10 @@ fn next_id(ctx: &AppContext) -> String {
     format!("GOAL-{:03}", count + 1)
 }
 
-fn read_health(_ctx: &AppContext) -> u32 {
-    std::fs::read_to_string(zero_core::paths::health_cache())
-        .unwrap_or_else(|_| "95".to_string())
-        .trim()
-        .trim_end_matches('%')
-        .parse()
-        .unwrap_or(95)
+/// INT-379. The health the doctor measured, or None when it never ran. health.txt was read here
+/// before and nothing writes it, so this command said 95 on every machine.
+fn read_health(_ctx: &AppContext) -> Option<u32> {
+    zero_core::paths::read_health().map(u32::from)
 }
 
 pub fn list(ctx: &AppContext) -> CoreResult<()> {
@@ -87,13 +84,18 @@ pub fn generate(ctx: &AppContext) -> CoreResult<()> {
     println!();
     let health = read_health(ctx);
     let mut proposed: Vec<(String, String, String, String)> = vec![];
-    if health < 95 {
-        proposed.push((
+    match health {
+        Some(h) if h < 95 => proposed.push((
             "Restore health to 95%+".to_string(),
-            format!("Health is {}% — below threshold", health),
+            format!("Health is {}% — below threshold", h),
             "Run: d — review warnings".to_string(),
             "HIGH".to_string(),
-        ));
+        )),
+        Some(_) => {}
+        None => {
+            println!("  Health not measured — run: d");
+            println!();
+        }
     }
     println!("  {} goal(s) proposed from evidence:", proposed.len());
     println!();
@@ -132,15 +134,18 @@ pub fn generate(ctx: &AppContext) -> CoreResult<()> {
 
 pub fn priority(ctx: &AppContext) -> CoreResult<()> {
     let health = read_health(ctx);
-    println!(
-        "  Health: {}%  Gate: {}",
-        health,
-        if health >= 95 {
-            "expansion enabled"
-        } else {
-            "stability goals only"
-        }
-    );
+    match health {
+        Some(h) => println!(
+            "  Health: {}%  Gate: {}",
+            h,
+            if h >= 95 {
+                "expansion enabled"
+            } else {
+                "stability goals only"
+            }
+        ),
+        None => println!("  Health: not measured  Gate: not applied — run: d"),
+    }
     list(ctx)
 }
 

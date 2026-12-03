@@ -1286,18 +1286,6 @@ mod health_class_tests {
             "F-0074",
         ),
         (
-            "engine:domains/goals/mod.rs",
-            r#".unwrap_or(95)"#,
-            1,
-            "F-0069",
-        ),
-        (
-            "engine:domains/goals/mod.rs",
-            r#".unwrap_or_else(|_| "95".to_string())"#,
-            1,
-            "F-0069",
-        ),
-        (
             "engine:domains/predict/mod.rs",
             r#".unwrap_or(95);"#,
             2,
