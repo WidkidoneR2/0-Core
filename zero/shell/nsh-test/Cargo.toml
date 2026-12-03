@@ -3,7 +3,7 @@ name = "nsh-test"
 version = "2.2.10"
 edition = "2021"
 license = "MIT"
-description = "nsh permanent regression suite -- INT-202"
+description = "the NovaShell behaviour suite"
 
 [dependencies]
 # INT-383: main.rs reads the tool registry (zero_core::registry), which zero-core builds only with

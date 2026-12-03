@@ -1,5 +1,11 @@
 # Changelog -- nsh-test
 
+### 2026-12-03 -- the banner says what this run did
+
+The title is one sentence: the NovaShell behaviour suite. The header names the
+shell, the home, the ledger and the cache. A category run stores nothing, and
+an unknown category exits 2 before any case runs. See INT-385.
+
 ### 🌲 2.0.0 -- the number means something
 
 The suite decides when the shell is safe to deploy. Before this, it printed a number that moved

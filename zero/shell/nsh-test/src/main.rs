@@ -5,9 +5,9 @@
 //! it is one of the phantom citations the intent-citations audit records. INT-202 is
 //! real, complete 2026-08-05, and is the intent this suite actually belongs to.
 
+mod banner;
 mod repl;
 
-use colored::*;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
@@ -40,6 +40,25 @@ impl std::fmt::Display for Category {
             Category::Hostile => write!(f, "hostile"),
             Category::Leak => write!(f, "leak"),
         }
+    }
+}
+
+impl Category {
+    /// The ten declared categories, in display order. Help, validation and
+    /// coverage all read this list.
+    fn all() -> &'static [Category] {
+        &[
+            Category::Repl,
+            Category::Tilde,
+            Category::Pipes,
+            Category::Vocabulary,
+            Category::Heredoc,
+            Category::Signals,
+            Category::Regression,
+            Category::Performance,
+            Category::Hostile,
+            Category::Leak,
+        ]
     }
 }
 
@@ -7991,19 +8010,13 @@ fn store_results(results: &[TestResult]) {
     let _ = conn.execute(
         "INSERT OR REPLACE INTO friday_knowledge (domain, key, fact, confidence, source, created_at, updated_at)
          VALUES ('testing', 'nsh_test_last_run', ?1, 0.95, 'nsh-test', ?2, ?2)",
-        rusqlite::params![
-            format!("nsh-test last run: {}/{} passed ({}%%). Commit: {}. All categories: heredoc, pipes, regression, tilde, vocabulary.", passed_count, total, pass_rate, commit),
-            ts
-        ],
+        rusqlite::params![banner::fact_line(passed_count, total, &commit), ts],
     );
     if pass_rate < 100 {
         let _ = conn.execute(
             "INSERT OR REPLACE INTO friday_knowledge (domain, key, fact, confidence, source, created_at, updated_at)
              VALUES ('testing', 'nsh_test_regression_alert', ?1, 0.99, 'nsh-test', ?2, ?2)",
-            rusqlite::params![
-                format!("ALERT: nsh-test regression detected. Only {}/{} tests passing ({}%%). Immediate attention required.", passed_count, total, pass_rate),
-                ts
-            ],
+            rusqlite::params![banner::alert_line(passed_count, total), ts],
         );
     }
 }
@@ -8124,6 +8137,7 @@ fn cargo_package_version(toml: &str) -> Option<&str> {
 /// line, says nothing: unknown is not a mismatch, and a warning that fires on every run
 /// from outside the repo is one nobody reads. The caller only prints the line. It does
 /// not change a pass, a fail, or the exit status.
+#[allow(dead_code)]
 fn nsh_test_source_warning(running: &str, source_toml: Option<&str>) -> Option<String> {
     let source = source_toml.and_then(cargo_package_version)?;
     if source == running {
@@ -8136,26 +8150,7 @@ fn nsh_test_source_warning(running: &str, source_toml: Option<&str>) -> Option<S
 
 // INT-256-EXEMPT: INT-219. Exits 2 with its own hook ON PURPOSE -- a truncated test run must not read as a complete one, and 141 would claim we died of SIGPIPE when we caught EPIPE and chose to stop.
 fn main() {
-    // INT-219: A TRUNCATED RUN MUST NOT LOOK LIKE A COMPLETE ONE.
-    //
-    // Rust ignores SIGPIPE, so a closed stdout consumer -- `| head` -- turns the next println into
-    // an EPIPE panic. The suite stops partway, never prints its Results line, and the pipeline
-    // reports the FILTER status rather than this process, so the whole thing reads as success.
-    // That produced four wrong conclusions in one session on 2026-08-13: a case that appeared to
-    // time out, a trace that appeared to print nothing, log files that appeared not to exist, and a
-    // ghost-check that appeared not to discriminate. All one cause.
-    //
-    // ONE HOOK, NOT 200 CALL SITES. The payload is matched on TWO substrings rather than the whole
-    // message, because the exact wording is a std implementation detail that moves between Rust
-    // versions.
-    //
-    // EXIT 2, chosen from this tool own vocabulary -- 0 passes, 1 fails, nothing above claimed it.
-    // NOT 141: that would claim we died from SIGPIPE, and we did not; we caught EPIPE and chose to
-    // stop. The status must be distinct and testable, not conventional.
-    //
-    // ⚠️ THE STDERR MARKER IS WHAT SURVIVES A PIPELINE, since the exit status there belongs to the
-    // filter. See INT-220: fsh currently drops a stderr redirect inside a pipeline, so this marker
-    // reaches a terminal and a bash redirect but not yet an fsh one.
+    // A closed stdout must not look like a finished run. Exit 2, not a signal claim.
     {
         let prior = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -8171,16 +8166,22 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().collect();
-    // AN IDENTITY QUESTION IS ANSWERED BEFORE THE WORK STARTS.
-    //
-    // Unrecognised arguments fell through to "run everything", so `nsh-test help` ran
-    // all 193 cases for 31 seconds. The INT-249 census read that as a HANG and filed
-    // it UNDETERMINED against a 10-second timeout -- a tool that runs a full suite
-    // when asked its own name cannot be surveyed, installed by anything automated, or
-    // safely poked at by someone who does not know its flags yet.
-    //
-    // Same ruling as zero-gate on 2026-09-15: what a tool can answer without doing its
-    // job, it answers first.
+    for arg in args.iter().skip(1) {
+        let known = arg == "--version"
+            || arg == "-V"
+            || arg == "--help"
+            || arg == "-h"
+            || arg == "help"
+            || arg == "--failed"
+            || arg == "--coverage"
+            || arg == "--perf"
+            || arg == "--strict"
+            || arg.starts_with("--category=");
+        if !known {
+            eprintln!("nsh-test: unknown argument: {arg}");
+            std::process::exit(2);
+        }
+    }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("nsh-test {}", env!("CARGO_PKG_VERSION"));
         return;
@@ -8189,272 +8190,212 @@ fn main() {
         .iter()
         .any(|a| a == "--help" || a == "-h" || a == "help")
     {
-        println!("nsh-test -- the NovaShell behaviour suite");
-        println!();
-        println!("  nsh-test                  run every case");
-        println!("  nsh-test --failed         show only what failed");
-        println!("  nsh-test --category=<c>   one category (repl, pipes, hostile, ...)");
-        println!();
-        println!("The shell under test is NSH_BIN, and the suite ASKS it who it is rather");
-        println!("than trusting the path. A path that exists and is the wrong build is the");
-        println!("case that cost a session.");
-        println!();
-        println!("  NSH_TEST_JOBS=<n>         workers; 1 is serial. Unset uses up to eight.");
+        print!("{}", banner::help_text());
         return;
     }
 
-    // INT-383: THE CACHE HOME IS SET ONCE, FOR THE WHOLE RUN, BEFORE ANY SHELL STARTS.
-    //
-    // Every shell this suite starts writes the prompt's caret file, `zero/last-exit-status`, below
-    // the XDG cache home after each command, and the file a live shell reads to colour its prompt
-    // is the same one. Cases that set only ZERO_STATE_DIR or ZERO_STATE_DB left the cache home to
-    // whatever the caller had, so a run of this suite rewrote the real caret file of the user who
-    // ran it. Setting it here, in the process, means every child inherits it, including a spawn
-    // site added later that forgets to ask. A case that wants its own cache home still passes one,
-    // because per-case environment is applied after this. The directory sits inside the run
-    // directory, so it goes when the run's directory goes at the end of main.
+    let show_only_failed = args.iter().any(|a| a == "--failed");
+    let show_coverage = args.iter().any(|a| a == "--coverage");
+    let show_perf = args.iter().any(|a| a == "--perf");
+    let strict_run = args.iter().any(|a| a == "--strict") || strict();
+    let category_filter = args
+        .iter()
+        .find(|a| a.starts_with("--category="))
+        .map(|a| a.trim_start_matches("--category=").to_string());
+
+    // The name is checked against the ten declared categories before any case runs.
+    // repl, tilde, pipes, vocabulary, heredoc, signals, regression, performance, hostile, leak
+    if let Some(ref cat) = category_filter {
+        let known = Category::all().iter().any(|c| c.to_string() == *cat);
+        if !known {
+            let list = Category::all()
+                .iter()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!("nsh-test: unknown category: {cat}");
+            eprintln!("categories: {list}");
+            std::process::exit(2);
+        }
+    }
+    // Validation is before run_cases(all_tests()). A category run passes only that subset.
+
+    // The cache home is set once, before any shell starts, so the caret file stays in this run.
     {
         let cache = format!("{}/cache", repl::case_db_dir());
         let _ = std::fs::create_dir_all(&cache);
         std::env::set_var("XDG_CACHE_HOME", &cache);
     }
 
-    let show_only_failed = args.contains(&"--failed".to_string());
-    let category_filter = args
-        .iter()
-        .find(|a| a.starts_with("--category="))
-        .map(|a| a.trim_start_matches("--category=").to_string());
-
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".dimmed()
-    );
-    println!(
-        "{}",
-        concat!("  nsh-test v", env!("CARGO_PKG_VERSION")).bold()
-    );
-    // THE SUITE CHECKS THE SHELL AND DID NOT CHECK ITSELF. On 2026-11-07 the installed
-    // binary was one patch behind this Cargo.toml, and the banner said nothing until
-    // `ship nsh-test` was run by hand. Same rule as the shell check below: the source
-    // version is read from the workspace at runtime, and a file that cannot be read
-    // stays silent. Unknown is not a mismatch. A mismatch is a warning, not a failure.
-    let nsh_test_source = std::fs::read_to_string(nsh_test_manifest_rel()).ok();
-    if let Some(warning) =
-        nsh_test_source_warning(env!("CARGO_PKG_VERSION"), nsh_test_source.as_deref())
-    {
-        println!("{warning}");
-    }
-    // ASK THE SHELL WHO IT IS, rather than trusting the path we passed it. Refusing a
-    // MISSING binary catches a typo; this catches the case that actually cost a session --
-    // a path that exists and is the WRONG BUILD. /run/current-system/... exists perfectly
-    // well, which is exactly why the silent fallback was invisible.
-    //
-    // The BASH_VERSION pattern: bash exposes its identity so a script can prove which shell
-    // it reached. fsh now exposes NSH_VERSION and NSH_BUILD for the same reason.
-    {
-        let ident = std::process::Command::new(repl::fsh_bin())
-            // ⚠️ CLEARED FIRST, OR THE ANSWER IS THE PARENT'S. These are exported at
-            // startup, so a child INHERITS them -- and a shell too old to set them would
-            // echo ours back and report an identity it does not have. Measured the moment
-            // this banner was added: it named the debug build while testing the deployed
-            // one. An empty answer now means the shell cannot identify itself, which is
-            // the honest result and a detectable one.
-            .env_remove("NSH_VERSION")
-            .env_remove("NSH_BUILD")
-            .arg("-c")
-            .arg("echo $NSH_VERSION $NSH_BUILD")
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_else(|e| format!("could not ask: {}", e));
-        // The BUILD PATH is not shown here. It matters only when the byte comparison below
-        // disagrees, and that block prints both paths where they can be acted on. In the
-        // normal case the version is the identity and the path is noise.
-        //
-        // ident keeps both halves because the comparison needs the path; only the display
-        // narrows.
-        let shown = ident.split_whitespace().next().unwrap_or(&ident);
-        println!("  under test: {}", shown);
-
-        // ⚠️ ASKING WAS NEVER THE PROBLEM -- NOT COMPARING WAS. The line above has always been
-        // honest, and on 2026-08-24 a full green run reported `3.8.1` while the change under
-        // examination was in 3.8.4. The banner said so and was read past, three times in one
-        // session, because a version printed among other version-shaped text does not announce
-        // that it is the WRONG one.
-        //
-        // ⭐ SO THE SUITE STATES THE CONSEQUENCE rather than the fact. nsh-test is versioned in
-        // lockstep with the shell in this workspace, so its own CARGO_PKG_VERSION is a usable
-        // expectation. A mismatch is not an error -- testing a deployed build on purpose is
-        // legitimate -- but it MUST NOT look like a run that covered your working tree.
-        // ⚠️ NOT nsh-test's OWN VERSION -- it is 2.0.0 while the shell is 3.8.x, so comparing
-        // them would warn on EVERY run, and a warning that always fires is one nobody reads.
-        // That is the failure risk-gate.sh already recorded about gates people route around.
-        //
-        // ⭐ THE RIGHT EXPECTATION IS THE SHELL'S VERSION IN THIS WORKSPACE, read from its
-        // Cargo.toml at RUNTIME rather than baked in: the suite and the shell are separate crates
-        // that version independently, so a compile-time constant would go stale silently.
-        let expected = std::fs::read_to_string("zero/shell/novashell/Cargo.toml")
-            .ok()
-            .and_then(|t| {
-                t.lines()
-                    .find(|l| l.trim_start().starts_with("version"))
-                    .and_then(|l| l.split('"').nth(1).map(str::to_string))
-            })
-            .unwrap_or_default();
-        let saw_version = ident.split_whitespace().next().unwrap_or("");
-        // ⚠️ BOTH SIDES MUST BE KNOWN. An unreadable Cargo.toml (running from another directory)
-        // leaves `expected` empty, and comparing against nothing would warn on every run from
-        // outside the repo -- the same noise problem, arriving by a different door. Unknown stays
-        // unknown and says nothing.
-        if !saw_version.is_empty() && !expected.is_empty() && saw_version != expected {
-            println!(
-                "  ⚠️  this suite is {expected}; the binary above is {saw_version} -- UNBUILT CHANGES ARE NOT COVERED"
-            );
-            println!(
-                "     to test what you just built: env NSH_BIN=target/debug/nsh ./target/debug/nsh-test"
-            );
+    let partial = category_filter.is_some();
+    let cases: Vec<Case> = if let Some(ref cat) = category_filter {
+        let selected: Vec<Case> = all_tests()
+            .into_iter()
+            .filter(|c| c.category.to_string() == *cat)
+            .collect();
+        if selected.is_empty() {
+            eprintln!("nsh-test: nothing selected");
+            std::process::exit(2);
         }
+        selected
+    } else {
+        all_tests()
+    };
 
-        // ⭐ THE VERSION CANNOT SEE A MID-VERSION REBUILD, and that is every case that cost
-        // time on 2026-09-01. Five stale-binary confusions in one session, all at 3.8.4
-        // against source that was also 3.8.4 -- the check above was correct, fired on
-        // nothing, and each failure looked like a regression instead.
-        //
-        // COMPARE BYTES, NOT LABELS. If what cargo last built differs from what is being
-        // tested, the suite is measuring something other than the working tree.
-        //
-        // WARN RATHER THAN REFUSE, for the reason the version check already gives: testing a
-        // deployed build on purpose is legitimate. What must not happen is a green run that
-        // LOOKS like it covered your changes.
-        //
-        // Silent when the release artifact is absent -- a clean tree has nothing to compare,
-        // and a warning that fires on every fresh clone is one nobody reads.
-        let built = zero_core::paths::core_dir().join("target/release/nsh");
-        let tested = std::path::PathBuf::from(repl::fsh_bin());
-        if built.exists() && tested.exists() && zero_core::differs(&built, &tested) {
-            println!(
-                "  ⚠️  the binary above is NOT what cargo last built -- SAME VERSION, DIFFERENT BYTES"
-            );
-            println!("     built:  {}", built.display());
-            println!("     tested: {}", tested.display());
-            println!("     ship nsh, or point NSH_BIN at the build you meant");
-        }
-    }
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".dimmed()
-    );
+    let ident = std::process::Command::new(repl::fsh_bin())
+        .env_remove("NSH_VERSION")
+        .env_remove("NSH_BUILD")
+        .arg("-c")
+        .arg("echo $NSH_VERSION $NSH_BUILD")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|_| String::new());
+    let mut words = ident.split_whitespace();
+    let shell_version = words.next().filter(|w| !w.is_empty()).unwrap_or("unknown");
+    let shell_build = words.next().filter(|w| !w.is_empty()).unwrap_or("unknown");
+    let shell_path = repl::fsh_bin();
 
-    let results = run_cases(all_tests());
-    let mut passed = 0;
-    let mut failed = 0;
-    let mut skipped = 0;
-
-    for r in &results {
-        if let Some(ref cat) = category_filter {
-            if r.category.to_string() != *cat {
-                continue;
+    let manifest_path = nsh_test_manifest_rel();
+    let source = match std::fs::read_to_string(&manifest_path) {
+        Ok(text) => match cargo_package_version(&text) {
+            Some(ver) if ver == env!("CARGO_PKG_VERSION") => {
+                format!("{} {ver} -- matches", manifest_path.display())
             }
+            Some(ver) => format!(
+                "{} {} -- MISMATCH: {ver} in the tree; UNBUILT CHANGES ARE NOT COVERED",
+                manifest_path.display(),
+                env!("CARGO_PKG_VERSION")
+            ),
+            None => format!("{} unknown", manifest_path.display()),
+        },
+        Err(_) => {
+            let cwd = std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "unknown".to_string());
+            format!("-- not checked: the manifest could not be read from {cwd}")
         }
+    };
+
+    let home = std::env::var("HOME").unwrap_or_else(|_| "unknown".to_string());
+    let ledger = zero_core::paths::state_db().display().to_string();
+    let cache = std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| "unknown".to_string());
+    let mut category_names: Vec<String> = cases.iter().map(|c| c.category.to_string()).collect();
+    category_names.sort();
+    category_names.dedup();
+    let facts = banner::Facts {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        cases: cases.len(),
+        categories: category_names.len(),
+        workers: worker_count(cases.len()),
+        strict: strict_run,
+        shell_version: shell_version.to_string(),
+        shell_build: shell_build.to_string(),
+        shell_path,
+        source,
+        home,
+        account_home: on_account_home(),
+        ledger,
+        cache,
+        partial,
+    };
+    print!("{}", banner::render_header(&facts));
+
+    let built = zero_core::paths::core_dir().join("target/release/nsh");
+    let tested = std::path::PathBuf::from(repl::fsh_bin());
+    if built.exists() && tested.exists() && zero_core::differs(&built, &tested) {
+        println!(
+            "  the binary above is NOT what cargo last built -- SAME VERSION, DIFFERENT BYTES"
+        );
+        println!("     built:  {}", built.display());
+        println!("     tested: {}", tested.display());
+        println!("     ship nsh, or point NSH_BIN at the build you meant");
+    }
+
+    let started = Instant::now();
+    let results = if partial {
+        run_cases(cases)
+    } else {
+        run_cases(all_tests())
+    };
+    let seconds = started.elapsed().as_secs();
+
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut skip_rows: Vec<(String, String)> = Vec::new();
+    for r in &results {
         if show_only_failed && r.passed() {
+            passed += 1;
             continue;
         }
-
         let status = match r.outcome {
-            Outcome::Passed => "\u{2705}".to_string(),
-            Outcome::Failed => "\u{274c}".to_string(),
-            // Not a tick and not a cross. A skip rendered as either is the collapse the
-            // Outcome enum exists to prevent.
-            Outcome::Skipped(_) => "\u{2754}".to_string(),
+            Outcome::Passed => "[pass]",
+            Outcome::Failed => "[fail]",
+            Outcome::Skipped(_) => "[skip]",
         };
-
         println!(
-            "  {} [{:>11}] {} {}ms",
-            status,
-            r.category.to_string().dimmed(),
+            "  {status} [{:>11}] {} {}ms",
+            r.category.to_string(),
             r.name,
-            r.duration_ms.to_string().dimmed()
+            r.duration_ms
         );
-
         match r.outcome {
             Outcome::Passed => passed += 1,
             Outcome::Failed => {
                 if let Some(ref err) = r.error {
-                    println!("      {}", err.red());
+                    println!("      {err}");
                 }
                 failed += 1;
             }
             Outcome::Skipped(why) => {
-                println!("      {}", why.dimmed());
-                skipped += 1;
+                println!("      {why}");
+                skip_rows.push((why.to_string(), r.name.clone()));
             }
         }
     }
 
-    println!(
-        "{}",
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".dimmed()
-    );
-    println!(
-        "  Results: {} / {} passed",
-        passed.to_string().green().bold(),
-        (passed + failed).to_string().bold()
-    );
-    // Reported SEPARATELY and NOT in the denominator. A case that could not run has not passed
-    // and has not failed; folding it into either number makes the headline lie one way or the
-    // other.
-    if skipped > 0 {
-        println!(
-            "  {} skipped -- a precondition was absent, not a failure",
-            skipped.to_string().yellow().bold()
-        );
+    let mut skips: Vec<banner::SkipGroup> = Vec::new();
+    for (reason, name) in skip_rows {
+        if let Some(group) = skips.iter_mut().find(|g| g.reason == reason) {
+            group.names.push(name);
+        } else {
+            skips.push(banner::SkipGroup {
+                reason,
+                names: vec![name],
+            });
+        }
     }
-    store_results(&results);
-    // Phase 5: coverage reporting
-    if args.contains(&"--coverage".to_string()) {
-        println!(
-            "{}",
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".dimmed()
-        );
-        println!("{}", "  📊 Coverage Report".bold());
-        let categories = [
-            "tilde",
-            "pipes",
-            "vocabulary",
-            "heredoc",
-            "regression",
-            "performance",
-        ];
-        for cat in &categories {
+    let footer = banner::Footer {
+        passed,
+        failed,
+        cases: results.len(),
+        seconds,
+        strict: strict_run,
+        skips,
+    };
+    print!("{}", banner::render_footer(&footer));
+
+    if !partial {
+        store_results(&results);
+    }
+    if show_coverage {
+        println!("----------------------------------------------");
+        println!("coverage");
+        for cat in Category::all() {
+            let name = cat.to_string();
             let count = results
                 .iter()
-                .filter(|r| r.category.to_string() == *cat)
+                .filter(|r| r.category.to_string() == name)
                 .count();
-            let passed = results
+            let ok = results
                 .iter()
-                .filter(|r| r.category.to_string() == *cat && r.passed())
+                .filter(|r| r.category.to_string() == name && r.passed())
                 .count();
-            let pct = (passed * 100).checked_div(count).unwrap_or(0);
-            let bar = "█".repeat(pct / 10);
-            println!(
-                "  [{:>11}] {}/{} {}% {}",
-                cat.dimmed(),
-                passed,
-                count,
-                pct,
-                bar.green()
-            );
+            println!("  [{name:>11}] {ok}/{count}");
         }
-        println!();
-        println!("  Vocabulary words tested: delete, find, list, gt, fsearch, where");
-        println!("  Untested paths: parallel blocks, signal handling, fd leak detection");
     }
-    // Phase 3: performance summary
-    if args.contains(&"--perf".to_string()) {
-        println!(
-            "{}",
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".dimmed()
-        );
-        println!("{}", "  ⏱️  Performance Summary".bold());
+    if show_perf {
+        println!("----------------------------------------------");
+        println!("performance");
         let mut by_cat: std::collections::HashMap<String, Vec<u64>> =
             std::collections::HashMap::new();
         for r in &results {
@@ -8469,33 +8410,19 @@ fn main() {
             let avg = times.iter().sum::<u64>() / times.len() as u64;
             let max = times.iter().max().unwrap_or(&0);
             println!(
-                "  [{:>11}] avg: {}ms  max: {}ms  count: {}",
-                cat.dimmed(),
-                avg,
-                max,
+                "  [{cat:>11}] avg: {avg}ms  max: {max}ms  count: {}",
                 times.len()
             );
         }
     }
-    // INT-204: the run owns one directory of per-case databases; remove it now the run is over.
-    //
-    // ⚠️ BEFORE the branch below, not after it -- that branch exits the process, so a cleanup placed
-    // after it would never run on a RED run, which is precisely when files get left behind. The same
-    // trap this harness already records against its own cases: clean on the path that always
-    // executes, not the happy one.
-    //
-    // A crash still leaves them, and that is deliberate -- a run that collapsed is one you want to be
-    // able to look inside.
     let _ = std::fs::remove_dir_all(repl::case_db_dir());
-    // The fixture goes with it, and for the same reason it is removed HERE rather than after the
-    // exit branch below: that branch never runs on a red run, which is exactly when files get
-    // left behind.
     let _ = std::fs::remove_dir_all(fixture_dir());
-    if failed > 0 {
-        println!("  {} tests failed", failed.to_string().red().bold());
+    let any_skip = results.iter().any(|r| r.skipped());
+    if failed > 0 || (strict_run && any_skip) {
+        if failed > 0 {
+            println!("  {failed} tests failed");
+        }
         std::process::exit(1);
-    } else {
-        println!("  {}", "✅ All tests passed".green().bold());
     }
 }
 

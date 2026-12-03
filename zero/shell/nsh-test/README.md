@@ -1,8 +1,8 @@
-# 🌲 nsh-test
+# nsh-test -- the NovaShell behaviour suite
 
-## 📖 Description
+## Description
 
-nsh permanent regression suite
+the NovaShell behaviour suite
 
 ---
 
