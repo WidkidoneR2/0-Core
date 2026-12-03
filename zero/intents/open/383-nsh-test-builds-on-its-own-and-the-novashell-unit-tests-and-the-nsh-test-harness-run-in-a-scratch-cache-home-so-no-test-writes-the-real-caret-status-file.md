@@ -3,7 +3,7 @@ id: 383
 date: 2026-12-03
 type: fix
 title: "nsh-test builds on its own, and the novashell unit tests and the nsh-test harness run in a scratch cache home so no test writes the real caret status file"
-status: planned
+status: in-progress
 tags: [nsh-test, novashell, tests, hermetic]
 depends_on: []
 format: 3
@@ -197,66 +197,66 @@ the repo and does not need that hint.
   complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests only, no production change, 5
+- [x] G1 red first: tests only, no production change, 5
       tests named int383_ in novashell and nsh-test. cargo
       test -p novashell -p nsh-test with the int383 filter:
       2 passed, 3 failed, each failure for the reason in
       The Problem. cargo test -p nsh-test alone does not
       build on main (E0433).
-      ruling:
-      evidence:
+      ruling: confirmed on int-383 db9b94c3, guard test race fixed in 489494ba
+      evidence: J1 db9b94c3 adds the 5 int383 tests and changes no production code. Replayed on the box at J1: 2 passed and 3 failed, the 3 that need J2 to J4 to pass. J5 489494ba later fixed a race in one guard test that the J10 box repeat found, by running it in a child process.
       ask: the red tests fail on main for the reason in The
       Problem, and no production function was changed
 
-- [ ] G2 nsh-test builds on its own (finding 21). cargo
+- [x] G2 nsh-test builds on its own (finding 21). cargo
       build --locked -p nsh-test passes, cargo test
       --locked -p nsh-test -- int383 builds and runs alone
       (1 passed, 2 failed until G4), and Cargo.lock is
       unchanged.
-      ruling:
-      evidence:
+      ruling: confirmed on int-383 a79cf925
+      evidence: J2 a79cf925 adds the registry feature to the nsh-test dependency on zero-core. On the laptop cargo build --locked -p nsh-test alone finishes with no error, and Cargo.lock is unchanged.
       ask: nsh-test builds by itself and no lock file moved
 
-- [ ] G3 the novashell unit tests leave the real cache
+- [x] G3 the novashell unit tests leave the real cache
       alone. cargo test -p novashell -- int383: 2 passed, 0
       failed. The crate suite is 407 passed, 0 failed.
       Each unit test run on its own with an empty scratch
       HOME leaves no last-exit-status under HOME.
-      ruling:
-      evidence:
+      ruling: confirmed on int-383 72ea43bd
+      evidence: J3 72ea43bd gives the novashell unit tests one scratch cache home. On the laptop the novashell crate ran 407 passed and 0 failed, and a seeded marker file in the cache home kept its text with no other file written.
       ask: the 13 writers now write below the scratch cache,
       and the int377 child case still passes
 
-- [ ] G4 the nsh-test harness leaves the real cache alone.
+- [x] G4 the nsh-test harness leaves the real cache alone.
       cargo test -p nsh-test: 24 passed, 0 failed (3 of
       them int383_). A full nsh-test run under env -i with a
       scratch HOME leaves no last-exit-status under HOME,
       and a marker file seeded in an ambient XDG_CACHE_HOME
       keeps its text.
-      ruling:
-      evidence:
+      ruling: confirmed on int-383 9a06de62
+      evidence: J4 9a06de62 gives the nsh-test harness a scratch cache home. On the laptop the nsh-test crate ran 24 passed and 0 failed, and after a whole nsh-test run the seeded marker kept its text with no other file written and no last-exit-status under the scratch HOME.
       ask: no shell the suite starts can reach the ambient
       cache, and the suite results do not change
 
-- [ ] G10 box proof, no commit: with env -i, a scratch HOME
+- [x] G10 box proof, no commit: with env -i, a scratch HOME
       and a scratch ZERO_STATE_DIR, repeat the int383 tests,
       the novashell and nsh-test suites, a seeded marker
       file that must keep its text through a full novashell
       unit run and a full nsh-test run, nsh-test results
       compared with main, clippy and rustfmt not above
       main. No live state.db. No push.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on 489494ba, no commit
+      evidence: box proof on 489494ba with no commit: the 5 int383 tests passed in 20 of 20 repeats, the full novashell run passed 407 and 0 failed in 40 of 40 runs, nsh-test crate 24 and 0, and both marker proofs held while the same runs on main overwrite the marker.
       ask: nothing a user can see changed except the lines
       named under The Solution
 
-- [ ] G11 laptop: plain cargo build of nsh-test alone, test
+- [x] G11 laptop: plain cargo build of nsh-test alone, test
       of the int383 filter and of the novashell and nsh-test
       suites, a marker probe in a scratch cache, ship of
       nsh-test after the close bump, and d. Never cargo
       +toolchain.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 489494ba
+      evidence: laptop on 489494ba with cargo 1.99.1: tests-ok for Block 1, UNIT-MARKER-KEPT-OK and NSH-TEST-MARKER-KEPT-OK for Block 2, and d 27 of 27 healthy. The full nsh-test run passed 316 of 325 and main failed the same 9 cases in the same scratch setup, so none come from this change.
       ask: the laptop agrees
 
 ## Job order
