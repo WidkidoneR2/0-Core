@@ -5,33 +5,45 @@ enum Cmd {
     Status,
     Insights,
     Log,
+    Version,
+    Help,
+    Unknown(String),
 }
 impl Cmd {
     fn from_args() -> Self {
         match std::env::args().nth(1).as_deref() {
+            None | Some("status") => Cmd::Status,
             Some("start") => Cmd::Start,
             Some("insights") => Cmd::Insights,
             Some("log") | Some("signal-log") => Cmd::Log,
-            _ => Cmd::Status,
+            Some("--version") | Some("-V") => Cmd::Version,
+            Some("--help") | Some("-h") | Some("help") => Cmd::Help,
+            Some(other) => Cmd::Unknown(other.to_string()),
         }
     }
 }
 fn db_path() -> String {
     zero_core::paths::state_db().to_string_lossy().to_string()
 }
-fn open_db() -> rusqlite::Result<Connection> {
-    let conn = zero_core::state_db::open_at(
-        std::path::Path::new(&db_path()),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-    )
-    .map_err(|e| {
-        rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
-            Some(e.to_string()),
-        )
-    })?;
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+fn open_db(write: bool) -> Result<Connection, String> {
+    let flags = if write {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let conn = zero_core::state_db::open_at(std::path::Path::new(&db_path()), flags)
+        .map_err(|e| e.to_string())?;
+    if write {
+        let _ = conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+    }
     Ok(conn)
+}
+
+fn usage() {
+    eprintln!(
+        "zero-insightd {} -- start | status | insights | log | --version | --help",
+        env!("CARGO_PKG_VERSION")
+    );
 }
 fn show_insights(conn: &Connection) {
     let mut stmt = conn
@@ -265,8 +277,23 @@ fn run_once(conn: &Connection) {
 // INT-256-EXEMPT: A daemon. It has no stdout consumer to close a pipe on it.
 fn main() {
     match Cmd::from_args() {
+        Cmd::Version => {
+            println!("zero-insightd {}", env!("CARGO_PKG_VERSION"));
+        }
+        Cmd::Help => usage(),
+        Cmd::Unknown(s) => {
+            eprintln!("unknown argument: {s}");
+            usage();
+            std::process::exit(2);
+        }
         Cmd::Status => {
-            let conn = open_db().expect("db error");
+            let conn = match open_db(false) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("zero-insightd: {e}");
+                    std::process::exit(1);
+                }
+            };
             let event_count: i64 = conn
                 .query_row("SELECT COUNT(*) FROM zero_events", [], |r| r.get(0))
                 .unwrap_or(0);
@@ -294,12 +321,24 @@ fn main() {
             println!();
         }
         Cmd::Insights => {
-            let conn = open_db().expect("db error");
+            let conn = match open_db(false) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("zero-insightd: {e}");
+                    std::process::exit(1);
+                }
+            };
             show_insights(&conn);
         }
         Cmd::Start => {
             println!("  🧠 zero-insightd starting (30s poll interval)...");
-            let conn = open_db().expect("db error");
+            let conn = match open_db(true) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("zero-insightd: {e}");
+                    std::process::exit(1);
+                }
+            };
             // INT-249b: WAL checkpoint every 10 iterations (5 minutes) to keep
             // WAL trimmed and prevent morning-after-suspend SQLITE_READONLY warnings.
             let mut tick: u64 = 0;
@@ -313,7 +352,13 @@ fn main() {
             }
         }
         Cmd::Log => {
-            let conn = open_db().expect("db error");
+            let conn = match open_db(false) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("zero-insightd: {e}");
+                    std::process::exit(1);
+                }
+            };
             let mut stmt = conn.prepare(
                 "SELECT kind, domain, detail, timestamp FROM zero_events ORDER BY timestamp DESC LIMIT 20"
             ).unwrap();
