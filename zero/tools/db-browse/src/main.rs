@@ -111,11 +111,20 @@ struct App {
     preview_text: String,
     schema_text: String,
     col_widths: Vec<u16>,
+    write_mode: bool,
+}
+
+fn browse_open(write_confirmed: bool) -> anyhow::Result<Connection> {
+    if write_confirmed {
+        Ok(zero_core::state_db::open_state_db()?)
+    } else {
+        Ok(zero_core::state_db::open_state_db_readonly()?)
+    }
 }
 
 impl App {
-    fn new(initial_table: Option<&str>) -> anyhow::Result<Self> {
-        let db = zero_core::state_db::open_state_db()?;
+    fn new(initial_table: Option<&str>, write_mode: bool) -> anyhow::Result<Self> {
+        let db = browse_open(write_mode)?;
         let tables = get_tables(&db);
         let mut app = App {
             db,
@@ -136,6 +145,7 @@ impl App {
             preview_text: String::new(),
             schema_text: String::new(),
             col_widths: vec![],
+            write_mode,
         };
         if !tables.is_empty() {
             // Jump to initial table if specified
@@ -208,7 +218,7 @@ impl App {
         }
         self.query_history.push(q.clone());
         self.query_history_idx = self.query_history.len();
-        let (headers, rows) = run_sql(&self.db, &q);
+        let (headers, rows) = run_sql(&self.db, &q, self.write_mode);
         self.col_widths = calc_col_widths(&headers, &rows);
         self.data_headers = headers;
         self.filtered_rows = rows.clone();
@@ -306,10 +316,143 @@ fn quote_ident(name: &str) -> String {
 
 fn query_table(db: &Connection, name: &str, limit: usize) -> (Vec<String>, Vec<Vec<String>>) {
     let sql = format!("SELECT * FROM {} LIMIT {}", quote_ident(name), limit);
-    run_sql(db, &sql)
+    run_sql(db, &sql, false)
 }
 
-fn run_sql(db: &Connection, sql: &str) -> (Vec<String>, Vec<Vec<String>>) {
+/// True when `sql` is a single read statement: SELECT, EXPLAIN, VALUES,
+/// WITH ... SELECT, or a PRAGMA that does not assign a value.
+fn is_read_sql(sql: &str) -> bool {
+    let s = strip_sql_comments(sql);
+    let s = s.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if has_second_statement(s) {
+        return false;
+    }
+    let kw = first_sql_keyword(s);
+    match kw.as_str() {
+        "SELECT" | "EXPLAIN" | "VALUES" => true,
+        "PRAGMA" => !pragma_assigns(s),
+        "WITH" => with_is_read(s),
+        _ => false,
+    }
+}
+
+fn strip_sql_comments(sql: &str) -> String {
+    let mut out = String::new();
+    let mut chars = sql.chars().peekable();
+    let mut in_s = false;
+    let mut in_d = false;
+    while let Some(c) = chars.next() {
+        if c == '\'' && !in_d {
+            in_s = !in_s;
+            out.push(c);
+            continue;
+        }
+        if c == '"' && !in_s {
+            in_d = !in_d;
+            out.push(c);
+            continue;
+        }
+        if !in_s && !in_d && c == '-' && chars.peek() == Some(&'-') {
+            chars.next();
+            for x in chars.by_ref() {
+                if x == '\n' {
+                    out.push('\n');
+                    break;
+                }
+            }
+            continue;
+        }
+        if !in_s && !in_d && c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut prev = ' ';
+            for x in chars.by_ref() {
+                if prev == '*' && x == '/' {
+                    break;
+                }
+                prev = x;
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn has_second_statement(s: &str) -> bool {
+    let mut in_s = false;
+    let mut in_d = false;
+    let mut seen_semi = false;
+    for c in s.chars() {
+        if c == '\'' && !in_d {
+            in_s = !in_s;
+        } else if c == '"' && !in_s {
+            in_d = !in_d;
+        } else if !in_s && !in_d && c == ';' {
+            seen_semi = true;
+        } else if seen_semi && !c.is_whitespace() {
+            return true;
+        }
+    }
+    false
+}
+
+fn first_sql_keyword(s: &str) -> String {
+    s.split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| !c.is_ascii_alphabetic())
+        .to_ascii_uppercase()
+}
+
+fn pragma_assigns(s: &str) -> bool {
+    s.contains('=')
+}
+
+fn with_is_read(s: &str) -> bool {
+    // After the CTE list, the main keyword must be a read keyword.
+    let u = s.to_ascii_uppercase();
+    // A write verb as the main statement, not merely inside a CTE SELECT.
+    for write in [
+        " INSERT ",
+        " UPDATE ",
+        " DELETE ",
+        " REPLACE ",
+        " DROP ",
+        " CREATE ",
+        " ALTER ",
+        " ATTACH ",
+        " DETACH ",
+        " VACUUM ",
+        " REINDEX ",
+        " ANALYZE ",
+    ] {
+        if format!(" {u} ").contains(write) && !u.contains(&format!("{write}INTO")) {
+            // DELETE and INSERT after WITH are writes.
+            if write.trim() == "INTO" {
+                continue;
+            }
+            // If the write keyword appears, treat as write unless it is only
+            // inside a subquery name we cannot cheaply parse: fail closed.
+            return false;
+        }
+    }
+    u.contains(" SELECT ") || u.starts_with("WITH") && u.contains("SELECT")
+}
+
+fn run_sql(db: &Connection, sql: &str, write_mode: bool) -> (Vec<String>, Vec<Vec<String>>) {
+    if !write_mode && !is_read_sql(sql) {
+        return (
+            vec!["error".to_string()],
+            vec![vec![
+                "refused: not a read statement; open with a confirmed write mode to change the database"
+                    .to_string(),
+            ]],
+        );
+    }
     let mut stmt = match db.prepare(sql) {
         Ok(s) => s,
         Err(e) => return (vec!["error".to_string()], vec![vec![e.to_string()]]),
@@ -610,9 +753,33 @@ fn draw_status(f: &mut ratatui::Frame, app: &App, area: Rect) {
 // INT-256-EXEMPT: A full-screen TUI. Nothing pipes it to head; it owns the terminal.
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let initial_table = args.get(1).map(|s| s.as_str());
-
-    let mut app = App::new(initial_table)?;
+    let mut write_requested = false;
+    let mut initial_table: Option<&str> = None;
+    for arg in args.iter().skip(1) {
+        if arg == "--write" {
+            write_requested = true;
+        } else if arg.starts_with('-') {
+            anyhow::bail!("unknown flag: {arg}");
+        } else if initial_table.is_none() {
+            initial_table = Some(arg.as_str());
+        } else {
+            anyhow::bail!("unexpected argument: {arg}");
+        }
+    }
+    let write_mode = if write_requested {
+        eprint!("Type WRITE to open the live database for changes: ");
+        use std::io::Write;
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if line.trim() != "WRITE" {
+            anyhow::bail!("write mode not confirmed; the database was not opened");
+        }
+        true
+    } else {
+        false
+    };
+    let mut app = App::new(initial_table, write_mode)?;
 
     enable_raw_mode()?;
     let mut stderr = io::stderr();
@@ -959,7 +1126,7 @@ mod int382_tests {
     #[test]
     fn int382_select_still_returns_rows() {
         let db = mem();
-        let (headers, rows) = run_sql(&db, "SELECT v FROM t");
+        let (headers, rows) = run_sql(&db, "SELECT v FROM t", false);
         assert_eq!(headers, vec!["v".to_string()]);
         assert_eq!(rows, vec![vec!["keep".to_string()]]);
         assert_eq!(count(&db), 1);
@@ -968,7 +1135,7 @@ mod int382_tests {
     #[test]
     fn int382_pragma_table_info_is_allowed() {
         let db = mem();
-        let (headers, rows) = run_sql(&db, "PRAGMA table_info(t)");
+        let (headers, rows) = run_sql(&db, "PRAGMA table_info(t)", false);
         assert!(
             headers.iter().any(|h| h == "name") || rows.iter().any(|r| r.iter().any(|c| c == "v")),
             "PRAGMA table_info must still run, got {headers:?} {rows:?}"
@@ -978,7 +1145,7 @@ mod int382_tests {
     #[test]
     fn int382_delete_is_refused() {
         let db = mem();
-        let (headers, rows) = run_sql(&db, "DELETE FROM t");
+        let (headers, rows) = run_sql(&db, "DELETE FROM t", false);
         assert_eq!(count(&db), 1, "DELETE must not change the table");
         assert!(refused(&headers, &rows), "got {headers:?} {rows:?}");
     }
@@ -986,7 +1153,7 @@ mod int382_tests {
     #[test]
     fn int382_drop_is_refused() {
         let db = mem();
-        let (headers, rows) = run_sql(&db, "DROP TABLE t");
+        let (headers, rows) = run_sql(&db, "DROP TABLE t", false);
         assert!(
             db.query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE name = 't'",
@@ -1003,7 +1170,7 @@ mod int382_tests {
     #[test]
     fn int382_insert_is_refused() {
         let db = mem();
-        let (headers, rows) = run_sql(&db, "INSERT INTO t VALUES (2, 'x')");
+        let (headers, rows) = run_sql(&db, "INSERT INTO t VALUES (2, 'x')", false);
         assert_eq!(count(&db), 1);
         assert!(refused(&headers, &rows), "got {headers:?} {rows:?}");
     }
@@ -1014,7 +1181,7 @@ mod int382_tests {
         let before: String = db
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .unwrap();
-        let (headers, rows) = run_sql(&db, "PRAGMA journal_mode=OFF");
+        let (headers, rows) = run_sql(&db, "PRAGMA journal_mode=OFF", false);
         let after: String = db
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .unwrap();
