@@ -8972,3 +8972,62 @@ mod int374_g2_tests {
         );
     }
 }
+
+/// INT-383. The suite starts the shell under test hundreds of times, and every one of those
+/// shells writes the caret file in the cache directory. The cache home is therefore set once,
+/// for the whole process, to a directory this run owns, before any shell is started.
+#[cfg(test)]
+mod int383_hermetic_cache {
+    fn main_body() -> String {
+        let src = include_str!("main.rs");
+        let start = src
+            .find(concat!("\nfn ", "main() {\n"))
+            .expect("fn main is in main.rs");
+        let rest = &src[start..];
+        let end = rest.find("\n}\n").map(|i| i + 2).unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    #[test]
+    fn int383_main_sets_a_scratch_cache_home_before_any_shell_starts() {
+        let body = main_body();
+        let set = concat!("set_var(\"XDG_CACHE", "_HOME\"");
+        let first_spawn = body
+            .find(concat!("repl::f", "sh_bin()"))
+            .expect("main starts the shell once to ask who it is");
+        let at = body
+            .find(set)
+            .unwrap_or_else(|| panic!("expected main to call {set}; observed no such call"));
+        assert!(
+            at < first_spawn,
+            "expected the cache home set before the first shell starts; observed it at {at}, after {first_spawn}"
+        );
+    }
+
+    #[test]
+    fn int383_the_scratch_cache_home_is_inside_the_run_directory() {
+        let body = main_body();
+        let want = concat!("format!(\"{}/cache\", repl::case_db", "_dir())");
+        assert!(
+            body.contains(want),
+            "expected main to build the cache home as {want}; observed no such text"
+        );
+    }
+
+    #[test]
+    fn int383_each_spawn_helper_keeps_its_own_state_db() {
+        let src = include_str!("main.rs");
+        for header in [
+            concat!("fn f", "sh_command("),
+            concat!("fn run_f", "sh_status("),
+        ] {
+            let start = src.find(header).expect("the helper is in main.rs");
+            let rest = &src[start..];
+            let end = rest.find("\n}\n").map(|i| i + 2).unwrap_or(rest.len());
+            assert!(
+                rest[..end].contains("ZERO_STATE_DB"),
+                "expected {header} to give each shell its own state database"
+            );
+        }
+    }
+}

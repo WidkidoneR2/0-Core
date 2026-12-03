@@ -625,4 +625,38 @@ mod tests {
             "expected friday_daemon_event to read engine.last_exit()"
         );
     }
+
+    /// INT-383. Nothing in a test may write the real status file. An engine built in a test
+    /// moves the cache home to a scratch directory under the temp dir, named for this process,
+    /// so the caret file the executor writes can never be the one a live shell reads.
+    #[test]
+    fn int383_a_test_engine_gets_a_scratch_cache_home() {
+        let _e = engine();
+        let file = zero_core::paths::last_exit_status_file();
+        let home = file
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("the status file sits two levels below the cache home");
+        let want = std::env::temp_dir().join(format!("nsh-unit-cache-{}", std::process::id()));
+        assert_eq!(
+            home,
+            want.as_path(),
+            "expected the status file under {want:?}; observed it under {home:?}"
+        );
+    }
+
+    /// INT-383, a guard. Moving the cache home must not stop the caret file from being written:
+    /// a failed command still leaves the word failure where the prompt reads it.
+    #[test]
+    fn int383_a_failed_command_still_writes_failure_to_the_caret_file() {
+        let mut e = engine();
+        run(&mut e, "false");
+        let file = zero_core::paths::last_exit_status_file();
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        assert_eq!(
+            text.trim(),
+            "failure",
+            "expected failure in {file:?} after a failed command; observed {text:?}"
+        );
+    }
 }
