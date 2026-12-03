@@ -16,6 +16,29 @@ use ratatui::{
 use rusqlite::Connection;
 use std::io;
 
+/// INT-382. Never a blank id: a session if the shell exported one, otherwise this process.
+fn correlation_id() -> String {
+    match std::env::var("NSH_SESSION_ID") {
+        Ok(s) if !s.is_empty() => s,
+        _ => format!("friday-chat:{}", std::process::id()),
+    }
+}
+
+fn mapped_rows<T>(
+    db: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    f: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, String> {
+    let mut stmt = db
+        .prepare(sql)
+        .map_err(|e| format!("that table is not available ({e})"))?;
+    let rows = stmt
+        .query_map(params, f)
+        .map_err(|e| format!("that table is not available ({e})"))?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
 // Palette -- hardcoded here; no design document owns these colours
 const BG: Color = Color::Rgb(10, 15, 10);
 const FG: Color = Color::Rgb(168, 197, 176);
@@ -139,13 +162,14 @@ fn log_conversation(db: &Connection, message: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let _ = zero_core::events::record_with_source(
+    let _ = zero_core::events::record_with_correlation(
         db,
         "friday",
         "chat_message",
         zero_core::text::clip(message, 200),
         now,
         "friday-chat",
+        &correlation_id(),
     );
 }
 
@@ -264,15 +288,17 @@ fn friday_intent(db: &Connection) -> String {
     }
     // Get recent commits for this intent
     let id: i64 = intent_id.parse().unwrap_or(0);
-    let commits: Vec<String> = {
-        let mut stmt = db.prepare(
-            "SELECT message FROM intent_commits WHERE intent_id = ?1 ORDER BY committed_at DESC LIMIT 3"
-        ).unwrap();
-        stmt.query_map(rusqlite::params![id], |r| r.get::<_, String>(0))
-            .unwrap()
-            .flatten()
+    let commits: Vec<String> = match mapped_rows(
+        db,
+        "SELECT message FROM intent_commits WHERE intent_id = ?1 ORDER BY committed_at DESC LIMIT 3",
+        rusqlite::params![id],
+        |r| r.get::<_, String>(0),
+    ) {
+        Ok(rows) => rows
+            .into_iter()
             .map(|m| format!("  · {}", zero_core::text::clip(&m, 60)))
-            .collect()
+            .collect(),
+        Err(_) => Vec::new(),
     };
     format!(
         "Active intent: INT-{}\nRecent commits:\n{}",
@@ -286,21 +312,22 @@ fn friday_intent(db: &Connection) -> String {
 }
 
 fn friday_events(db: &Connection) -> String {
-    let mut stmt = db
-        .prepare("SELECT domain, action, payload FROM events ORDER BY timestamp DESC LIMIT 8")
-        .unwrap();
-    let rows: Vec<String> = stmt
-        .query_map([], |r| {
+    let rows = match mapped_rows(
+        db,
+        "SELECT domain, action, payload FROM events ORDER BY timestamp DESC LIMIT 8",
+        [],
+        |r| {
             Ok(format!(
                 "  [{}:{}] {}",
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2).unwrap_or_default()
             ))
-        })
-        .unwrap()
-        .flatten()
-        .collect();
+        },
+    ) {
+        Ok(rows) => rows,
+        Err(m) => return m,
+    };
     if rows.is_empty() {
         "No recent events in event bus.".to_string()
     } else {
@@ -309,43 +336,61 @@ fn friday_events(db: &Connection) -> String {
 }
 
 fn friday_patterns(db: &Connection) -> String {
-    let mut stmt = db.prepare(
-        "SELECT trigger, action, confidence, frequency FROM friday_patterns ORDER BY confidence DESC LIMIT 8"
-    ).unwrap();
-    let rows: Vec<String> = stmt
-        .query_map([], |r| {
+    let rows = match mapped_rows(
+        db,
+        "SELECT trigger, action, confidence, frequency FROM friday_patterns ORDER BY confidence DESC LIMIT 8",
+        [],
+        |r| {
             Ok(format!(
-                "  {:.0}% ({}) {} → {}",
+                "  {:.0}% ({}) {} -> {}",
                 r.get::<_, f64>(2)? * 100.0,
                 r.get::<_, i64>(3)?,
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?
             ))
-        })
-        .unwrap()
-        .flatten()
-        .collect();
+        },
+    ) {
+        Ok(rows) => rows,
+        Err(m) => return m,
+    };
     if rows.is_empty() {
         "No patterns learned yet.".to_string()
     } else {
-        format!("Friday patterns (confidence %):\n{}", rows.join("\n"))
+        format!(
+            "Friday patterns (confidence %):
+{}",
+            rows.join(
+                "
+"
+            )
+        )
     }
 }
 
 fn friday_facts(db: &Connection) -> String {
-    let mut stmt = db
-        .prepare("SELECT fact FROM friday_knowledge ORDER BY id DESC LIMIT 6")
-        .unwrap();
-    let rows: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .flatten()
-        .map(|s| format!("  · {}", zero_core::text::clip(&s, 80)))
-        .collect();
+    let rows = match mapped_rows(
+        db,
+        "SELECT fact FROM friday_knowledge ORDER BY id DESC LIMIT 6",
+        [],
+        |r| r.get::<_, String>(0),
+    ) {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|s| format!("  · {}", zero_core::text::clip(&s, 80)))
+            .collect::<Vec<String>>(),
+        Err(m) => return format!("friday_knowledge is not available (no table). {m}"),
+    };
     if rows.is_empty() {
         "No facts in friday_knowledge yet.".to_string()
     } else {
-        format!("Recent Friday knowledge:\n{}", rows.join("\n"))
+        format!(
+            "Recent Friday knowledge:
+{}",
+            rows.join(
+                "
+"
+            )
+        )
     }
 }
 
