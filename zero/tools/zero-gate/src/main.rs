@@ -619,4 +619,112 @@ mod tests {
     fn nothing_found_is_nothing_reported() {
         assert!(redact_findings("\n  \n").is_empty());
     }
+
+    fn scratch_repo(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "int382-gate-{}-{}-{}",
+            std::process::id(),
+            name,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::write(
+            p.join("Cargo.toml"),
+            "[package]\nname = \"g\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[lib]\npath = \"src/lib.rs\"\n",
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let s = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&p)
+                .status()
+                .unwrap();
+            assert!(s.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@t.t"]);
+        git(&["config", "user.name", "t"]);
+        p
+    }
+
+    fn rustfmt_available() -> bool {
+        std::process::Command::new("cargo")
+            .args(["fmt", "--", "--version"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn int382_fmt_with_unstaged_hunks_is_refused() {
+        if !rustfmt_available() {
+            return;
+        }
+        let root = scratch_repo("unstaged");
+        // One staged line and a later unstaged line on the same file.
+        std::fs::write(root.join("src/lib.rs"), "pub fn a(){let x=1;}\n").unwrap();
+        let _ = std::process::Command::new("git")
+            .args(["add", "src/lib.rs"])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub fn a(){let x=1;}\npub fn unstaged(){let y=2;}\n",
+        )
+        .unwrap();
+        let staged = vec!["src/lib.rs".to_string()];
+        let v = gate_rustfmt(&root, &staged);
+        let cached = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["show", ":src/lib.rs"])
+                .current_dir(&root)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        match v {
+            Verdict::Fail(m) => {
+                assert!(
+                    m.to_lowercase().contains("unstaged"),
+                    "message must mention unstaged changes: {m}"
+                );
+                assert!(
+                    !cached.contains("unstaged"),
+                    "the unstaged function must not have been staged"
+                );
+            }
+            Verdict::Pass => panic!("expected Fail, got Pass"),
+            Verdict::Unknown(m) => panic!("expected Fail, got Unknown: {m}"),
+            Verdict::Skipped => panic!("expected Fail, got Skipped"),
+        }
+    }
+
+    /// Guard: a staged file with no unstaged changes may still be formatted and re-staged.
+    #[test]
+    fn int382_fmt_clean_staged_file_still_passes() {
+        if !rustfmt_available() {
+            return;
+        }
+        let root = scratch_repo("clean");
+        std::fs::write(root.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+        let _ = std::process::Command::new("git")
+            .args(["add", "src/lib.rs"])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        let staged = vec!["src/lib.rs".to_string()];
+        let v = gate_rustfmt(&root, &staged);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            matches!(v, Verdict::Pass),
+            "a clean staged file must still pass"
+        );
+    }
 }

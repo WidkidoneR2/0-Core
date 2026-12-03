@@ -860,3 +860,81 @@ fn main() -> anyhow::Result<()> {
     terminal.show_cursor()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod int382_tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn empty() -> Connection {
+        Connection::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn int382_facts_on_empty_db_does_not_panic() {
+        let s = friday_facts(&empty());
+        assert!(
+            s.to_lowercase().contains("not available")
+                || s.to_lowercase().contains("no table")
+                || s.to_lowercase().contains("friday_knowledge"),
+            "soft failure, got: {s}"
+        );
+    }
+
+    #[test]
+    fn int382_patterns_on_empty_db_does_not_panic() {
+        let s = friday_patterns(&empty());
+        assert!(!s.is_empty(), "must return a message, not panic");
+    }
+
+    #[test]
+    fn int382_events_on_empty_db_does_not_panic() {
+        let s = friday_events(&empty());
+        assert!(!s.is_empty(), "must return a message, not panic");
+    }
+
+    /// Guard: when the table exists and is empty, facts says there are none.
+    #[test]
+    fn int382_facts_on_empty_table_lists_none() {
+        let db = empty();
+        db.execute_batch(
+            "CREATE TABLE friday_knowledge (id INTEGER PRIMARY KEY, fact TEXT, key TEXT)",
+        )
+        .unwrap();
+        let s = friday_facts(&db);
+        assert!(
+            s.contains("No facts") || s.to_lowercase().contains("no facts"),
+            "got: {s}"
+        );
+    }
+
+    #[test]
+    fn int382_log_conversation_writes_a_correlation_id() {
+        let db = empty();
+        db.execute_batch(
+            "CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                domain TEXT NOT NULL,
+                action TEXT NOT NULL,
+                payload TEXT,
+                timestamp INTEGER NOT NULL,
+                source_tool TEXT NOT NULL DEFAULT '',
+                correlation_id TEXT
+            )",
+        )
+        .unwrap();
+        log_conversation(&db, "hello");
+        let corr: Option<String> = db
+            .query_row(
+                "SELECT correlation_id FROM events WHERE action = 'chat_message'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let corr = corr.unwrap_or_default();
+        assert!(
+            !corr.is_empty(),
+            "correlation_id must be a real value, got {corr:?}"
+        );
+    }
+}

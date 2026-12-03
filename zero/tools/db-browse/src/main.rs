@@ -930,3 +930,130 @@ mod int380_tests {
         assert_eq!(rows.len(), 1);
     }
 }
+
+#[cfg(test)]
+mod int382_tests {
+    use super::*;
+
+    fn mem() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t (id INTEGER, v TEXT); INSERT INTO t VALUES (1, 'keep');")
+            .unwrap();
+        db
+    }
+
+    fn count(db: &Connection) -> i64 {
+        db.query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn refused(headers: &[String], rows: &[Vec<String>]) -> bool {
+        headers == ["error".to_string()]
+            && rows
+                .first()
+                .and_then(|r| r.first())
+                .is_some_and(|m| m.contains("refused") && m.contains("write mode"))
+    }
+
+    /// Guard: a SELECT still returns rows.
+    #[test]
+    fn int382_select_still_returns_rows() {
+        let db = mem();
+        let (headers, rows) = run_sql(&db, "SELECT v FROM t");
+        assert_eq!(headers, vec!["v".to_string()]);
+        assert_eq!(rows, vec![vec!["keep".to_string()]]);
+        assert_eq!(count(&db), 1);
+    }
+
+    #[test]
+    fn int382_pragma_table_info_is_allowed() {
+        let db = mem();
+        let (headers, rows) = run_sql(&db, "PRAGMA table_info(t)");
+        assert!(
+            headers.iter().any(|h| h == "name") || rows.iter().any(|r| r.iter().any(|c| c == "v")),
+            "PRAGMA table_info must still run, got {headers:?} {rows:?}"
+        );
+    }
+
+    #[test]
+    fn int382_delete_is_refused() {
+        let db = mem();
+        let (headers, rows) = run_sql(&db, "DELETE FROM t");
+        assert_eq!(count(&db), 1, "DELETE must not change the table");
+        assert!(refused(&headers, &rows), "got {headers:?} {rows:?}");
+    }
+
+    #[test]
+    fn int382_drop_is_refused() {
+        let db = mem();
+        let (headers, rows) = run_sql(&db, "DROP TABLE t");
+        assert!(
+            db.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 't'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap()
+                == 1,
+            "DROP must not run"
+        );
+        assert!(refused(&headers, &rows), "got {headers:?} {rows:?}");
+    }
+
+    #[test]
+    fn int382_insert_is_refused() {
+        let db = mem();
+        let (headers, rows) = run_sql(&db, "INSERT INTO t VALUES (2, 'x')");
+        assert_eq!(count(&db), 1);
+        assert!(refused(&headers, &rows), "got {headers:?} {rows:?}");
+    }
+
+    #[test]
+    fn int382_pragma_assignment_is_refused() {
+        let db = mem();
+        let before: String = db
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let (headers, rows) = run_sql(&db, "PRAGMA journal_mode=OFF");
+        let after: String = db
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            after.to_lowercase(),
+            before.to_lowercase(),
+            "PRAGMA write must not run"
+        );
+        assert!(refused(&headers, &rows), "got {headers:?} {rows:?}");
+    }
+
+    #[test]
+    fn int382_default_open_is_read_only() {
+        let src = include_str!("main.rs");
+        let at = src.find("fn new(initial_table:").expect("App::new");
+        let body = &src[at..src[at..]
+            .find("\n    fn ")
+            .map(|i| at + i)
+            .unwrap_or(src.len())];
+        assert!(
+            !body.contains("open_state_db()"),
+            "default open must not be the read-write opener"
+        );
+        assert!(
+            body.contains("open_state_db_readonly") || body.contains("browse_open"),
+            "default open must be read-only"
+        );
+    }
+
+    #[test]
+    fn int382_write_mode_is_explicit_and_confirmed() {
+        let src = include_str!("main.rs");
+        assert!(
+            src.contains("\"--write\"") || src.contains("\"--write\""),
+            "there must be an explicit --write flag"
+        );
+        assert!(
+            src.contains("\"WRITE\""),
+            "write mode must require the confirmation word WRITE"
+        );
+    }
+}
