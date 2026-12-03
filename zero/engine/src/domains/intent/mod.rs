@@ -4371,7 +4371,7 @@ pub fn branch(ctx: &AppContext, id: &str) -> CoreResult<()> {
         .collect::<Vec<_>>()
         .join("-");
 
-    let branch_name = format!("intent-{}-{}", id, &slug[..slug.len().min(40)]);
+    let branch_name = format!("intent-{}-{}", id, crate::domains::clip(&slug, 40));
 
     println!("{}", "🌿 Intent Branch".bold());
     println!("{}", "━".repeat(55).dimmed());

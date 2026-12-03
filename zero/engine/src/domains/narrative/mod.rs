@@ -66,7 +66,11 @@ fn full_narrative(ctx: &AppContext, since: Option<&str>) -> CoreResult<()> {
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.lines().next().map(|l| l[..10].to_string()))
+        .and_then(|s| {
+            s.lines()
+                .next()
+                .map(|l| crate::domains::clip(l, 10).to_string())
+        })
         .unwrap_or_else(|| "?".to_string());
 
     // Count tools from registry
@@ -122,7 +126,7 @@ fn full_narrative(ctx: &AppContext, since: Option<&str>) -> CoreResult<()> {
                 _ => "⬜".to_string(),
             };
             let short = if desc.len() > 55 {
-                format!("{}...", &desc[..55])
+                format!("{}...", crate::domains::clip(desc, 55))
             } else {
                 desc.clone()
             };

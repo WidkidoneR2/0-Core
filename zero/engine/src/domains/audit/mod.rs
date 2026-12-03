@@ -721,7 +721,7 @@ pub fn deferral_list(ctx: &AppContext, _flag_old: bool) -> CoreResult<()> {
             String::new()
         };
         let gate_display = if gate.len() > 60 {
-            format!("{}...", &gate[..57])
+            format!("{}...", crate::domains::clip(gate.as_str(), 57))
         } else {
             gate.clone()
         };

@@ -46,7 +46,7 @@ pub fn compute_novelty(db: &Connection, event_type: &str, event_detail: &str) ->
             "SELECT COUNT(*) FROM friday_attention WHERE event_type = ?1 AND event_detail LIKE ?2",
             rusqlite::params![
                 event_type,
-                format!("%{}%", &event_detail[..event_detail.len().min(20)])
+                format!("%{}%", crate::domains::clip(event_detail, 20))
             ],
             |r| r.get(0),
         )
@@ -293,7 +293,7 @@ pub fn show_debug(db: &Connection) {
             score_color,
             spoke_str,
             etype.bright_cyan(),
-            detail[..detail.len().min(40)].dimmed()
+            crate::domains::clip(&detail, 40).dimmed()
         );
     });
     println!();

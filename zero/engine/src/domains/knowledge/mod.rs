@@ -522,14 +522,14 @@ pub fn add(ctx: &AppContext, domain: &str, description: &str, resolution: &str) 
 pub fn query_for_error(ctx: &AppContext, error: &str) -> Option<(String, String, f64)> {
     let db = &ctx.runtime.db;
     let sig = normalize_signature(error);
-    let pattern = format!("%{}%", &sig[..sig.len().min(50)]);
+    let pattern = format!("%{}%", crate::domains::clip(&sig, 50));
     db.query_row(
         "SELECT description, resolution, confidence FROM knowledge_entries
          WHERE error_signature LIKE ?1 OR LOWER(description) LIKE ?2
          ORDER BY confidence DESC LIMIT 1",
         params![
             pattern,
-            format!("%{}%", &error[..error.len().min(30)].to_lowercase())
+            format!("%{}%", crate::domains::clip(error, 30).to_lowercase())
         ],
         |r| {
             Ok((

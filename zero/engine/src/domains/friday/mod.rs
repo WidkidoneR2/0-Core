@@ -1300,7 +1300,7 @@ pub fn propose_intent(ctx: &AppContext) -> CoreResult<()> {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    let filename = format!("{}-{}.md", intent_id, &slug[..slug.len().min(60)]);
+    let filename = format!("{}-{}.md", intent_id, crate::domains::clip(&slug, 60));
     let intent_content = format!(
         r#"---
 id: {intent_id}

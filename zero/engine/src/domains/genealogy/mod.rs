@@ -466,7 +466,7 @@ pub fn commits_for_intent(_ctx: &AppContext, id: &str) -> CoreResult<()> {
         println!();
         for (hash, phase, ts, msg) in &rows {
             let phase_str = phase.as_deref().unwrap_or("");
-            let short_msg = if msg.len() > 60 { &msg[..60] } else { msg };
+            let short_msg = crate::domains::clip(msg, 60);
             println!(
                 "  {} {} {} {}",
                 hash[..8.min(hash.len())].bright_yellow(),
@@ -525,7 +525,7 @@ pub fn commit_search(_ctx: &AppContext, term: &str) -> CoreResult<()> {
     } else {
         for (hash, intent_id, _phase, ts, msg) in &rows {
             let int_str = intent_id.map(|i| format!("INT-{}", i)).unwrap_or_default();
-            let short = if msg.len() > 55 { &msg[..55] } else { msg };
+            let short = crate::domains::clip(msg, 55);
             println!(
                 "  {} {} {} {}",
                 hash[..8.min(hash.len())].bright_yellow(),

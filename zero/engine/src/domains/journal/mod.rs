@@ -106,11 +106,7 @@ pub fn week(_ctx: &AppContext) -> CoreResult<()> {
         );
         // Show first entry as preview
         if let Some(first) = content.lines().find(|l| l.starts_with("**")) {
-            let preview = if first.len() > 80 {
-                &first[..80]
-            } else {
-                first
-            };
+            let preview = crate::domains::clip(first, 80);
             println!("  {}", preview.dimmed());
         }
         println!();
