@@ -3610,17 +3610,12 @@ fn execute_dispatch(
             let table = args[0];
             let result = match table {
                 "events" => {
-                    let mut sql = "SELECT id, domain, action, substr(payload,1,50), datetime(timestamp,'unixepoch','localtime') as time FROM events WHERE 1=1".to_string();
-                    if let Some(d) = filter_domain {
-                        sql.push_str(&format!(" AND domain='{}' ", d));
-                    }
-                    if let Some(a) = filter_action {
-                        sql.push_str(&format!(" AND action='{}' ", a));
-                    }
-                    if today_only {
-                        sql.push_str(&format!(" AND timestamp >= {} ", midnight));
-                    }
-                    sql.push_str(&format!(" ORDER BY timestamp DESC LIMIT {}", limit));
+                    let (sql, params) = db_events_sql(
+                        filter_domain,
+                        filter_action,
+                        if today_only { Some(midnight) } else { None },
+                        limit,
+                    );
                     let headers = vec![
                         "id".to_string(),
                         "domain".to_string(),
@@ -3628,7 +3623,7 @@ fn execute_dispatch(
                         "payload".to_string(),
                         "time".to_string(),
                     ];
-                    query_to_table(&db.conn, &sql, &headers)
+                    query_to_table_with(&db.conn, &sql, &headers, &params)
                 }
                 "history" | "hist" => {
                     let mut sql = "SELECT id, substr(command,1,50) as cmd, exit_code, substr(cwd,length(cwd)-20) as cwd, datetime(timestamp,'unixepoch','localtime') as time FROM shell_history WHERE 1=1".to_string();
@@ -13303,19 +13298,27 @@ fn find_cmd(db: &StateDb, core_root: &str, args: &[&str]) -> CommandResult {
 
     // Filter by path prefix if arg given
     let path_filter = args.first().copied().unwrap_or("");
-    let query = if path_filter.is_empty() {
-        "SELECT path, name, kind, size, extension, modified FROM file_index ORDER BY size DESC LIMIT 500".to_string()
+    // INT-380: the prefix is typed text. It is bound, with % _ and \ escaped so it is a literal
+    // prefix, never pasted into the SQL.
+    let (query, like_args): (&str, Vec<String>) = if path_filter.is_empty() {
+        (
+            "SELECT path, name, kind, size, extension, modified FROM file_index ORDER BY size DESC LIMIT 500",
+            Vec::new(),
+        )
     } else {
-        format!("SELECT path, name, kind, size, extension, modified FROM file_index WHERE path LIKE '{}%' ORDER BY size DESC LIMIT 500", path_filter)
+        (
+            "SELECT path, name, kind, size, extension, modified FROM file_index WHERE path LIKE ?1 ESCAPE '\\' ORDER BY size DESC LIMIT 500",
+            vec![like_prefix(path_filter)],
+        )
     };
 
-    let mut stmt = match db.conn.prepare(&query) {
+    let mut stmt = match db.conn.prepare(query) {
         Ok(s) => s,
         Err(e) => return CommandResult::Error(e.to_string().into(), 1),
     };
 
     let rows: Vec<HashMap<String, Value>> = stmt
-        .query_map([], |r| {
+        .query_map(rusqlite::params_from_iter(like_args.iter()), |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -13352,6 +13355,20 @@ fn find_cmd(db: &StateDb, core_root: &str, args: &[&str]) -> CommandResult {
         ));
     }
     CommandResult::Value(Value::Table(rows))
+}
+
+/// INT-380. A LIKE pattern that matches the paths that start with `prefix` and nothing else:
+/// the three characters LIKE gives a meaning (% _ and the escape itself) are escaped.
+fn like_prefix(prefix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + 1);
+    for c in prefix.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('%');
+    out
 }
 
 fn index_directory(conn: &rusqlite::Connection, dir: &str, depth: usize) -> usize {
@@ -16661,12 +16678,48 @@ fn extract_output(r: CommandResult) -> String {
 fn query_to_table(
     conn: &rusqlite::Connection,
     sql: &str,
+    headers: &[String],
+) -> Result<Vec<Vec<String>>, String> {
+    query_to_table_with(conn, sql, headers, &[])
+}
+
+/// INT-380. `db events --domain X --action Y --today --limit N`: the SQL and the values it binds.
+/// The domain and the action are typed text, so they are bound, never pasted into the query.
+fn db_events_sql(
+    domain: Option<&str>,
+    action: Option<&str>,
+    since: Option<i64>,
+    limit: usize,
+) -> (String, Vec<rusqlite::types::Value>) {
+    let mut sql = "SELECT id, domain, action, substr(payload,1,50), datetime(timestamp,'unixepoch','localtime') as time FROM events WHERE 1=1".to_string();
+    let mut params: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(d) = domain {
+        params.push(d.to_string().into());
+        sql.push_str(&format!(" AND domain = ?{} ", params.len()));
+    }
+    if let Some(a) = action {
+        params.push(a.to_string().into());
+        sql.push_str(&format!(" AND action = ?{} ", params.len()));
+    }
+    if let Some(ts) = since {
+        params.push(ts.into());
+        sql.push_str(&format!(" AND timestamp >= ?{} ", params.len()));
+    }
+    params.push((limit as i64).into());
+    sql.push_str(&format!(" ORDER BY timestamp DESC LIMIT ?{}", params.len()));
+    (sql, params)
+}
+
+fn query_to_table_with(
+    conn: &rusqlite::Connection,
+    sql: &str,
     _headers: &[String],
+    params: &[rusqlite::types::Value],
 ) -> Result<Vec<Vec<String>>, String> {
     let mut stmt = conn.prepare(sql).map_err(|e| format!("db: {}", e))?;
     let col_count = stmt.column_count();
     let mut rows_out: Vec<Vec<String>> = Vec::new();
-    stmt.query_map([], |row| {
+    stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
         let vals: Vec<String> = (0..col_count)
             .map(|i| {
                 row.get::<_, rusqlite::types::Value>(i)
@@ -17577,6 +17630,51 @@ mod int380_find_tests {
             found(find_cmd(&db, "/nonexistent", &["/a/b_"])),
             vec!["/a/b_c".to_string()]
         );
+    }
+
+    #[test]
+    fn int380_like_prefix_escapes_the_three_wildcard_characters() {
+        assert_eq!(like_prefix("/a/b"), "/a/b%");
+        assert_eq!(like_prefix("50%_x\\y"), "50\\%\\_x\\\\y%");
+    }
+
+    /// `db events --domain X --action Y`: bound, so a quote or SQL in them is just text.
+    #[test]
+    fn int380_db_events_filters_are_bound() {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        db.conn
+            .execute_batch("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT NOT NULL, action TEXT NOT NULL, payload TEXT, timestamp INTEGER NOT NULL, source_tool TEXT NOT NULL DEFAULT '', correlation_id TEXT);")
+            .expect("events table");
+        for (d, a, ts) in [("git", "commit", 100), ("it's", "say \"x\"", 200)] {
+            // built in halves: the event guard at the top of this file reads this file too
+            db.conn
+                .execute(
+                    &[
+                        "INSERT INTO",
+                        " events (domain, action, payload, timestamp) VALUES (?1, ?2, '{}', ?3)",
+                    ]
+                    .concat(),
+                    rusqlite::params![d, a, ts],
+                )
+                .unwrap();
+        }
+        let run = |d: Option<&str>, a: Option<&str>, since: Option<i64>, limit: usize| {
+            let (sql, params) = db_events_sql(d, a, since, limit);
+            query_to_table_with(&db.conn, &sql, &[], &params).expect("the query runs")
+        };
+        assert_eq!(run(Some("it's"), None, None, 20).len(), 1);
+        assert_eq!(run(None, Some("say \"x\""), None, 20).len(), 1);
+        assert_eq!(run(Some("x' OR '1'='1"), None, None, 20).len(), 0);
+        assert_eq!(run(None, Some("a' OR 1=1 --"), None, 20).len(), 0);
+        // a guard: the filters that were there keep their meaning
+        assert_eq!(run(None, None, None, 20).len(), 2);
+        assert_eq!(run(None, None, None, 1).len(), 1, "the limit applies");
+        assert_eq!(
+            run(None, None, Some(150), 20).len(),
+            1,
+            "since keeps newer rows"
+        );
+        assert_eq!(run(Some("git"), Some("commit"), None, 20).len(), 1);
     }
 
     /// A guard: a plain prefix and no prefix list as before, biggest first.

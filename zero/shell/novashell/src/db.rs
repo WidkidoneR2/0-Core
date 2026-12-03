@@ -1165,29 +1165,29 @@ impl StateDb {
             0
         };
 
-        let sql = match (domain, today_only) {
-            (Some(d), true) => format!(
-                "SELECT domain, action, timestamp FROM events WHERE domain='{}' AND timestamp >= {} ORDER BY timestamp DESC LIMIT {}",
-                d, today_ts, limit
-            ),
-            (Some(d), false) => format!(
-                "SELECT domain, action, timestamp FROM events WHERE domain='{}' ORDER BY timestamp DESC LIMIT {}",
-                d, limit
-            ),
-            (None, true) => format!(
-                "SELECT domain, action, timestamp FROM events WHERE timestamp >= {} ORDER BY timestamp DESC LIMIT {}",
-                today_ts, limit
-            ),
-            (None, false) => format!(
-                "SELECT domain, action, timestamp FROM events ORDER BY timestamp DESC LIMIT {}",
-                limit
-            ),
-        };
+        // INT-380: the domain is typed text. It is bound, never pasted into the SQL.
+        let mut sql = String::from("SELECT domain, action, timestamp FROM events");
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        let mut clauses: Vec<String> = Vec::new();
+        if let Some(d) = domain {
+            args.push(d.to_string().into());
+            clauses.push(format!("domain = ?{}", args.len()));
+        }
+        if today_only {
+            args.push(today_ts.into());
+            clauses.push(format!("timestamp >= ?{}", args.len()));
+        }
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        args.push((limit as i64).into());
+        sql.push_str(&format!(" ORDER BY timestamp DESC LIMIT ?{}", args.len()));
         let mut stmt = match self.conn.prepare(&sql) {
             Ok(s) => s,
             Err(_) => return vec![],
         };
-        stmt.query_map([], |r| {
+        stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,

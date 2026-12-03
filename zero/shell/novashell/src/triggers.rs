@@ -148,8 +148,8 @@ fn match_trigger(trigger: &str, ctx: &TriggerContext, db: &StateDb) -> bool {
             // trigger with no message -- the automatic-decision case. A check that
             // could not run must not fire, and must not do so silently.
             let counted: rusqlite::Result<i64> = db.conn.query_row(
-                &format!("SELECT COUNT(*) FROM events WHERE domain='{}' AND timestamp > strftime('%s','now') - 5", domain),
-                [], |r| r.get(0)
+                "SELECT COUNT(*) FROM events WHERE domain = ?1 AND timestamp > strftime('%s','now') - 5",
+                params![domain], |r| r.get(0)
             );
             match counted {
                 Ok(count) => count > 0,
