@@ -14,13 +14,17 @@ struct GoalScore {
     has_tradeoff: bool,
 }
 
-fn read_health(_ctx: &AppContext) -> u32 {
-    std::fs::read_to_string(zero_core::paths::health_cache())
-        .unwrap_or_else(|_| "95".to_string())
-        .trim()
-        .trim_end_matches('%')
-        .parse()
-        .unwrap_or(95)
+/// INT-379. The health the doctor measured, or None when it never ran. health.txt was read here
+/// before and nothing writes it, so this command said 95 on every machine.
+fn read_health(_ctx: &AppContext) -> Option<u32> {
+    zero_core::paths::read_health().map(u32::from)
+}
+
+fn health_text(health: Option<u32>) -> String {
+    match health {
+        Some(h) => format!("{h}%"),
+        None => "not measured".to_string(),
+    }
 }
 
 fn read_forecast_trend(ctx: &AppContext) -> f64 {
@@ -104,28 +108,38 @@ fn score_goals(ctx: &AppContext) -> Vec<GoalScore> {
                 || title_lower.contains("stability")
                 || title_lower.contains("fix")
                 || title_lower.contains("restore");
-            if health < 95 {
-                if is_stability {
-                    score += 0.3;
+            match health {
+                Some(h) if h < 95 => {
+                    if is_stability {
+                        score += 0.3;
+                        factors.push((
+                            "Health gate".into(),
+                            0.3,
+                            format!("Health {}% < 95% — stability goals elevated", h),
+                        ));
+                    } else {
+                        score -= 0.2;
+                        factors.push((
+                            "Health gate".into(),
+                            -0.2,
+                            format!("Health {}% < 95% — expansion goals deprioritized", h),
+                        ));
+                    }
+                }
+                Some(h) => {
                     factors.push((
                         "Health gate".into(),
-                        0.3,
-                        format!("Health {}% < 95% — stability goals elevated", health),
-                    ));
-                } else {
-                    score -= 0.2;
-                    factors.push((
-                        "Health gate".into(),
-                        -0.2,
-                        format!("Health {}% < 95% — expansion goals deprioritized", health),
+                        0.0,
+                        format!("Health {}% ≥ 95% — no gate applied", h),
                     ));
                 }
-            } else {
-                factors.push((
-                    "Health gate".into(),
-                    0.0,
-                    format!("Health {}% ≥ 95% — no gate applied", health),
-                ));
+                None => {
+                    factors.push((
+                        "Health gate".into(),
+                        0.0,
+                        "Health not measured — no gate applied".to_string(),
+                    ));
+                }
             }
 
             // Factor 2 — Forecast trend
@@ -320,7 +334,7 @@ pub fn prioritize(ctx: &AppContext) -> CoreResult<()> {
     println!(
         "  {} {}",
         "⚖  Dynamic Prioritization".bright_cyan().bold(),
-        format!("(health: {}%)", health).dimmed()
+        format!("(health: {})", health_text(health)).dimmed()
     );
     println!("{}", "━".repeat(56).dimmed());
     println!();
@@ -394,7 +408,7 @@ pub fn explain(ctx: &AppContext) -> CoreResult<()> {
     println!(
         "  {} {}",
         "⚖  Prioritization Explained".bright_cyan().bold(),
-        format!("(health: {}%)", health).dimmed()
+        format!("(health: {})", health_text(health)).dimmed()
     );
 
     for (rank, goal) in goals.iter().enumerate() {

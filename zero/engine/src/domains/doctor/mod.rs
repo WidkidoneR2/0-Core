@@ -1304,18 +1304,6 @@ mod health_class_tests {
             "F-0075",
         ),
         (
-            "engine:domains/prioritize/mod.rs",
-            r#".unwrap_or(95)"#,
-            1,
-            "F-0070",
-        ),
-        (
-            "engine:domains/prioritize/mod.rs",
-            r#".unwrap_or_else(|_| "95".to_string())"#,
-            1,
-            "F-0070",
-        ),
-        (
             "engine:domains/reaction/mod.rs",
             r#".unwrap_or(95)"#,
             1,
