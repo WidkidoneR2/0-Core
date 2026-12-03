@@ -3,7 +3,39 @@ use rusqlite::Connection;
 use std::fs;
 use std::path::PathBuf;
 
-#[allow(dead_code)]
+/// INT-379. A text as a JSON string: quoted, with quotes, backslashes and control characters
+/// escaped. Every JSON text that carries a name, a message or anything a person typed is made
+/// with this, never by pasting the text between quotes.
+pub fn json_text(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+/// INT-379. A payload as a JSON value. Payload text that already is JSON stays as it is, so
+/// every line written before this change is written the same way now. A payload that is not JSON
+/// becomes a JSON string, and a payload that holds a line break is written compactly: a JSONL
+/// line is one line.
+pub fn json_value(payload: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(payload) {
+        Ok(v) if payload.contains('\n') || payload.contains('\r') => {
+            serde_json::to_string(&v).unwrap_or_else(|_| json_text(payload))
+        }
+        Ok(_) => payload.to_string(),
+        Err(_) => json_text(payload),
+    }
+}
+
+/// INT-379. The one place a JSONL event line is built (the event bus kept a copy). One JSON
+/// object and one line break, whatever text the domain, action and payload hold.
+pub fn event_log_line(domain: &str, action: &str, payload: &str, ts: i64) -> String {
+    format!(
+        "{{\"ts\":{},\"domain\":{},\"action\":{},\"payload\":{}}}\n",
+        ts,
+        json_text(domain),
+        json_text(action),
+        json_value(payload)
+    )
+}
+
 /// Write a single event to the JSONL log file
 /// Call this alongside any direct db.execute for events
 pub fn write_event_log(domain: &str, action: &str, payload: &str, ts: i64) {
@@ -15,16 +47,7 @@ pub fn write_event_log(domain: &str, action: &str, payload: &str, ts: i64) {
         .map(|t| t.format("%Y-%m-%d").to_string())
         .unwrap_or_else(|| "unknown".to_string());
     let log_path = events_dir.join(format!("{}.jsonl", date));
-    let mut line = String::with_capacity(256);
-    line.push_str("{\"ts\":");
-    line.push_str(&ts.to_string());
-    line.push_str(",\"domain\":\"");
-    line.push_str(domain);
-    line.push_str("\",\"action\":\"");
-    line.push_str(action);
-    line.push_str("\",\"payload\":");
-    line.push_str(payload);
-    line.push_str("}\n");
+    let line = event_log_line(domain, action, payload, ts);
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -185,5 +208,53 @@ impl RuntimeLock {
 impl Drop for RuntimeLock {
     fn drop(&mut self) {
         fs::remove_file(&self.path).ok();
+    }
+}
+
+/// INT-379. The JSON helpers and the one JSONL line builder.
+#[cfg(test)]
+mod int379_tests {
+    use super::*;
+
+    #[test]
+    fn int379_json_text_escapes_quotes_backslashes_and_line_breaks() {
+        let s = "a\"b\\c\nd";
+        let j = json_text(s);
+        assert_eq!(serde_json::from_str::<String>(&j).unwrap(), s);
+        assert!(!j.contains('\n'));
+    }
+
+    #[test]
+    fn int379_json_value_keeps_json_and_quotes_anything_else() {
+        assert_eq!(json_value(r#"{"k":1}"#), r#"{"k":1}"#);
+        assert_eq!(json_value("oops {"), "\"oops {\"");
+        assert_eq!(json_value(""), "\"\"");
+        assert_eq!(json_value("{\n  \"k\": 1\n}"), r#"{"k":1}"#);
+    }
+
+    #[test]
+    fn int379_event_log_line_is_one_object_on_one_line() {
+        let line = event_log_line("d\"x", "a\\b", "{\n\"k\":1}", 7);
+        assert!(line.ends_with("}\n"));
+        assert_eq!(line.matches('\n').count(), 1);
+        let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(v["ts"], 7);
+        assert_eq!(v["domain"], "d\"x");
+        assert_eq!(v["action"], "a\\b");
+        assert_eq!(v["payload"]["k"], 1);
+    }
+
+    #[test]
+    fn int379_event_log_line_is_byte_identical_for_the_text_it_always_got() {
+        let line = event_log_line(
+            "deps",
+            "graph",
+            r#"{"actor":"core","result":"ok"}"#,
+            1700000000,
+        );
+        assert_eq!(
+            line,
+            "{\"ts\":1700000000,\"domain\":\"deps\",\"action\":\"graph\",\"payload\":{\"actor\":\"core\",\"result\":\"ok\"}}\n"
+        );
     }
 }

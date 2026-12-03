@@ -19,7 +19,6 @@ fn now_ts() -> i64 {
 /// payload: JSON string with event details
 /// source_tool: which binary emitted this (e.g. "core", "nsh")
 /// correlation_id: optional session/workflow id for tracing causality
-#[allow(dead_code)]
 pub fn emit(
     ctx: &AppContext,
     domain: &str,
@@ -107,54 +106,25 @@ impl<'a> EventWriter<'a> {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
+        // INT-379: actor, result and detail are written as JSON whatever text they hold.
         let full_payload = match payload {
             Some(p) => format!(
-                r#"{{"actor":"{}","result":"{}","detail":{}}}"#,
-                actor, result, p
+                r#"{{"actor":{},"result":{},"detail":{}}}"#,
+                crate::runtime::json_text(actor),
+                crate::runtime::json_text(result),
+                crate::runtime::json_value(p)
             ),
-            None => format!(r#"{{"actor":"{}","result":"{}"}}"#, actor, result),
+            None => format!(
+                r#"{{"actor":{},"result":{}}}"#,
+                crate::runtime::json_text(actor),
+                crate::runtime::json_text(result)
+            ),
         };
 
         record(self.db, domain, action, &full_payload, ts).ok();
 
-        // INT-129 — write to JSONL event log alongside SQLite
-        self.append_jsonl(domain, action, &full_payload, ts);
-    }
-
-    fn append_jsonl(&self, domain: &str, action: &str, payload: &str, ts: i64) {
-        let events_dir = zero_core::paths::events_dir();
-        if !events_dir.exists() && std::fs::create_dir_all(&events_dir).is_err() {
-            return;
-        }
-
-        // Daily rotation — one file per day
-        let date = chrono::DateTime::from_timestamp(ts, 0)
-            .map(|t| t.format("%Y-%m-%d").to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-
-        let log_path = events_dir.join(format!("{}.jsonl", date));
-
-        // Build JSONL line safely
-        let mut line = String::with_capacity(256);
-        line.push_str("{\"ts\":");
-        line.push_str(&ts.to_string());
-        line.push_str(",\"domain\":\"");
-        line.push_str(domain);
-        line.push_str("\",\"action\":\"");
-        line.push_str(action);
-        line.push_str("\",\"payload\":");
-        line.push_str(payload);
-        line.push_str("}\n");
-
-        // Append to file
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-        {
-            f.write_all(line.as_bytes()).ok();
-        }
+        // INT-129 — write to JSONL event log alongside SQLite. INT-379: one line builder, in runtime.
+        crate::runtime::write_event_log(domain, action, &full_payload, ts);
     }
 }
 
