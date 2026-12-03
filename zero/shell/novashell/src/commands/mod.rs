@@ -2221,7 +2221,7 @@ fn execute_dispatch(
                             .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
                             .unwrap_or_else(|| "unknown".to_string());
                         out.push_str(&format!("\n  ▸ {} [{}]", name, dt));
-                        let short_dir = if dir.len() > 40 { format!("...{}", &dir[dir.len()-37..]) } else { dir.clone() };
+                        let short_dir = if dir.len() > 40 { format!("...{}", zero_core::text::clip_tail(dir, 37)) } else { dir.clone() };
                         out.push_str(&format!("\n    → {}", short_dir));
                         if !intent.is_empty() {
                             out.push_str(&format!("\n    → {}", intent));
@@ -2370,7 +2370,7 @@ fn execute_dispatch(
                             std::env::set_var(k, val);
                             restored += 1;
                             let short = if val.len() > 60 {
-                                format!("{}...", &val[..57])
+                                format!("{}...", zero_core::text::clip(val, 57))
                             } else {
                                 val.to_string()
                             };
@@ -2478,12 +2478,12 @@ fn execute_dispatch(
                                 diffs += 1;
                                 out.push_str(&format!("\n  ~ {}:", key));
                                 let sc = if snapped.len() > 50 {
-                                    format!("{}...", &snapped[..47])
+                                    format!("{}...", zero_core::text::clip(&snapped, 47))
                                 } else {
                                     snapped.clone()
                                 };
                                 let cc = if current.len() > 50 {
-                                    format!("{}...", &current[..47])
+                                    format!("{}...", zero_core::text::clip(&current, 47))
                                 } else {
                                     current.clone()
                                 };
@@ -2669,7 +2669,7 @@ fn execute_dispatch(
                     .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
                     .unwrap_or_else(|| "unknown".to_string());
                 let short = if cmd.len() > 60 {
-                    format!("{}...", &cmd[..57])
+                    format!("{}...", zero_core::text::clip(cmd, 57))
                 } else {
                     cmd.clone()
                 };
@@ -5214,7 +5214,7 @@ fn execute_dispatch(
             out.push_str(&format!("{}\n\n", "-".repeat(52).dimmed()));
             for (k, v) in &vars {
                 let display = if v.len() > 60 {
-                    format!("{}...", &v[..60])
+                    format!("{}...", zero_core::text::clip(v, 60))
                 } else {
                     v.clone()
                 };
@@ -5619,7 +5619,7 @@ fn sandbox(db: &StateDb, args: &[&str]) -> CommandResult {
             let icon = if result == "ok" { "✅" } else { "❌" };
             let time = fmt_time(*ts, "%H:%M");
             let short_cmd = if cmd.len() > 35 {
-                format!("{}...", &cmd[..35])
+                format!("{}...", zero_core::text::clip(cmd, 35))
             } else {
                 cmd.to_string()
             };
@@ -8733,7 +8733,7 @@ fn since_cmd(db: &StateDb, core_root: &str, args: &[&str]) -> CommandResult {
                     .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
                     .and_then(|v| v["detail"]["message"].as_str().map(|s| s.to_string()))
                     .unwrap_or_else(|| "commit".to_string());
-                let short = if msg.len() > 50 { format!("{}\u{2026}", &msg[..50]) } else { msg };
+                let short = if msg.len() > 50 { format!("{}\u{2026}", zero_core::text::clip(&msg, 50)) } else { msg };
                 out.push_str(&format!("    {}  {}\n", fmt_ts(*ts).dimmed(), short.white()));
             }
             if commits.len() > 5 {
@@ -8788,7 +8788,7 @@ fn since_cmd(db: &StateDb, core_root: &str, args: &[&str]) -> CommandResult {
             out.push_str(&format!("  \u{26a1} {} reaction(s) fired\n",
                 reactions.len().to_string().bright_white()));
             for (rule, ts, msg) in reactions.iter().take(3) {
-                let short = if msg.len() > 45 { format!("{}\u{2026}", &msg[..45]) } else { msg.clone() };
+                let short = if msg.len() > 45 { format!("{}\u{2026}", zero_core::text::clip(&msg, 45)) } else { msg.clone() };
                 out.push_str(&format!("    {}  {} \u{2014} {}\n",
                     fmt_ts(*ts).dimmed(), rule.cyan(), short.dimmed()));
             }
@@ -10536,8 +10536,7 @@ fn run_external(line: &str, db: &StateDb) -> CommandResult {
             "vim",
             "nvim",
         ];
-        let prefix_len = typed_cmd.len().min(3);
-        let prefix = &typed_cmd[..prefix_len];
+        let prefix = zero_core::text::clip(&typed_cmd, 3);
         let suggestion = known
             .iter()
             .filter(|&&k| levenshtein(k, &typed_cmd) <= 2 && k != typed_cmd.as_str())
@@ -10674,8 +10673,7 @@ fn run_external(line: &str, db: &StateDb) -> CommandResult {
                             "curl",
                             "wget",
                         ];
-                        let prefix_len = typed_cmd.len().min(3);
-                        let prefix = &typed_cmd[..prefix_len];
+                        let prefix = zero_core::text::clip(&typed_cmd, 3);
                         let suggestion = known
                             .iter()
                             .filter(|&&k| {
@@ -12158,7 +12156,7 @@ fn decisions(db: &StateDb) -> CommandResult {
             _ => "○ ".to_string(),
         };
         let short_desc = if desc.len() > 45 {
-            format!("{}...", &desc[..45])
+            format!("{}...", zero_core::text::clip(desc, 45))
         } else {
             desc.clone()
         };
@@ -16614,7 +16612,7 @@ pub fn render_chart(data: crate::value::Value, field: &str) -> CommandResult {
         let bar_len = ((val / max) * bar_width as f64) as usize;
         let bar_len = bar_len.max(1);
         let bar = "█".repeat(bar_len);
-        let label = if name.len() > 22 { &name[..22] } else { name };
+        let label = zero_core::text::clip(name, 22);
         println!(
             "  {:22} {} {:.1}",
             label.bright_white(),
@@ -16726,7 +16724,11 @@ fn format_table(headers: &[String], rows: &[Vec<String>]) -> String {
         out.push_str("  ");
         for (i, cell) in row.iter().enumerate() {
             if i < col_count {
-                let truncated = if cell.len() > 60 { &cell[..57] } else { cell };
+                let truncated = if cell.len() > 60 {
+                    zero_core::text::clip(cell, 57)
+                } else {
+                    cell
+                };
                 out.push_str(&format!("{:<width$}  ", truncated, width = widths[i]));
             }
         }
@@ -17586,5 +17588,35 @@ mod int380_find_tests {
             vec!["/a/x".to_string(), "/a/z".to_string()]
         );
         assert_eq!(found(find_cmd(&db, "/nonexistent", &[])).len(), 3);
+    }
+}
+
+/// INT-380. Text a person typed or stored is cut for display on a character boundary. These cut
+/// at a byte count and panicked inside an accented letter, an em dash or an arrow.
+#[cfg(test)]
+mod int380_cut_tests {
+    use super::*;
+
+    #[test]
+    fn int380_format_table_clips_wide_accented_cells_without_a_panic() {
+        // 40 e-acute is 80 bytes; byte 57 is inside a character
+        let cell = "\u{e9}".repeat(40);
+        let rows = vec![vec![cell.clone(), "x".to_string()]];
+        let out = format_table(&["a".to_string(), "b".to_string()], &rows);
+        assert!(out.contains(zero_core::text::clip(&cell, 57)));
+        assert!(
+            !out.contains(&cell),
+            "the cell is clipped, not printed whole"
+        );
+    }
+
+    /// A guard: an ASCII cell is cut at the same byte as before.
+    #[test]
+    fn int380_format_table_cuts_a_wide_ascii_cell_at_57_bytes() {
+        let cell = "w".repeat(80);
+        let rows = vec![vec![cell]];
+        let out = format_table(&["a".to_string()], &rows);
+        assert!(out.contains(&"w".repeat(57)));
+        assert!(!out.contains(&"w".repeat(58)));
     }
 }
