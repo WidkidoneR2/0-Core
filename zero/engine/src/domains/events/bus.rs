@@ -157,3 +157,85 @@ impl<'a> EventWriter<'a> {
         }
     }
 }
+
+/// INT-379. Findings 37, 56 and 41: an event is JSON whatever text it carries, and the JSONL
+/// line is one object per line.
+#[cfg(test)]
+mod int379_tests {
+    use super::*;
+    use crate::domains::int378_support::events_table;
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    fn payloads(db: &Connection) -> Vec<String> {
+        let mut stmt = db
+            .prepare("SELECT payload FROM events ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn int379_event_writer_payload_is_json_for_any_text() {
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        let ew = EventWriter::new(&db);
+        ew.write(
+            "d",
+            "a",
+            "ac\"tor",
+            "re\\sult",
+            Some("detail text with \"quotes\" {"),
+        );
+        let rows = payloads(&db);
+        let v: serde_json::Value = serde_json::from_str(&rows[0])
+            .unwrap_or_else(|e| panic!("the stored payload is not JSON ({e}): {}", rows[0]));
+        assert_eq!(v["actor"], "ac\"tor");
+        assert_eq!(v["result"], "re\\sult");
+        assert_eq!(v["detail"], "detail text with \"quotes\" {");
+    }
+
+    #[test]
+    fn int379_event_writer_keeps_a_json_detail_as_it_was() {
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        let ew = EventWriter::new(&db);
+        ew.write("d", "a", "core", "ok", Some(r#"{"k":1}"#));
+        ew.write("d", "b", "core", "ok", None);
+        let rows = payloads(&db);
+        assert_eq!(
+            rows[0],
+            r#"{"actor":"core","result":"ok","detail":{"k":1}}"#
+        );
+        assert_eq!(rows[1], r#"{"actor":"core","result":"ok"}"#);
+    }
+
+    #[test]
+    fn int379_every_jsonl_line_is_one_json_object() {
+        if !s::in_child() {
+            s::run_child(module_path!(), "int379_every_jsonl_line_is_one_json_object");
+            return;
+        }
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        let ew = EventWriter::new(&db);
+        ew.write("dom\"ain", "act\\ion", "ac\"tor", "ok", Some("not json {"));
+        ew.write("decisions", "plain", "core", "ok", Some(r#"{"k":1}"#));
+        ew.write("d", "none", "core", "ok", None);
+        crate::runtime::write_event_log("rt\"dom", "a", "oops {", 1_700_000_000);
+        crate::runtime::write_event_log("rt", "b", r#"{"ok":true}"#, 1_700_000_000);
+
+        let mut lines = 0;
+        for entry in std::fs::read_dir(zero_core::paths::events_dir()).unwrap() {
+            let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            for line in text.lines() {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .unwrap_or_else(|e| panic!("a JSONL line is not JSON ({e}): {line}"));
+                lines += 1;
+            }
+        }
+        assert_eq!(lines, 5);
+    }
+}

@@ -234,3 +234,60 @@ pub fn show(ctx: &AppContext, id: &str) -> CoreResult<()> {
     }
     Ok(())
 }
+
+/// INT-379. The health these commands show is the one the doctor measured, or "not measured".
+#[cfg(test)]
+mod int379_tests {
+    use super::*;
+    use crate::domains::int378_support::scratch_ctx;
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    #[test]
+    fn int379_goals_generate_proposes_nothing_without_a_measured_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_goals_generate_proposes_nothing_without_a_measured_health",
+            );
+            assert!(text.contains("not measured"), "{text}");
+            assert!(text.contains("0 goal(s) proposed"), "{text}");
+            assert!(!text.contains("Restore health"), "{text}");
+            return;
+        }
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        generate(&ctx).unwrap();
+    }
+
+    #[test]
+    fn int379_goals_generate_uses_the_measured_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_goals_generate_uses_the_measured_health",
+            );
+            assert!(text.contains("1 goal(s) proposed"), "{text}");
+            assert!(text.contains("Health is 80%"), "{text}");
+            return;
+        }
+        s::set_health(Some(80));
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        generate(&ctx).unwrap();
+    }
+
+    #[test]
+    fn int379_goals_priority_says_not_measured_without_a_doctor_run() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_goals_priority_says_not_measured_without_a_doctor_run",
+            );
+            assert!(text.contains("Health: not measured"), "{text}");
+            assert!(!text.contains("expansion enabled"), "{text}");
+            assert!(!text.contains("95%"), "{text}");
+            return;
+        }
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        priority(&ctx).unwrap();
+    }
+}

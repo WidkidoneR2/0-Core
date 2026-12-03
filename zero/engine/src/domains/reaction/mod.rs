@@ -1359,3 +1359,62 @@ pub fn discipline(ctx: &AppContext) -> CoreResult<()> {
     println!("{}", "━".repeat(52).dimmed());
     Ok(())
 }
+
+/// INT-379. The boundaries and the audit show the health the doctor measured, or "not measured".
+/// Without a measured health the gates that need one stay closed.
+#[cfg(test)]
+mod int379_tests {
+    use super::*;
+    use crate::domains::int378_support::scratch_ctx;
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    #[test]
+    fn int379_reaction_bounds_close_the_health_gates_when_not_measured() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_reaction_bounds_close_the_health_gates_when_not_measured",
+            );
+            assert!(text.contains("Current health: not measured"), "{text}");
+            assert!(text.contains("CLOSED (health not measured)"), "{text}");
+            assert!(!text.contains("health 95%"), "{text}");
+            assert!(!text.contains("Current health: 95"), "{text}");
+            return;
+        }
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        bounds(&ctx).unwrap();
+    }
+
+    #[test]
+    fn int379_reaction_bounds_use_the_measured_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_reaction_bounds_use_the_measured_health",
+            );
+            assert!(text.contains("Current health: 80%"), "{text}");
+            assert!(text.contains("OPEN  (health 80% \u{2265} 80%)"), "{text}");
+            assert!(text.contains("CLOSED (health 80% < 95%)"), "{text}");
+            return;
+        }
+        s::set_health(Some(80));
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        bounds(&ctx).unwrap();
+    }
+
+    #[test]
+    fn int379_reaction_audit_says_not_measured_without_a_doctor_run() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_reaction_audit_says_not_measured_without_a_doctor_run",
+            );
+            assert!(text.contains("Health: not measured"), "{text}");
+            assert!(!text.contains("Health: 95%"), "{text}");
+            return;
+        }
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        audit(&ctx).unwrap();
+    }
+}

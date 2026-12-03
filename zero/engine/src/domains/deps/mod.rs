@@ -532,3 +532,77 @@ mod categorize_tool_tests {
         }
     }
 }
+
+/// INT-379. Finding 41: the map and the risk list come out in one order. They were built from
+/// a HashMap, so tools of one domain and dependencies of one count came out in a different order
+/// on every run.
+#[cfg(test)]
+mod int379_tests {
+    use super::*;
+    use crate::domains::int378_support::{events_table, scratch_ctx};
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    const NAMES: [&str; 8] = [
+        "zeta", "kappa", "alpha", "omega", "beta", "sigma", "delta", "gamma",
+    ];
+
+    fn sorted_in(text: &str) {
+        let mut sorted = NAMES;
+        sorted.sort();
+        let at: Vec<usize> = sorted.iter().map(|n| s::at(text, n)).collect();
+        assert!(
+            at.windows(2).all(|w| w[0] < w[1]),
+            "{sorted:?} {at:?}\n{text}"
+        );
+    }
+
+    #[test]
+    fn int379_deps_risk_orders_equal_counts_by_name() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_deps_risk_orders_equal_counts_by_name",
+            );
+            sorted_in(&text);
+            return;
+        }
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        let ctx = scratch_ctx(db);
+        std::fs::create_dir_all(&ctx.core_root).unwrap();
+        let mut lock = String::new();
+        for name in NAMES {
+            for _ in 0..2 {
+                lock.push_str(&format!(
+                    "[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n"
+                ));
+            }
+        }
+        std::fs::write(PathBuf::from(&ctx.core_root).join("Cargo.lock"), lock).unwrap();
+        risk(&ctx).unwrap();
+    }
+
+    #[test]
+    fn int379_deps_graph_orders_the_tools_of_a_domain_by_name() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_deps_graph_orders_the_tools_of_a_domain_by_name",
+            );
+            sorted_in(&text);
+            return;
+        }
+        for parent in zero_core::paths::CRATE_PARENTS {
+            std::fs::create_dir_all(zero_core::paths::core_dir().join(parent)).unwrap();
+        }
+        for name in NAMES {
+            let dir = zero_core::paths::tools_dir().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("Cargo.toml"), "[dependencies]\nserde = \"1\"\n").unwrap();
+        }
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        graph(&scratch_ctx(db)).unwrap();
+    }
+}

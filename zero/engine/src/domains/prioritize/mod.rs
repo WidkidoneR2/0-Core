@@ -431,3 +431,74 @@ pub fn explain(ctx: &AppContext) -> CoreResult<()> {
     println!();
     Ok(())
 }
+
+/// INT-379. The health this command shows is the one the doctor measured, or "not measured".
+#[cfg(test)]
+mod int379_tests {
+    use super::*;
+    use crate::domains::int378_support::scratch_ctx;
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    fn ctx_with_goal() -> AppContext {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE goals (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, reason TEXT NOT NULL, plan TEXT NOT NULL,
+                priority TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            );
+            INSERT INTO goals VALUES ('GOAL-001', 'Fix the doctor', 'r', 'p', 'MEDIUM', 'accepted', 1, 1);",
+        )
+        .unwrap();
+        scratch_ctx(db)
+    }
+
+    #[test]
+    fn int379_prioritize_explain_says_not_measured_without_a_doctor_run() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_prioritize_explain_says_not_measured_without_a_doctor_run",
+            );
+            assert!(text.contains("(health: not measured)"), "{text}");
+            assert!(text.contains("Health not measured"), "{text}");
+            assert!(!text.contains("(health: 95%)"), "{text}");
+            assert!(!text.contains("Health 95%"), "{text}");
+            return;
+        }
+        explain(&ctx_with_goal()).unwrap();
+    }
+
+    #[test]
+    fn int379_prioritize_prioritize_says_not_measured_in_its_header() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_prioritize_prioritize_says_not_measured_in_its_header",
+            );
+            assert!(text.contains("(health: not measured)"), "{text}");
+            assert!(!text.contains("(health: 95%)"), "{text}");
+            return;
+        }
+        prioritize(&ctx_with_goal()).unwrap();
+    }
+
+    #[test]
+    fn int379_prioritize_explain_uses_the_measured_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_prioritize_explain_uses_the_measured_health",
+            );
+            assert!(text.contains("(health: 80%)"), "{text}");
+            assert!(
+                text.contains("Health 80% < 95% \u{2014} stability goals elevated"),
+                "{text}"
+            );
+            return;
+        }
+        s::set_health(Some(80));
+        explain(&ctx_with_goal()).unwrap();
+    }
+}

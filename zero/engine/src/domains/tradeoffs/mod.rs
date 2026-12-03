@@ -531,3 +531,61 @@ pub fn balance(ctx: &AppContext) -> CoreResult<()> {
 
     Ok(())
 }
+
+/// INT-379. The stability axis is the health the doctor measured, or it is "not measured".
+#[cfg(test)]
+mod int379_tests {
+    use super::*;
+    use crate::domains::int378_support::{events_table, scratch_ctx};
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    fn ctx() -> AppContext {
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        scratch_ctx(db)
+    }
+
+    #[test]
+    fn int379_tradeoffs_analyze_does_not_score_stability_when_not_measured() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_tradeoffs_analyze_does_not_score_stability_when_not_measured",
+            );
+            assert!(text.contains("Stability (not measured)"), "{text}");
+            assert!(!text.contains("+ Stability"), "{text}");
+            return;
+        }
+        analyze(&ctx(), "refactor the thing").unwrap();
+    }
+
+    #[test]
+    fn int379_tradeoffs_analyze_scores_the_measured_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_tradeoffs_analyze_scores_the_measured_health",
+            );
+            assert!(text.contains("+ Evolution"), "{text}");
+            assert!(!text.contains("+ Stability"), "{text}");
+            return;
+        }
+        s::set_health(Some(20));
+        analyze(&ctx(), "refactor the thing").unwrap();
+    }
+
+    #[test]
+    fn int379_tradeoffs_balance_says_not_measured_without_a_doctor_run() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_tradeoffs_balance_says_not_measured_without_a_doctor_run",
+            );
+            assert!(text.contains("Stability  not measured"), "{text}");
+            assert!(!text.contains("Stability  ["), "{text}");
+            return;
+        }
+        balance(&ctx()).unwrap();
+    }
+}

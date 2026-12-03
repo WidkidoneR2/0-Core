@@ -1897,3 +1897,39 @@ mod int378_decision_tests {
         story(&ctx).unwrap();
     }
 }
+
+/// INT-379. Finding 56: the event of a recorded decision is JSON whatever the person typed.
+#[cfg(test)]
+mod int379_tests {
+    use super::*;
+    use crate::domains::int378_support::{events_table, scratch_ctx};
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    #[test]
+    fn int379_decision_created_event_payload_is_json_for_typed_text() {
+        if !s::in_child() {
+            s::run_child(
+                module_path!(),
+                "int379_decision_created_event_payload_is_json_for_typed_text",
+            );
+            return;
+        }
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        let ctx = scratch_ctx(db);
+        decide(&ctx, "pick \"A\" over \\ B", None).unwrap();
+        let payload: String = ctx
+            .runtime
+            .db
+            .query_row(
+                "SELECT payload FROM events WHERE action = 'decision.created'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&payload)
+            .unwrap_or_else(|e| panic!("the stored payload is not JSON ({e}): {payload}"));
+        assert_eq!(v["detail"]["description"], "pick \"A\" over \\ B");
+    }
+}

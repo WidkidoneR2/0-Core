@@ -107,3 +107,32 @@ pub fn list_decisions(ctx: &AppContext) -> CoreResult<()> {
     }
     Ok(())
 }
+
+/// INT-379. Finding 56: the event of a recorded decision is JSON whatever the person typed.
+#[cfg(test)]
+mod int379_tests {
+    use super::*;
+    use crate::domains::int378_support::{events_table, scratch_ctx};
+    use rusqlite::Connection;
+
+    #[test]
+    fn int379_friday_decide_event_payload_is_json_for_typed_text() {
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        let ctx = scratch_ctx(db);
+        decide(&ctx, "say \"hi\" \\ now", "because", "INT-9\"").unwrap();
+        let payload: String = ctx
+            .runtime
+            .db
+            .query_row(
+                "SELECT payload FROM events WHERE action = 'decision_recorded'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&payload)
+            .unwrap_or_else(|e| panic!("the stored payload is not JSON ({e}): {payload}"));
+        assert_eq!(v["what"], "say \"hi\" \\ now");
+        assert_eq!(v["ties_to"], "INT-9\"");
+    }
+}

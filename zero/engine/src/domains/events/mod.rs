@@ -2362,3 +2362,98 @@ mod int378_events_tests {
         }
     }
 }
+
+/// INT-379. Finding 41: events of one second come out in one order, newest first, with or
+/// without the timestamp index. The order used to depend on the query plan.
+#[cfg(test)]
+mod int379_events_tests {
+    use super::*;
+    use crate::domains::int378_support::{events_table, scratch_ctx};
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    fn same_second(indexed: bool) -> AppContext {
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        if indexed {
+            db.execute_batch("CREATE INDEX idx_events_timestamp ON events(timestamp);")
+                .unwrap();
+        }
+        let ts = now_ts();
+        for action in ["ev_alpha", "ev_bravo", "ev_charlie"] {
+            record(&db, "evdom", action, "{}", ts).unwrap();
+        }
+        scratch_ctx(db)
+    }
+
+    fn order(text: &str, names: [&str; 3]) -> bool {
+        let a = s::at(text, names[0]);
+        let b = s::at(text, names[1]);
+        let c = s::at(text, names[2]);
+        a < b && b < c
+    }
+
+    #[test]
+    fn int379_events_filter_lists_one_second_newest_first_without_an_index() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_events_filter_lists_one_second_newest_first_without_an_index",
+            );
+            assert!(
+                order(&text, ["ev_charlie", "ev_bravo", "ev_alpha"]),
+                "{text}"
+            );
+            return;
+        }
+        filter(&same_second(false), "evdom").unwrap();
+    }
+
+    #[test]
+    fn int379_events_filter_lists_one_second_newest_first_with_an_index() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_events_filter_lists_one_second_newest_first_with_an_index",
+            );
+            assert!(
+                order(&text, ["ev_charlie", "ev_bravo", "ev_alpha"]),
+                "{text}"
+            );
+            return;
+        }
+        filter(&same_second(true), "evdom").unwrap();
+    }
+
+    #[test]
+    fn int379_events_trace_reads_one_second_oldest_first_without_an_index() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_events_trace_reads_one_second_oldest_first_without_an_index",
+            );
+            assert!(
+                order(&text, ["ev_alpha", "ev_bravo", "ev_charlie"]),
+                "{text}"
+            );
+            return;
+        }
+        trace_last(&same_second(false)).unwrap();
+    }
+
+    #[test]
+    fn int379_events_trace_reads_one_second_oldest_first_with_an_index() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int379_events_trace_reads_one_second_oldest_first_with_an_index",
+            );
+            assert!(
+                order(&text, ["ev_alpha", "ev_bravo", "ev_charlie"]),
+                "{text}"
+            );
+            return;
+        }
+        trace_last(&same_second(true)).unwrap();
+    }
+}

@@ -762,3 +762,204 @@ mod int378_clip_tests {
         }
     }
 }
+
+/// INT-379. Shared by the tests of this intent. A child test is the way to check a command that
+/// prints: the test binary runs itself again with nothing in its environment but a scratch HOME,
+/// cache and state directory, the child calls the command, and the parent reads what it printed.
+#[cfg(test)]
+pub(crate) mod int379_support {
+    pub const CHILD: &str = "CORE_INT379_CHILD";
+
+    pub fn in_child() -> bool {
+        std::env::var_os(CHILD).is_some()
+    }
+
+    /// The text without terminal colour codes.
+    pub fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' && chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// What the doctor leaves behind: the health it measured, or nothing when it never ran.
+    pub fn set_health(h: Option<u32>) {
+        zero_core::paths::write_health(&zero_core::paths::health_status_file(), h).unwrap();
+    }
+
+    /// Runs `name` again in a child process and returns everything it printed, without colour.
+    /// `module` is `module_path!()` of the caller. The child sets CHILD, so the test body runs
+    /// there. The parent asserts that the child passed and that it ran one test.
+    pub fn run_child(module: &str, name: &str) -> String {
+        let base = std::env::temp_dir().join(format!(
+            "core-int379-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let path = module.split_once("::").map(|p| p.1).unwrap_or("");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{path}::{name}"),
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HOME", base.join("home"))
+            .env("XDG_CACHE_HOME", base.join("cache"))
+            .env("XDG_STATE_HOME", base.join("state"))
+            .env("ZERO_STATE_DIR", base.join("zero-state"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let text = strip_ansi(
+            &(String::from_utf8_lossy(&out.stdout).to_string()
+                + &String::from_utf8_lossy(&out.stderr)),
+        );
+        assert!(out.status.success(), "child {}: {text}", out.status);
+        assert!(
+            text.contains("1 passed"),
+            "the child test did not run: {text}"
+        );
+        text
+    }
+
+    /// Where `needle` first appears in `text`, or a failure naming what is missing.
+    pub fn at(text: &str, needle: &str) -> usize {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` is not in:\n{text}"))
+    }
+}
+
+/// INT-379. Source scans, like the INT-378 ones above: they read files and never run Core. Each
+/// needle is the exact text of a line that must not come back, built in halves so that this file
+/// does not match itself.
+#[cfg(test)]
+mod int379_scan_tests {
+    fn found(files_needles: &[(&str, &str)]) -> Vec<String> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut out = Vec::new();
+        for (rel, needle) in files_needles {
+            let text = std::fs::read_to_string(src.join(rel)).expect("read source");
+            for (n, line) in text.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                if line.contains(needle) {
+                    out.push(format!("{}:{}: {}", rel, n + 1, needle));
+                }
+            }
+        }
+        out
+    }
+
+    /// The four readers of the dead health.txt. Nothing writes that file: every one of them
+    /// answered 95 on every machine. The doctor writes health-status, read by read_health().
+    fn dead_file_readers(rel: &str) -> Vec<String> {
+        found(&[(rel, concat!("health_", "cache()"))])
+    }
+
+    #[test]
+    fn int379_health_prioritize_does_not_read_the_dead_file() {
+        let hits = dead_file_readers("domains/prioritize/mod.rs");
+        assert!(hits.is_empty(), "the dead health file is read: {hits:?}");
+    }
+
+    #[test]
+    fn int379_health_goals_does_not_read_the_dead_file() {
+        let hits = dead_file_readers("domains/goals/mod.rs");
+        assert!(hits.is_empty(), "the dead health file is read: {hits:?}");
+    }
+
+    #[test]
+    fn int379_health_reaction_does_not_read_the_dead_file() {
+        let hits = dead_file_readers("domains/reaction/mod.rs");
+        assert!(hits.is_empty(), "the dead health file is read: {hits:?}");
+    }
+
+    #[test]
+    fn int379_health_tradeoffs_does_not_read_the_dead_file() {
+        let hits = dead_file_readers("domains/tradeoffs/mod.rs");
+        assert!(hits.is_empty(), "the dead health file is read: {hits:?}");
+    }
+
+    /// Findings 37 and 56. A JSON text is made from the text by serde_json, never by pasting the
+    /// text between quotes.
+    #[test]
+    fn int379_json_intent_events_are_not_pasted() {
+        let hits = found(&[("domains/intent/mod.rs", concat!("{{\\", "\"id"))]);
+        assert!(hits.is_empty(), "text is pasted into JSON: {hits:?}");
+    }
+
+    #[test]
+    fn int379_json_friday_decision_event_is_not_pasted() {
+        let hits = found(&[(
+            "domains/friday/decisions.rs",
+            concat!("\"what\":", "\"{}\""),
+        )]);
+        assert!(hits.is_empty(), "text is pasted into JSON: {hits:?}");
+    }
+
+    #[test]
+    fn int379_json_decision_created_event_is_not_pasted() {
+        let hits = found(&[(
+            "domains/decisions/mod.rs",
+            concat!("\"description\":", "\"{}\""),
+        )]);
+        assert!(hits.is_empty(), "text is pasted into JSON: {hits:?}");
+    }
+
+    #[test]
+    fn int379_json_event_writer_is_not_pasted() {
+        let hits = found(&[
+            ("domains/events/bus.rs", concat!("\"actor\":", "\"{}\"")),
+            ("domains/events/bus.rs", concat!("\"result\":", "\"{}\"")),
+        ]);
+        assert!(hits.is_empty(), "text is pasted into JSON: {hits:?}");
+    }
+
+    /// Finding 41. One JSONL line builder, in runtime. The event bus used a byte-identical copy.
+    #[test]
+    fn int379_jsonl_one_line_builder() {
+        let hits = found(&[
+            (
+                "domains/events/bus.rs",
+                concat!("line.push_str(\",\\\"", "domain"),
+            ),
+            ("runtime/mod.rs", concat!("line.push_str(\",\\\"", "domain")),
+        ]);
+        assert!(hits.is_empty(), "a JSONL line is built by hand: {hits:?}");
+    }
+
+    /// Finding 41. `emit` has live callers and write_event_log has six; neither is dead code.
+    #[test]
+    fn int379_no_stale_dead_code_allowance_on_live_writers() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let bus = std::fs::read_to_string(src.join("domains/events/bus.rs")).unwrap();
+        assert!(
+            !bus.contains(concat!("#[allow(dead_", "code)]")),
+            "bus.rs still allows dead code"
+        );
+        let rt = std::fs::read_to_string(src.join("runtime/mod.rs")).unwrap();
+        assert!(
+            !rt.contains(concat!("#[allow(dead_", "code)]\n/// Write a single")),
+            "write_event_log still allows dead code"
+        );
+    }
+}
