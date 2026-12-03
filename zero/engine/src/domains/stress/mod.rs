@@ -25,6 +25,9 @@ pub fn events(ctx: &AppContext) -> CoreResult<()> {
 
     let now = chrono::Utc::now().timestamp();
     let mut failed = 0u32;
+    // INT-378: the ids of the rows this run wrote, so the cleanup removes those and no others.
+    let mut first_id: Option<i64> = None;
+    let mut last_id: Option<i64> = None;
 
     for i in 0..count {
         let ts = now - (count - i) as i64;
@@ -35,8 +38,13 @@ pub fn events(ctx: &AppContext) -> CoreResult<()> {
             &format!("{{\"test_id\":{i}}}"),
             ts,
         );
-        if res.is_err() {
-            failed += 1;
+        match res {
+            Ok(_) => {
+                let id = ctx.runtime.db.last_insert_rowid();
+                first_id.get_or_insert(id);
+                last_id = Some(id);
+            }
+            Err(_) => failed += 1,
         }
     }
 
@@ -70,10 +78,15 @@ pub fn events(ctx: &AppContext) -> CoreResult<()> {
     }
 
     // Cleanup
-    ctx.runtime
-        .db
-        .execute("DELETE FROM events WHERE domain='stress'", [])
-        .ok();
+    if let (Some(first), Some(last)) = (first_id, last_id) {
+        ctx.runtime
+            .db
+            .execute(
+                "DELETE FROM events WHERE domain='stress' AND action='test' AND id BETWEEN ?1 AND ?2",
+                rusqlite::params![first, last],
+            )
+            .ok();
+    }
     println!("  {} Cleanup complete", "○".dimmed());
 
     println!();
@@ -454,15 +467,17 @@ pub fn scenario1(ctx: &AppContext) -> CoreResult<()> {
     );
 
     let now = chrono::Utc::now().timestamp();
-    // Inject a degraded health reading into events
-    crate::domains::events::record(
+    // Inject a degraded health reading into events. INT-378: keep the id of the row, so the
+    // cleanup removes that row and no real doctor row.
+    let injected: Option<i64> = crate::domains::events::record(
         &ctx.runtime.db,
         "doctor",
         "run",
         r#"{"detail":{"health":72,"passed":17,"total":23}}"#,
         now - 10,
     )
-    .ok();
+    .ok()
+    .map(|_| ctx.runtime.db.last_insert_rowid());
 
     // Check if predict decline detects it
     let scores: Vec<i64> = {
@@ -513,10 +528,12 @@ pub fn scenario1(ctx: &AppContext) -> CoreResult<()> {
     }
 
     // Cleanup synthetic event
-    ctx.runtime.db.execute(
-        "DELETE FROM events WHERE domain='doctor' AND action='run' AND payload LIKE '%72%' AND timestamp > ?1",
-        rusqlite::params![now - 20]
-    ).ok();
+    if let Some(id) = injected {
+        ctx.runtime
+            .db
+            .execute("DELETE FROM events WHERE id = ?1", rusqlite::params![id])
+            .ok();
+    }
 
     println!("  {} Synthetic event cleaned up", "○".dimmed());
     println!();
@@ -536,16 +553,21 @@ pub fn scenario2(ctx: &AppContext) -> CoreResult<()> {
     let now = chrono::Utc::now().timestamp();
     let declining = [98i64, 95, 91, 88, 84];
 
+    // INT-378: the ids of the injected rows, so the cleanup removes those and no real row.
+    let mut injected: Vec<i64> = Vec::new();
     for (i, &h) in declining.iter().enumerate() {
         let ts = now - (declining.len() - i) as i64 * 300;
-        crate::domains::events::record(
+        if crate::domains::events::record(
             &ctx.runtime.db,
             "doctor",
             "run",
             &format!("{{\"detail\":{{\"health\":{h}}}}}"),
             ts,
         )
-        .ok();
+        .is_ok()
+        {
+            injected.push(ctx.runtime.db.last_insert_rowid());
+        }
     }
 
     // Check slope
@@ -568,14 +590,10 @@ pub fn scenario2(ctx: &AppContext) -> CoreResult<()> {
     }
 
     // Cleanup
-    for (i, _) in declining.iter().enumerate() {
-        let ts = now - (declining.len() - i) as i64 * 300;
+    for id in &injected {
         ctx.runtime
             .db
-            .execute(
-                "DELETE FROM events WHERE domain='doctor' AND action='run' AND timestamp = ?1",
-                rusqlite::params![ts],
-            )
+            .execute("DELETE FROM events WHERE id = ?1", rusqlite::params![id])
             .ok();
     }
     println!("  {} Synthetic events cleaned up", "○".dimmed());
