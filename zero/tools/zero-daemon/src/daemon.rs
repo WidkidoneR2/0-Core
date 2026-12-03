@@ -1029,7 +1029,7 @@ async fn contradiction_detection_loop(db_path: String) {
                 "normal"
             };
             let short = if description.len() > 80 {
-                format!("{}...", &description[..80])
+                format!("{}...", zero_core::text::clip(&description, 80))
             } else {
                 description.clone()
             };

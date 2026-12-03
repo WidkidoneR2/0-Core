@@ -163,7 +163,7 @@ impl App {
                     .map(|spans| spans.iter().map(|(s, _)| s.as_str()).collect::<String>())
                     .unwrap_or_default();
                 if last.contains("error") || last.contains("Error") || last.contains("warning") {
-                    let msg = format!("Detected: {}", &last[..last.len().min(80)]);
+                    let msg = format!("Detected: {}", zero_core::text::clip(&last, 80));
                     self.friday_messages.push(FridayMessage {
                         from_friday: true,
                         text: msg,

@@ -1506,7 +1506,7 @@ fn main() -> Result<()> {
                             "❌".to_string()
                         };
                         let short_cmd = if cmd.len() > 40 {
-                            format!("{}...", &cmd[..40])
+                            format!("{}...", zero_core::text::clip(cmd, 40))
                         } else {
                             cmd.to_string()
                         };
