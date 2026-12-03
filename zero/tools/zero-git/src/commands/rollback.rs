@@ -225,5 +225,9 @@ fn do_rollback(hash: &str, dry_run: bool) -> Result<()> {
         );
     }
     println!();
+    crate::commands::require_command_ok(
+        status.success(),
+        "revert failed -- resolve conflicts manually",
+    )?;
     Ok(())
 }

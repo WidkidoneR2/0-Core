@@ -47,5 +47,6 @@ pub fn run(message: &str) -> Result<()> {
 
     println!("{}", "━".repeat(52).dimmed());
 
+    crate::commands::require_command_ok(push.success(), "push failed -- run 'git push' manually")?;
     Ok(())
 }

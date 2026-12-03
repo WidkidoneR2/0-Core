@@ -388,6 +388,7 @@ pub fn run(intent: Option<String>, no_intent: bool) -> Result<()> {
     let mut push_ans = String::new();
     io::stdin().read_line(&mut push_ans)?;
 
+    let mut push_failed = false;
     if push_ans.trim().to_lowercase() == "y" {
         println!("  {} Pushing...", "→".cyan());
         let push = std::process::Command::new("git").arg("push").status()?;
@@ -397,6 +398,7 @@ pub fn run(intent: Option<String>, no_intent: bool) -> Result<()> {
             println!("{}", "  🚀 Pushed to origin".green().bold());
         } else {
             println!("{}", "  ❌ Push failed — run 'git push' manually".red());
+            push_failed = true;
         }
     } else {
         log_commit_pattern(&hash, &message, &intent_ref, false);
@@ -407,5 +409,6 @@ pub fn run(intent: Option<String>, no_intent: bool) -> Result<()> {
     println!("{}", "━".repeat(52).dimmed());
     println!("{}", "  Project 0 remembers.".cyan().dimmed());
 
+    crate::commands::require_command_ok(!push_failed, "push failed -- run 'git push' manually")?;
     Ok(())
 }

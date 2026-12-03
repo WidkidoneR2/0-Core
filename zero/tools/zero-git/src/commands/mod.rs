@@ -12,6 +12,15 @@ pub mod sync;
 
 use rusqlite;
 
+/// INT-382. A failed push or revert must not look like success.
+pub(crate) fn require_command_ok(ok: bool, what: &str) -> anyhow::Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!("{what}"))
+    }
+}
+
 /// Active in-progress intent, from the status line. Callers: done.rs, sync.rs.
 /// Returns (id, short_title).
 pub(crate) fn get_active_intent() -> Option<(String, String)> {

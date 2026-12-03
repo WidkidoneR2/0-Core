@@ -52,5 +52,6 @@ pub fn run(extra: Option<&str>) -> Result<()> {
     }
     println!("{}", "━".repeat(52).dimmed());
     println!("{}", "  Project 0 remembers.".dimmed());
+    crate::commands::require_command_ok(push.success(), "push failed -- run 'git push' manually")?;
     Ok(())
 }
