@@ -3,7 +3,7 @@ id: 378
 date: 2026-12-02
 type: fix
 title: "core panics on a missing table and on accented text, builds SQL from typed text, deletes real rows in a stress cleanup and snapshot prints a made-up health, so core must fail soft, bind typed text, delete what it wrote and say what it measured"
-status: planned
+status: in-progress
 tags: [core, snapshot, tests]
 depends_on: []
 format: 3
@@ -208,67 +208,67 @@ directory, never the real capability log or a state.db.
   complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests only, no production change, 15 tests
+- [x] G1 red first: tests only, no production change, 15 tests
       named int378_ in the core crate. cargo test -p core
       int378: 0 passed, 15 failed, each for the reason in The
       Problem; the three child-process tests ran their child.
       The whole suite: 439 passed, 15 failed.
       ask: the red tests fail on main for the reason in The
       Problem, and nothing else changes
-      ruling:
-      evidence:
-- [ ] G2 snapshot does not panic on a database without the
+      ruling: confirmed on int-378 ae147068
+      evidence: Cursor job on origin/int-378 ae147068 (parent c2e7ecc9): 7 files changed, 499 insertions and 0 deletions, tests only; on that commit cargo test -p core int378 gave 0 passed and 15 failed; the box chain run of the same tree gave the whole suite 439 passed and 15 failed, and the J9 run on the final branch repeated the 15 failed at ae147068
+- [x] G2 snapshot does not panic on a database without the
       decisions or events table (the two prepare calls).
       cargo test -p core int378_snapshot_fresh_db: 1 passed.
       The whole suite: 440 passed, 14 failed (the later gates).
       ask: a first run of core snapshot no longer panics
-      ruling:
-      evidence:
-- [ ] G3 snapshot says what the doctor measured: Option health
+      ruling: confirmed on int-378 5223a96e
+      evidence: Cursor job on origin/int-378 5223a96e (parent ae147068): one file, snapshot/mod.rs, 22 insertions and 15 deletions, matching the rehearsed diff; cargo test -p core int378_snapshot_fresh_db gave 1 passed; box chain run: the whole suite 440 passed and 14 failed as the gate says; on a fresh database main panics at snapshot/mod.rs:118 with no such table decisions and the branch prints the snapshot, rc 0
+- [x] G3 snapshot says what the doctor measured: Option health
       from read_health(), Option checks from the newest
       health_patterns row, text and JSON and --save.
       cargo test -p core -- int378_snapshot_health
       g11_no_health_read: 4 passed (three new, one ratchet).
       The whole suite: 443 passed, 11 failed.
       ask: no number is shown that nobody measured
-      ruling:
-      evidence:
-- [ ] G4 clip helper, its three tests and the four sites of
+      ruling: confirmed on int-378 c8e4a056
+      evidence: Cursor job on origin/int-378 c8e4a056 (parent 5223a96e): 2 files, doctor/mod.rs and snapshot/mod.rs, 56 insertions and 22 deletions, matching the rehearsed diff; the four named tests gave 4 passed; box chain run: the whole suite 443 passed and 11 failed as the gate says; box CLI proof: snapshot prints health not measured and snapshot --json prints null for health and checks where the doctor never ran
+- [x] G4 clip helper, its three tests and the four sites of
       the first cut (anomaly 246, decisions 1017 and 1412,
       snapshot 273; three of them reproduced as panics).
       cargo test -p core int378_cut1: 6 passed. The whole
       suite: 449 passed, 8 failed.
       ask: the reproduced panics are gone
-      ruling:
-      evidence:
-- [ ] G5 the other byte cuts (narrative 69 and 125, audit 724,
+      ruling: confirmed on int-378 b33ba3bc
+      evidence: Cursor job on origin/int-378 b33ba3bc (parent c8e4a056): 4 files, 65 insertions and 4 deletions, clip helper in domains/mod.rs and the four sites; cargo test -p core int378_cut1 gave 6 passed; box chain run: the whole suite 449 passed and 8 failed as the gate says; box CLI proof: decision story with a decision whose byte 45 is inside a character panicked on main at decisions/mod.rs:1412 and printed the arc on the branch
+- [x] G5 the other byte cuts (narrative 69 and 125, audit 724,
       journal 110, genealogy 469 and 528, attention 49 and 296,
       friday/mod.rs 1303, intent/mod.rs 4374, knowledge 525 and
       532). cargo test -p core int378_cut2: 1 passed. The whole
       suite: 450 passed, 7 failed.
       ask: no listed site cuts text at a byte count
-      ruling:
-      evidence:
-- [ ] G6 events filter and knowledge patterns bind the typed
+      ruling: confirmed on int-378 eb2b3a05
+      evidence: Cursor job on origin/int-378 eb2b3a05 (parent b33ba3bc): 8 files, 16 insertions and 16 deletions, the other byte cuts now use clip; cargo test -p core int378_cut2 gave 1 passed; box chain run: the whole suite 450 passed and 7 failed as the gate says
+- [x] G6 events filter and knowledge patterns bind the typed
       domain as ?1. cargo test -p core int378_sql: 3 passed.
       The whole suite: 453 passed, 4 failed.
       ask: typed text is a value in the query
-      ruling:
-      evidence:
-- [ ] G7 the stress scenarios remove the rows they inserted,
+      ruling: confirmed on int-378 4ef34625
+      evidence: Cursor job on origin/int-378 4ef34625 (parent eb2b3a05): 2 files, events/mod.rs and knowledge/mod.rs, 11 insertions and 10 deletions, the typed domain is bound as a parameter; cargo test -p core int378_sql gave 3 passed; box chain run: the whole suite 453 passed and 4 failed as the gate says; box CLI proof: events filter and knowledge patterns with a quote gave Database error near s on main and rc 0 on the branch
+- [x] G7 the stress scenarios remove the rows they inserted,
       by id. cargo test -p core int378_stress: 3 passed. The
       whole suite: 456 passed, 1 failed.
       ask: a stress run leaves every real row
-      ruling:
-      evidence:
-- [ ] G8 friday_state exists after ensure_tables on a fresh
+      ruling: confirmed on int-378 cb7e37d1
+      evidence: Cursor job on origin/int-378 cb7e37d1 (parent 4ef34625): one file, stress/mod.rs, 39 insertions and 21 deletions, blob 13aacf059905; cargo test -p core int378_stress gave 3 passed; box chain run: the whole suite 456 passed and 1 failed as the gate says; box CLI proof: with a real doctor row stress scenario1 left 0 real rows on main and 1 real row on the branch
+- [x] G8 friday_state exists after ensure_tables on a fresh
       database. cargo test -p core int378_friday_state: 1
       passed. The whole suite: 457 passed, 0 failed.
       ask: core friday decide and ask no longer fail on a fresh
       database
-      ruling:
-      evidence:
-- [ ] G9 box proof, no commit: with env -i, a scratch HOME and
+      ruling: confirmed on int-378 c4722560
+      evidence: Cursor job on origin/int-378 c4722560 (parent cb7e37d1): one file, friday/planning.rs, 6 insertions, blob eb281174e2b9; cargo test -p core int378_friday_state gave 1 passed; the whole suite gave 457 passed and 0 failed; box CLI proof: friday decide gave Database error no such table friday_state on main and Decision recorded on the branch
+- [x] G9 box proof, no commit: with env -i, a scratch HOME and
       a scratch ZERO_STATE_DIR, never a live one. The whole
       core suite passes 457 of 457 on the branch and the
       int378 tests pass 20 runs of 20; the 15 red tests fail
@@ -286,17 +286,17 @@ directory, never the real capability log or a state.db.
       integrity, 6 in intent, none new).
       ask: nothing a user can see changed except the lines
       named under The Solution
-      ruling:
-      evidence:
-- [ ] G10 laptop: cargo test -p core and -p novashell (the
+      ruling: confirmed on the box on c4722560, no commit
+      evidence: box proof, no commit, on c4722560 with the branch code identical to the rehearsed chain except the filed intent: Cursor J9 run gave the whole suite 457 passed 0 failed, cargo test -p core int378 18 passed in the first run and 20 more runs with 0 failures, and the J1 commit ae147068 15 failed; box run of the same tree gave 20 of 20 clean runs of the suite (457) and of int378 (18); clippy core 714 warnings and 841 with all targets against main 715 and 842, the same one error at ledger_json.rs:932 as main; rustfmt 17 hunks, 11 in integrity and 6 in intent, as main; CLI before and after on fresh scratch databases as under G2 to G8
+- [x] G10 laptop: cargo test -p core and -p novashell (the
       doors), doors run three times, d. core snapshot shows
       the health the doctor last wrote and its check counts,
       core snapshot --json shows the same numbers, core events
       filter "it's" prints no database error, core decision
       story prints without a panic. No live state.db repair.
       ask: the laptop agrees
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on c4722560
+      evidence: laptop on c4722560: cargo test -q -p core -p novashell gave 457 passed 0 failed and 391 passed 0 failed; doors run three times gave 4 passed 0 failed each time (core, shell, nsh-test, validate); d gave HEALTHY 100 percent 27 of 27 with All 77 intents valid; core snapshot printed 100 percent health; core snapshot --json printed health 100 and checks 27/27; core events filter with it quote s printed the Event Ledger with no database error; core decision story printed the story with no panic; no live state.db repair
 
 ## Job order
 Jobs run on branch int-378 only. Agents never push to main and
