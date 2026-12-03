@@ -343,6 +343,21 @@ fn gate_gitleaks(root: &Path, staged: &[String]) -> Verdict {
 /// fails the commit makes the author run the same command twice for no reason. Formatting is not a
 /// judgement -- there is nothing for a human to decide -- so it fixes and stages, and only a
 /// formatter that CANNOT RUN is reported.
+
+/// INT-382. git diff --quiet: 0 means the worktree matches the index for this path.
+fn has_unstaged_changes(root: &Path, rel: &str) -> Result<bool, String> {
+    let status = Command::new("git")
+        .args(["diff", "--quiet", "--", rel])
+        .current_dir(root)
+        .status()
+        .map_err(|e| format!("could not run git diff: {e}"))?;
+    match status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(format!("git diff --quiet failed on {rel}")),
+    }
+}
+
 fn gate_rustfmt(root: &Path, staged: &[String]) -> Verdict {
     let rs: Vec<&String> = staged.iter().filter(|f| f.ends_with(".rs")).collect();
     if rs.is_empty() {
@@ -352,6 +367,15 @@ fn gate_rustfmt(root: &Path, staged: &[String]) -> Verdict {
         return Verdict::Unknown("cargo not on PATH -- formatting NOT checked".into());
     }
     for f in &rs {
+        match has_unstaged_changes(root, f) {
+            Ok(true) => {
+                return Verdict::Fail(format!(
+                    "{f} has unstaged changes; will not re-stage the whole file. Stage or stash the rest, then rerun."
+                ));
+            }
+            Ok(false) => {}
+            Err(m) => return Verdict::Unknown(m),
+        }
         let out = Command::new("cargo")
             .args(["fmt", "--", (*f).as_str()])
             .current_dir(root)
