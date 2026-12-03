@@ -3,7 +3,7 @@ id: 382
 date: 2026-12-03
 type: fix
 title: "db-browse refuses unconfirmed writes, zero-git exits non-zero when push or revert failed, insightd unknown args are not Status and Status does not panic if no db, friday-chat fails soft with a correlation id, fmt gate does not re-stage unstaged changes"
-status: planned
+status: in-progress
 tags: [db-browse, zero-git, zero-insightd, friday-chat, zero-gate, tests]
 depends_on: []
 format: 3
@@ -214,74 +214,74 @@ builds the repo and does not need that hint.
   complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests only, no production change, 24
+- [x] G1 red first: tests only, no production change, 24
       tests named int382_ across the five crates. cargo
       test with the int382 filter: 6 passed, 18 failed,
       each failure for the reason in The Problem.
-      ruling:
-      evidence:
+      ruling: confirmed on int-382 c70c315b
+      evidence: J1 red tests only, no production change, 24 int382 tests: 6 passed and 18 failed on the branch before the fixes, each failure for the reason in The Problem. Checked by Cursor and by Eric against the GitHub commit.
       ask: the red tests fail on main for the reason in The
       Problem, and no production function was changed
 
-- [ ] G2 db-browse refuses unconfirmed writes. cargo test
+- [x] G2 db-browse refuses unconfirmed writes. cargo test
       -p db-browse -- int382: 8 passed, 0 failed. The crate
       suite is 11 passed, 0 failed.
-      ruling:
-      evidence:
+      ruling: confirmed on int-382 f5ac1619
+      evidence: J2 db-browse opens read-only by default and refuses non-read SQL unless --write is confirmed by typing WRITE. int382 tests 8 passed 0 failed, whole crate 11 passed 0 failed. Built binary on the box: DELETE and DROP refused and the scratch row kept; SELECT and PRAGMA table_info still return rows.
       ask: default open is read-only, write SQL is refused
       unless --write is confirmed by typing WRITE, and
       SELECT and PRAGMA table_info still return rows
 
-- [ ] G3 zero-git exits non-zero when push or revert failed.
+- [x] G3 zero-git exits non-zero when push or revert failed.
       cargo test -p zero-git -- int382: 5 passed, 0 failed.
-      ruling:
-      evidence:
+      ruling: confirmed on int-382 35d0ade3
+      evidence: J3 zero-git quick, commit, done and rollback exit non-zero when a push or a revert failed. int382 tests 5 passed 0 failed, whole crate 7 passed 0 failed.
       ask: after a failed push or revert, quick, commit,
       done and rollback return Err, and a successful path
       still returns Ok
 
-- [ ] G4 insightd unknown args are not Status, and Status
+- [x] G4 insightd unknown args are not Status, and Status
       does not panic if no db. cargo test -p zero-insightd
       -- int382: 4 passed, 0 failed.
-      ruling:
-      evidence:
+      ruling: confirmed on int-382 3969f345
+      evidence: J4 insightd unknown arguments are not Status and Status does not panic without a database. int382 tests 4 passed 0 failed, whole crate 4 passed 0 failed. Box and laptop probes: unknown word exits 2, status with no database exits 1 with no panic, --version prints the version and exits 0.
       ask: --version and an unknown word do not run Status
       and exit 2, and a missing database exits 1, not 101
 
-- [ ] G5 friday-chat fails soft with a correlation id.
+- [x] G5 friday-chat fails soft with a correlation id.
       cargo test -p friday-chat -- int382: 5 passed, 0
       failed.
-      ruling:
-      evidence:
+      ruling: confirmed on int-382 d0af0bfd
+      evidence: J5 friday-chat fails soft and records a non-empty correlation id through record_with_correlation. int382 tests 5 passed 0 failed, whole crate 5 passed 0 failed.
       ask: facts, patterns and events do not panic when
       the table is missing, the facts message names
       friday_knowledge, and log_conversation writes a
       non-empty correlation id
 
-- [ ] G6 the fmt gate does not re-stage unstaged changes.
+- [x] G6 the fmt gate does not re-stage unstaged changes.
       cargo test -p zero-gate -- int382: 2 passed, 0 failed.
       The crate suite is 10 passed, 0 failed.
-      ruling:
-      evidence:
+      ruling: confirmed on int-382 4b5f5a25 and bebf9287
+      evidence: J6 and J7 the formatting gate refuses to re-stage a file with unstaged changes. int382 tests 2 passed 0 failed, whole crate 10 passed 0 failed. J7 moves the new function above the gate_rustfmt doc comment so clippy for zero-gate is 0 warnings, equal to main.
       ask: a staged file with unstaged changes yields Fail
       whose message contains unstaged, and a clean staged
       file still Passes after format
 
-- [ ] G10 box proof, no commit: with env -i, a scratch HOME,
+- [x] G10 box proof, no commit: with env -i, a scratch HOME,
       a scratch XDG_STATE_HOME and a scratch ZERO_STATE_DIR,
       repeat the int382 tests, the five crate suites,
       clippy and rustfmt not above main, and a built-binary
       check of each finding. No live state.db. No push.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on bebf9287, no commit
+      evidence: Box proof by Cursor on the J6 tip with env -i, scratch HOME and no live state.db. 24 int382 tests pass 21 runs of 21. Crates: db-browse 11, zero-git 7, zero-insightd 4, friday-chat 5, zero-gate 10, all passed 0 failed. rustfmt clean on all five crates. clippy warnings equal main except zero-gate, which had one new warning at J6 and 0 after J7 so it equals main. Eric repeated the J7 tip on the box: zero-gate 10 passed, rustfmt and clippy clean.
       ask: nothing a user can see changed except the lines
       named under The Solution
 
-- [ ] G11 laptop: plain cargo test of the int382 filter and
+- [x] G11 laptop: plain cargo test of the int382 filter and
       of the five crate suites, ship of the five crates
       after the close bump, and d. Never cargo +toolchain.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on bebf9287
+      evidence: Laptop on bebf9287 with the system cargo 1.99.1 and rustc 1.99.1, plain cargo, no rustup. 24 int382 tests passed 0 failed. Five crates: db-browse 11, zero-git 7, zero-insightd 4, friday-chat 5, zero-gate 10 passed. Other crates: core 522, nsh 405, zero-core 103, zero-daemon 1, zero-sandbox 21 passed 0 failed. The historical git names test passed. Probes with scratch HOME: db-browse --write with a wrong word refused, insightd unknown word refused, status with no database exits cleanly with no panic. d showed 27 of 27 healthy, 100 percent, All 77 intents valid.
       ask: the laptop agrees
 
 ## Job order
