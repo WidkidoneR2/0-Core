@@ -45,9 +45,9 @@ struct SnapshotData {
     commit_count: usize,
     tool_count: usize,
     tools: Vec<(String, String, i64)>, // name, version, score
-    health: u32,
-    checks_passed: usize,
-    checks_total: usize,
+    // INT-378: None is "the doctor never ran here", not a number.
+    health: Option<u32>,
+    checks: Option<(usize, usize)>, // passed, total of the newest doctor run
     decisions: Vec<(String, String)>, // description, outcome
     intents_complete: usize,
     intents_planned: usize,
@@ -103,11 +103,11 @@ fn gather_snapshot_data(ctx: &AppContext) -> SnapshotData {
         })
         .collect();
 
-    // Health — read from cache or use default
-    let health: u32 = std::fs::read_to_string(zero_core::paths::health_cache())
-        .ok()
-        .and_then(|s| s.trim().trim_end_matches('%').parse().ok())
-        .unwrap_or(95);
+    // Health -- what the doctor last wrote to its own status file, or nothing. INT-378: the
+    // snapshot used to read a cache file nothing writes and fall back to 95, and to print 23
+    // checks of 23 from two literals.
+    let health: Option<u32> = zero_core::paths::read_health().map(u32::from);
+    let checks = measured_checks(&ctx.runtime.db);
 
     // Decisions
     let decisions: Vec<(String, String)> =
@@ -170,8 +170,7 @@ fn gather_snapshot_data(ctx: &AppContext) -> SnapshotData {
         tool_count,
         tools,
         health,
-        checks_passed: 23,
-        checks_total: 23,
+        checks,
         decisions,
         intents_complete,
         intents_planned,
@@ -214,9 +213,11 @@ fn render_markdown(d: &SnapshotData) -> String {
 ",
     );
     out.push_str(&format!(
-        "  │  {} commits  ·  {} tools  ·  {}% health
+        "  │  {} commits  ·  {} tools  ·  {}
 ",
-        d.commit_count, d.tool_count, d.health
+        d.commit_count,
+        d.tool_count,
+        health_text(d.health)
     ));
     out.push_str(
         "  │
@@ -414,7 +415,7 @@ fn render_json(d: &SnapshotData) -> String {
   "commit_count": {},
   "tool_count": {},
   "health": {},
-  "checks": "{}/{}",
+  "checks": {},
   "intents_complete": {},
   "intents_planned": {},
   "git_remote": "{}",
@@ -431,9 +432,8 @@ fn render_json(d: &SnapshotData) -> String {
         d.date,
         d.commit_count,
         d.tool_count,
-        d.health,
-        d.checks_passed,
-        d.checks_total,
+        health_json(d.health),
+        checks_json(d.checks),
         d.intents_complete,
         d.intents_planned,
         d.git_remote,
@@ -442,6 +442,46 @@ fn render_json(d: &SnapshotData) -> String {
         policies_json,
         d.git_remote
     )
+}
+
+// -- What was measured ---------------------------------------------------------
+//
+// INT-378. Health and the check counts come from the doctor and from nothing else. A machine
+// the doctor never ran on has neither: the text says so and the JSON says null.
+
+/// The health the doctor last wrote, as the line of the narrative reads it.
+fn health_text(health: Option<u32>) -> String {
+    match health {
+        Some(h) => format!("{h}% health"),
+        None => "health not measured".to_string(),
+    }
+}
+
+fn health_json(health: Option<u32>) -> String {
+    match health {
+        Some(h) => h.to_string(),
+        None => "null".to_string(),
+    }
+}
+
+fn checks_json(checks: Option<(usize, usize)>) -> String {
+    match checks {
+        Some((passed, total)) => format!("\"{passed}/{total}\""),
+        None => "null".to_string(),
+    }
+}
+
+/// Passed, and the sum of passed, warned, failed and unknown, of the newest doctor run. None when
+/// the table or a row is missing, or the query fails: that is "not measured", never a number.
+fn measured_checks(db: &rusqlite::Connection) -> Option<(usize, usize)> {
+    db.query_row(
+        "SELECT checks_passed, checks_passed + checks_warned + checks_failed + checks_unknown
+         FROM health_patterns ORDER BY timestamp DESC, id DESC LIMIT 1",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    )
+    .ok()
+    .map(|(passed, total)| (passed.max(0) as usize, total.max(0) as usize))
 }
 
 // ── Save ──────────────────────────────────────────────────────────────────────

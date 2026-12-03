@@ -1334,12 +1334,6 @@ mod health_class_tests {
             "F-0072",
         ),
         (
-            "engine:domains/snapshot/mod.rs",
-            r#".unwrap_or(95);"#,
-            1,
-            "F-0073",
-        ),
-        (
             "engine:domains/tradeoffs/mod.rs",
             r#".unwrap_or(95)"#,
             1,
