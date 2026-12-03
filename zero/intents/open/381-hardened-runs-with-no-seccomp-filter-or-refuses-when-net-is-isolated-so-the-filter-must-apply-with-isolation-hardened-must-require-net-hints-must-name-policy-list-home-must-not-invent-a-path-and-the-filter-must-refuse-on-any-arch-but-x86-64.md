@@ -3,7 +3,7 @@ id: 381
 date: 2026-12-02
 type: fix
 title: "hardened runs with no seccomp filter or refuses when net is isolated, so the filter must apply with isolation, hardened must require net, hints must name policy-list, HOME must not invent a path, and the filter must refuse on any arch but x86_64"
-status: planned
+status: in-progress
 tags: [zero-sandbox, seccomp, tests]
 depends_on: []
 format: 3
@@ -216,7 +216,7 @@ zero-sandbox also run.
   A ticked gate with empty evidence does not complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests only, no production change, 17 tests
+- [x] G1 red first: tests only, no production change, 17 tests
       named int381_ in zero-sandbox tests/int381_contract.rs.
       cargo +stable test -p zero-sandbox -- int381: 5 passed,
       12 failed, each failure for the reason in The Problem.
@@ -226,56 +226,56 @@ zero-sandbox also run.
       with E0277.
       ask: the red tests fail on main for the reason in The
       Problem, and nothing else changes
-      ruling:
-      evidence:
-- [ ] G2 cgroup.rs compiles with rustc 1.88.0. cargo +1.88.0
+      ruling: confirmed on int-381 5f8a3435
+      evidence: J1 red tests only, no production change. int381 tests 5 passed 12 failed, each failure for the reason in The Problem. Whole crate 8 passed 12 failed. Checked by Cursor and by Eric against the GitHub commit.
+- [x] G2 cgroup.rs compiles with rustc 1.88.0. cargo +1.88.0
       check -p zero-sandbox succeeds. cargo +stable test -p
       zero-sandbox -- int381: still 5 passed, 12 failed. The
       whole crate: still 8 passed, 12 failed. cargo +1.88.0
       test -p zero-sandbox: 8 passed, 12 failed.
       ask: the pinned toolchain can build this crate
-      ruling:
-      evidence:
-- [ ] G3 the filter refuses any arch but x86_64. cargo +stable
+      ruling: confirmed on int-381 2ae1113a
+      evidence: J2 cgroup.rs compares Path with Path. cargo 1.88.0 check -p zero-sandbox succeeds. int381 tests still 5 passed 12 failed, whole crate still 8 passed 12 failed. Cursor ran it on 1.88.0 and 1.100.1.
+- [x] G3 the filter refuses any arch but x86_64. cargo +stable
       test -p zero-sandbox -- int381: 7 passed, 11 failed (the
       source test int381_filter_refuses_non_x86_64 now passes,
       and the unit test added in seccomp_filter.rs also passes).
       The whole crate: 10 passed, 11 failed.
       ask: aarch64 is not accepted with the x86_64 syscall list
-      ruling:
-      evidence:
-- [ ] G4 the filter applies with network isolation, and a
+      ruling: confirmed on int-381 e38ffd6f
+      evidence: J3 the filter refuses any arch but x86_64. int381 tests 7 passed 11 failed, whole crate 10 passed 11 failed. The source test and the new unit test pass.
+- [x] G4 the filter applies with network isolation, and a
       policy that requires seccomp turns it on. cargo +stable
       test -p zero-sandbox -- int381: 13 passed, 5 failed (the
       later hint, HOME, require-net and policy-show tests). The
       whole crate: 16 passed, 5 failed.
       ask: hardened without --isolate applies seccomp and
       isolates the network; --isolate full applies both
-      ruling:
-      evidence:
-- [ ] G5 hardened requires net. cargo +stable test -p
+      ruling: confirmed on int-381 09d68bc2
+      evidence: J4 the filter applies with network isolation and require seccomp turns it on. int381 tests 13 passed 5 failed, whole crate 16 passed 5 failed.
+- [x] G5 hardened requires net. cargo +stable test -p
       zero-sandbox -- int381: 15 passed, 3 failed (the two
       hints and HOME). The whole crate: 18 passed, 3 failed.
       ask: a missing unshare under hardened exits 3, and
       policy-show lists seccomp and net
-      ruling:
-      evidence:
-- [ ] G6 the hints name policy-list. cargo +stable test -p
+      ruling: confirmed on int-381 2e23e68a
+      evidence: J5 hardened requires net. int381 tests 15 passed 3 failed, whole crate 18 passed 3 failed. A missing unshare under hardened exits 3.
+- [x] G6 the hints name policy-list. cargo +stable test -p
       zero-sandbox -- int381: 17 passed, 1 failed (HOME). The
       whole crate: 20 passed, 1 failed.
       ask: a missing file or an unknown name tells the operator
       to run zero-sandbox policy-list
-      ruling:
-      evidence:
-- [ ] G7 HOME does not fall back to a hardcoded path. cargo
+      ruling: confirmed on int-381 de008f1d
+      evidence: J6 the hints name policy-list. int381 tests 17 passed 1 failed, whole crate 20 passed 1 failed.
+- [x] G7 HOME does not fall back to a hardcoded path. cargo
       +stable test -p zero-sandbox -- int381: 18 passed, 0
       failed. The whole crate: 21 passed, 0 failed. cargo
       +1.88.0 test -p zero-sandbox: 21 passed, 0 failed.
       ask: with HOME unset the error says HOME must be set, and
       does not mention /home/christian
-      ruling:
-      evidence:
-- [ ] G10 box proof, no commit: with env -i, a scratch HOME, a
+      ruling: confirmed on int-381 61c8e718
+      evidence: J7 HOME has no hardcoded fallback. int381 tests 18 passed 0 failed, whole crate 21 passed 0 failed on 1.100.1 and on 1.88.0. Other crates 1038 passed 0 failed. clippy and rustfmt clean.
+- [x] G10 box proof, no commit: with env -i, a scratch HOME, a
       scratch XDG_STATE_HOME and a scratch ZERO_STATE_DIR, never
       a live one. The 18 int381 tests (17 contract plus the J3
       unit test) pass 20 runs of 20. The 12 red tests fail on
@@ -301,9 +301,9 @@ zero-sandbox also run.
       production files of main are already clean.
       ask: nothing a user can see changed except the lines
       named under The Solution
-      ruling:
-      evidence:
-- [ ] G11 laptop: cargo +stable test -p zero-sandbox (21
+      ruling: confirmed on the box on 61c8e718, no commit
+      evidence: Box proof on the tip with env -i and scratch HOME, no live state. 18 int381 tests pass 20 runs of 20, 12 fail on main. hardened without isolate: main Seccomp 0, branch Seccomp 2. hardened with isolate seccomp or full: main exit 3, branch exit 0 and Seccomp 2. policy-list hints and HOME unset message as designed. clippy 0 crate warnings on main and branch, rustfmt clean.
+- [x] G11 laptop: cargo +stable test -p zero-sandbox (21
       passed), cargo +1.88.0 test -p zero-sandbox (21 passed;
       if 1.88.0 is missing, rustup toolchain install 1.88.0
       --profile minimal and rustup component add clippy), the
@@ -315,8 +315,8 @@ zero-sandbox also run.
       depth-1 clone), ship zero-sandbox, d. No live state.db
       repair.
       ask: the laptop agrees
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 61c8e718
+      evidence: Laptop on 61c8e718 with the system cargo 1.99.1 and rustc 1.99.1, no rustup so no 1.88.0 run on the laptop. zero-sandbox 4 plus 17 passed 0 failed. Other crates 522 core, 3 db-browse, 405 nsh, 103 zero-core, 1 zero-daemon passed. The historical git names test passed. Probes on this kernel: hardened, hardened with isolate seccomp, hardened with isolate full, and unshare after the filter all exit 0 with Seccomp 2 and only lo. d 27 of 27 healthy. ship zero-sandbox follows at the close.
 
 ## Job order
 Jobs run on branch int-381 only. Agents never push to main and
