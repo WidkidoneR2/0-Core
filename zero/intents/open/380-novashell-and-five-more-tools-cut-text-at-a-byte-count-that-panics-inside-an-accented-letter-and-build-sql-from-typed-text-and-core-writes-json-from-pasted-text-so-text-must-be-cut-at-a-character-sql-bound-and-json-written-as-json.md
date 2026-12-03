@@ -3,7 +3,7 @@ id: 380
 date: 2026-12-02
 type: fix
 title: "novashell and five more tools cut text at a byte count that panics inside an accented letter and build SQL from typed text, and core writes JSON from pasted text, so text must be cut at a character, SQL bound and JSON written as JSON"
-status: planned
+status: in-progress
 tags: [novashell, core, zero-core, sql, tests]
 depends_on: []
 format: 3
@@ -247,7 +247,7 @@ tests.
   A ticked gate with empty evidence does not complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests only, no production change, 31 tests
+- [x] G1 red first: tests only, no production change, 31 tests
       named int380_ in zero-core, novashell and core. cargo
       test -p zero-core -p novashell -p core -- int380: 6
       passed, 25 failed, each failure for the reason in The
@@ -255,32 +255,32 @@ tests.
       later gates). Main passes 983.
       ask: the red tests fail on main for the reason in The
       Problem, and nothing else changes
-      ruling:
-      evidence:
-- [ ] G2 the text helper. cargo test -p zero-core --
+      ruling: confirmed on int-380 a1e89af2
+      evidence: J1 on origin/int-380 a1e89af2, tests only. Box and Cursor runs: the int380 filter gives 6 passed and 25 failed at this commit, each failure for the reason in The Problem. The 25 pass at the tip.
+- [x] G2 the text helper. cargo test -p zero-core --
       int380_text: 5 passed. The whole suite: 994 passed, 25
       failed (the later gates).
       ask: one helper cuts at a character and is the byte
       slice for ASCII
-      ruling:
-      evidence:
-- [ ] G3 novashell commands/mod.rs cuts at a character in its
+      ruling: confirmed on int-380 04d0c9b6
+      evidence: J2 04d0c9b6, zero_core::text clip and clip_tail. Blobs on GitHub equal the rehearsed blobs. The five int380_text tests pass at the tip.
+- [x] G3 novashell commands/mod.rs cuts at a character in its
       fourteen sites. cargo test -p zero-core -p novashell --
       int380_cuts_novashell_commands int380_format_table: 3
       passed. The whole suite: 997 passed, 24 failed (the
       later gates).
       ask: no typed command, path, value or message panics the
       shell
-      ruling:
-      evidence:
-- [ ] G4 the three novashell screens cut at a character. cargo
+      ruling: confirmed on int-380 61f6ced5
+      evidence: J3 61f6ced5, fourteen byte cuts in novashell commands now cut at a character. Blobs on GitHub equal the rehearsed blobs. Its three tests pass at the tip.
+- [x] G4 the three novashell screens cut at a character. cargo
       test -p zero-core -- int380_cuts_novashell_screens: 1
       passed. The whole suite: 998 passed, 23 failed (the
       later gates).
       ask: no screen panics on an accented title
-      ruling:
-      evidence:
-- [ ] G5 novashell binds the domain, the trigger domain, the
+      ruling: confirmed on int-380 61e63b61
+      evidence: J4 61e63b61, the three novashell screens cut at a character. Blobs equal the rehearsed blobs. The test passes at the tip. The screens themselves were not opened by eye, they are covered by the test and the scan.
+- [x] G5 novashell binds the domain, the trigger domain, the
       db events filters and the fd prefix. cargo test -p
       zero-core -p novashell -- int380_sql_events_listing
       int380_sql_event_trigger int380_sql_db_events
@@ -289,9 +289,9 @@ tests.
       passed, 13 failed (the later gates).
       ask: a quote in typed or configured text is text, not
       SQL
-      ruling:
-      evidence:
-- [ ] G6 friday-chat and db-browse cut at a character and
+      ruling: confirmed on int-380 daaff9f6
+      evidence: J5 daaff9f6, domain, trigger domain, db events filters and the fd prefix are bound, and the fd prefix is literal. Blobs equal the rehearsed blobs. Its 15 tests pass at the tip.
+- [x] G6 friday-chat and db-browse cut at a character and
       db-browse quotes a table name. cargo test -p zero-core
       -p db-browse -- int380_cuts_friday_chat
       int380_cuts_db_browse int380_sql_db_browse int380_tests:
@@ -299,18 +299,18 @@ tests.
       later gates).
       ask: a long accented message or a table name with a
       quote does not stop the tool
-      ruling:
-      evidence:
-- [ ] G7 zero-daemon, zero-ade and zero-sandbox cut at a
+      ruling: confirmed on int-380 97cdc0ee
+      evidence: J6 97cdc0ee, friday-chat and db-browse cut at a character and db-browse quotes a table name. Blobs equal the rehearsed blobs. Its 6 tests pass at the tip.
+- [x] G7 zero-daemon, zero-ade and zero-sandbox cut at a
       character. cargo test -p zero-core --
       int380_cuts_daemon_ade_and_sandbox: 1 passed. The whole
       suite: 1017 passed, 9 failed (the later gates).
       zero-sandbox is covered by the scan only, it does not
       compile with rustc 1.88.0.
       ask: no description or last line panics a tool
-      ruling:
-      evidence:
-- [ ] G8 core writes the payload of six events as JSON
+      ruling: confirmed on int-380 99c8deea
+      evidence: J7 99c8deea, zero-daemon, zero-ade and zero-sandbox cut at a character. Blobs equal the rehearsed blobs. The test passes at the tip. The zero-sandbox line is covered by the scan, and the laptop cargo check of zero-sandbox passed.
+- [x] G8 core writes the payload of six events as JSON
       (doctor, git, synthesis, deploy, security, narrative).
       cargo test -p core -- int380_json_doctor int380_json_git
       int380_json_synthesis int380_json_deploy
@@ -319,17 +319,17 @@ tests.
       passed, 3 failed (the later gates).
       ask: a quote typed into one of these commands no longer
       breaks its event
-      ruling:
-      evidence:
-- [ ] G9 the snapshot JSON is JSON, and the intent date is cut
+      ruling: confirmed on int-380 0600a46d
+      evidence: J8 0600a46d, six core events write JSON for any text. Blobs equal the rehearsed blobs. Its 18 tests pass at the tip, and the box CLI proof parsed the deploy, security and narrative payloads.
+- [x] G9 the snapshot JSON is JSON, and the intent date is cut
       with .get. cargo test -p zero-core -p core --
       int380_json_snapshot int380_snapshot_json
       int380_cuts_core_intent: 4 passed. The whole suite: 1038
       passed, 0 failed.
       ask: core snapshot --json parses for any decision text
-      ruling:
-      evidence:
-- [ ] G10 box proof, no commit: with env -i, a scratch HOME
+      ruling: confirmed on int-380 9a5bee5e
+      evidence: J9 9a5bee5e, snapshot JSON is JSON and the intent date is cut with get. Blobs equal the rehearsed blobs. Its 4 tests pass. The laptop snapshot json parsed. The intent date cut is covered by the test and the scan only.
+- [x] G10 box proof, no commit: with env -i, a scratch HOME
       and a scratch ZERO_STATE_DIR, never a live one. The
       whole suite passes 1038 of 1038 on the branch and the 55
       int380 tests pass 20 runs of 20; the 25 red tests fail
@@ -359,9 +359,9 @@ tests.
       and zero-sandbox 0).
       ask: nothing a user can see changed except the lines
       named under The Solution
-      ruling:
-      evidence:
-- [ ] G11 laptop: cargo test -p zero-core -p novashell -p core
+      ruling: confirmed on the box on 9a5bee5e, no commit
+      evidence: J10 box proof, no commit, tip 9a5bee5e, main 034a2056 unchanged, 22 blobs equal. The whole suite is 1038 passed and 0 failed. The 55 int380 tests pass 21 runs of 21. Red at J1 is 6 passed and 25 failed. Clippy warnings are not above main in any crate (core bin 701 against 705, test 828 against 832, db-browse 10 against 11, others the same) and the run ends in the one error of main at intent/ledger_json.rs line 932, which is not ours. Rustfmt hunks are those of main, none new. The box CLI proof showed main panics or writes bad JSON and the branch does not. zero-sandbox was not built on the box.
+- [x] G11 laptop: cargo test -p zero-core -p novashell -p core
       -p db-browse -p friday-chat -p zero-daemon -p zero-ade
       and cargo check -p zero-sandbox (it does not compile
       with rustc 1.88.0, so the laptop's rustc is the first
@@ -371,8 +371,8 @@ tests.
       --json parses and core events filter prints. No live
       state.db repair.
       ask: the laptop agrees
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 9a5bee5e
+      evidence: Laptop run on int-380 at 9a5bee5e. cargo test of the seven crates passed (522, 405, 103, 3, 1 and the small ones, 0 failed), cargo check -p zero-sandbox passed, doors passed three times (4 of 4 each), d showed HEALTHY 100 with 27 of 27, core snapshot json parsed, NSH_SPINE=0 nsh -c cargp said command not found and did you mean cargo, core events filter doctor printed the ledger. Not shown: fd README listed no files because the file index on the laptop is empty, so the literal prefix with results was proven on the box only. friday decide with a quote and the not-measured path were not run on the laptop. No live state.db repair.
 
 ## Job order
 Jobs run on branch int-380 only. Agents never push to main and
