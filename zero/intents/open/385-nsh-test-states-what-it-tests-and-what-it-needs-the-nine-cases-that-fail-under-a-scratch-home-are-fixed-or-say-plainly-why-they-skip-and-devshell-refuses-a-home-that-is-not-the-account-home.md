@@ -3,7 +3,7 @@ id: 385
 date: 2026-12-03
 type: fix
 title: "nsh-test states what it tests and what it needs, the nine cases that fail under a scratch HOME are fixed or say plainly why they skip, and devshell refuses a HOME that is not the account home"
-status: planned
+status: in-progress
 tags: [nsh-test, devshell, tests, security, banner]
 depends_on: []
 format: 3
@@ -262,64 +262,64 @@ zero-deadwood so the siblings exist.
   complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests only, no production change, the
+- [x] G1 red first: tests only, no production change, the
       int385_ tests. Each fails on main for the reason in
       The Problem and passes after its gate.
-      ruling:
-      evidence:
+      ruling: confirmed on int-385 4986732d
+      evidence: J1 red tests int385 only. On main they fail for the reasons in The Problem. J1 changes no behaviour.
       ask: the red tests fail on main for the reason in The
       Problem, and no production function was changed
 
-- [ ] G2 the harness and the nine cases (J2). Under env -i
+- [x] G2 the harness and the nine cases (J2). Under env -i
       with a scratch HOME, nsh-test shows zero failures among
       the nine; each of them passes or skips naming its
       reason; a skip never hides a failure on the account
       home; no case names the live ledger; no case runs core
       from PATH.
-      ruling:
-      evidence:
+      ruling: confirmed on int-385 bab7c14f
+      evidence: Laptop 2026-12-03 under env -i with a scratch HOME on int-385 94d6830c: nsh-test 322 of 322 passed, 3 skipped by name with a reason, 325 cases in 19 s, no failed line. The int385 filter 20 passed.
       ask: the nine are fixed for the reason found, not
       silenced
 
-- [ ] G3 devshell refuses a foreign HOME (J3). HOME=scratch
+- [x] G3 devshell refuses a foreign HOME (J3). HOME=scratch
       devshell exits 1 naming both homes and runs nothing;
       the account home still starts and every existing
       devshell case still passes; the opt-in banner reads
       home=NOT-THE-ACCOUNT-HOME.
-      ruling:
-      evidence:
+      ruling: confirmed on int-385 277fe702, follow-up fix in 94d6830c
+      evidence: Laptop 2026-12-03: devshell refuses a HOME that is not the account home. Under the scratch HOME the two devshell cases skip naming INT-385 G3. A J5 follow-up made devshell_write_inside_never_reaches_host skip by name and added a scan test that every devshell case names the foreign home skip.
       ask: the one added refusal, nothing relaxed
 
-- [ ] G4 banner, title, footer and arguments (J4). The
+- [x] G4 banner, title, footer and arguments (J4). The
       header, footer, help, category, strict, percent and
       coverage items in The Solution 4 and 5 hold; the same
       description text appears in Cargo.toml, README,
       --help and tools.toml.
-      ruling:
-      evidence:
+      ruling: confirmed on int-385 eb1443e9, follow-up fix in 94d6830c
+      evidence: Laptop 2026-12-03: one title, header and footer with counts and skip reasons. NSH_TEST_STRICT=1 on the regression category listed 3 skips as failures and exited non-zero. nsh-test --category=bogus printed the category list and exited 2. A J5 follow-up added the strict footer line and fixed the crate directory ratchet.
       ask: the header is true and an unknown category cannot
       be green
 
-- [ ] G10 box proof, no commit: env -i, scratch HOME, scratch
+- [x] G10 box proof, no commit: env -i, scratch HOME, scratch
       ZERO_STATE_DIR; the int385_ tests, the nsh-test and
       novashell suites, a full nsh-test run under a
       laptop-like PATH (target/debug first), the same run
       under the account home on the box, strict mode, a
       bogus category, results compared with main, clippy and
       rustfmt not above main. No live state.db. No push.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on 94d6830c, no commit
+      evidence: Box proof on the Cursor cloud VM for J4 and J5, no commit. It found the crate directory ratchet and devshell regressions that J5 fixed. Remaining VM failures are VM only: no fd, no zero-gate, checkout not named 0-core, deadwood needs deployed binaries.
       ask: nothing a user can see changed except the lines
       named under The Solution
 
-- [ ] G11 laptop: plain cargo build of nsh-test, core and
+- [x] G11 laptop: plain cargo build of nsh-test, core and
       zero-deadwood, the int385_ filter and the suites, the
       Block 2 style scratch run (it must show no failure,
       with any skip named), a bogus category (exit 2), ship
       of nsh-test after the close bump, and d. Never cargo
       +toolchain.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 94d6830c
+      evidence: Laptop 2026-12-03 on 94d6830c: tests-ok from Block 1 (int385 20 passed, nsh-test 44, novashell 407, other crates 522 and more all passed), full scratch HOME run SUITE-RC0 322 of 322, strict exit non-zero, bogus category exit 2, no last-exit-status file under the scratch HOME, d 27 of 27 healthy 100 percent.
       ask: the laptop agrees
 
 ## Job order
