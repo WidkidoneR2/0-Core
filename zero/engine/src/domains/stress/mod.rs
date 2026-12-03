@@ -770,3 +770,94 @@ pub fn health_report(ctx: &AppContext) -> CoreResult<()> {
     separator();
     Ok(())
 }
+
+/// INT-378. The stress scenarios inject synthetic rows into the events table and must remove
+/// exactly those rows. They removed real doctor rows that matched a pattern or a second.
+#[cfg(test)]
+mod int378_stress_tests {
+    use super::*;
+
+    fn ctx() -> AppContext {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        crate::domains::int378_support::events_table(&db);
+        crate::domains::int378_support::scratch_ctx(db)
+    }
+
+    fn count(ctx: &AppContext, sql: &str) -> i64 {
+        ctx.runtime.db.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// A real doctor row of 3 seconds ago whose payload holds the digits 72 (took_ms 7203).
+    #[test]
+    fn int378_stress_scenario1_keeps_a_real_doctor_row() {
+        let ctx = ctx();
+        let now = chrono::Utc::now().timestamp();
+        crate::domains::events::record(
+            &ctx.runtime.db,
+            "doctor",
+            "run",
+            r#"{"detail":{"health":98,"passed":27,"total":27,"took_ms":7203}}"#,
+            now - 3,
+        )
+        .unwrap();
+        scenario1(&ctx).unwrap();
+        assert_eq!(
+            count(
+                &ctx,
+                "SELECT COUNT(*) FROM events WHERE domain='doctor' AND action='run'"
+            ),
+            1,
+            "the real row is the only doctor row left"
+        );
+        assert_eq!(
+            count(
+                &ctx,
+                "SELECT COUNT(*) FROM events WHERE payload LIKE '%7203%'"
+            ),
+            1,
+            "and it is the real one"
+        );
+    }
+
+    /// Real doctor rows within a second of every second scenario2 injects at: whichever second
+    /// the scenario reads as now, some of them sit on its exact timestamps.
+    #[test]
+    fn int378_stress_scenario2_keeps_real_doctor_rows() {
+        let ctx = ctx();
+        let now = chrono::Utc::now().timestamp();
+        for k in 1..=5i64 {
+            for d in -1..=1i64 {
+                crate::domains::events::record(
+                    &ctx.runtime.db,
+                    "doctor",
+                    "run",
+                    r#"{"detail":{"health":99}}"#,
+                    now - k * 300 + d,
+                )
+                .unwrap();
+            }
+        }
+        scenario2(&ctx).unwrap();
+        assert_eq!(
+            count(
+                &ctx,
+                "SELECT COUNT(*) FROM events WHERE domain='doctor' AND action='run'"
+            ),
+            15,
+            "all 15 real rows are still there and no synthetic row is"
+        );
+    }
+
+    /// The event storm removes its own 500 rows and nothing else in the stress domain.
+    #[test]
+    fn int378_stress_events_keeps_a_real_stress_row() {
+        let ctx = ctx();
+        crate::domains::events::record(&ctx.runtime.db, "stress", "kept", "{}", 5).unwrap();
+        events(&ctx).unwrap();
+        assert_eq!(
+            count(&ctx, "SELECT COUNT(*) FROM events WHERE domain='stress'"),
+            1,
+            "only the row that was there before is left"
+        );
+    }
+}

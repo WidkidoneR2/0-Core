@@ -584,3 +584,123 @@ mod int376_doctor_truth_tests {
         );
     }
 }
+
+/// INT-378. Shared by the tests of this intent: an AppContext on an in-memory database whose
+/// capability log stays in the temp directory (granting(), not unprivileged()), and the events
+/// table as production has it.
+#[cfg(test)]
+pub(crate) mod int378_support {
+    use crate::app::context::AppContext;
+    use crate::capabilities::{Capability, CapabilityContext};
+    use rusqlite::Connection;
+
+    pub fn scratch_ctx(db: Connection) -> AppContext {
+        let root = std::env::temp_dir().join(format!("core-int378-ctx-{}", std::process::id()));
+        AppContext {
+            runtime: crate::runtime::Runtime {
+                root: root.clone(),
+                logs: root.join("logs"),
+                cache: root.join("cache"),
+                snapshots: root.join("snapshots"),
+                locks: root.join("locks"),
+                db,
+            },
+            capabilities: CapabilityContext::granting(&[
+                Capability::FilesystemReadConfig,
+                Capability::FilesystemReadHome,
+                Capability::FilesystemWriteRuntime,
+                Capability::FilesystemWriteHome,
+                Capability::SpawnProcess,
+            ]),
+            home: root.display().to_string(),
+            core_root: root.display().to_string(),
+            source_root: root.join("zero").display().to_string(),
+        }
+    }
+
+    pub fn events_table(db: &Connection) {
+        db.execute_batch(
+            "CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT NOT NULL, action TEXT NOT NULL,
+                payload TEXT, timestamp INTEGER NOT NULL,
+                source_tool TEXT NOT NULL DEFAULT '', correlation_id TEXT
+            );",
+        )
+        .unwrap();
+    }
+}
+
+/// INT-378. Source scans, like the INT-368 to INT-376 tests above: they read files and never
+/// run Core or open a state.db. Each needle is the exact text of a line that must not come back.
+/// The needles are built in halves so this file does not match itself.
+#[cfg(test)]
+mod int378_scan_tests {
+    fn found(files_needles: &[(&str, &str)]) -> Vec<String> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/domains");
+        let mut out = Vec::new();
+        for (rel, needle) in files_needles {
+            let text = std::fs::read_to_string(src.join(rel)).expect("read source");
+            for (n, line) in text.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                if line.contains(needle) {
+                    out.push(format!("{}:{}: {}", rel, n + 1, needle));
+                }
+            }
+        }
+        out
+    }
+
+    /// Finding 40, part 1: the sites that were reproduced as panics.
+    #[test]
+    fn int378_cut1_no_byte_slice_of_text_in_the_reproduced_sites() {
+        let hits = found(&[
+            ("anomaly/mod.rs", concat!("&msg[..msg.len().", "min(50)]")),
+            ("decisions/mod.rs", concat!("&desc[", "..40]")),
+            ("decisions/mod.rs", concat!("&desc[", "..45]")),
+            ("snapshot/mod.rs", concat!("&desc[", "..50]")),
+        ]);
+        assert!(hits.is_empty(), "text is cut at a byte count: {hits:?}");
+    }
+
+    /// Finding 40, part 2: the sites found by reading.
+    #[test]
+    fn int378_cut2_no_byte_slice_of_text_in_the_other_core_sites() {
+        let hits = found(&[
+            ("narrative/mod.rs", concat!("l[", "..10]")),
+            ("narrative/mod.rs", concat!("&desc[", "..55]")),
+            ("audit/mod.rs", concat!("&gate[", "..57]")),
+            ("journal/mod.rs", concat!("&first[", "..80]")),
+            ("genealogy/mod.rs", concat!("&msg[", "..60]")),
+            ("genealogy/mod.rs", concat!("&msg[", "..55]")),
+            (
+                "friday/attention.rs",
+                concat!("&event_detail[..event_detail.len().", "min(20)]"),
+            ),
+            (
+                "friday/attention.rs",
+                concat!("detail[..detail.len().", "min(40)]"),
+            ),
+            ("friday/mod.rs", concat!("&slug[..slug.len().", "min(60)]")),
+            ("intent/mod.rs", concat!("&slug[..slug.len().", "min(40)]")),
+            ("knowledge/mod.rs", concat!("&sig[..sig.len().", "min(50)]")),
+            (
+                "knowledge/mod.rs",
+                concat!("&error[..error.len().", "min(30)]"),
+            ),
+        ]);
+        assert!(hits.is_empty(), "text is cut at a byte count: {hits:?}");
+    }
+
+    /// Finding 38: a domain typed on the command line is bound as a parameter, never pasted
+    /// into the SQL text.
+    #[test]
+    fn int378_sql_no_typed_text_pasted_into_the_query() {
+        let hits = found(&[
+            ("events/mod.rs", concat!("AND domain = '", "{}'")),
+            ("knowledge/mod.rs", concat!("WHERE domain = '", "{}'")),
+        ]);
+        assert!(hits.is_empty(), "typed text is pasted into SQL: {hits:?}");
+    }
+}

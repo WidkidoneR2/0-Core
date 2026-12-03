@@ -2792,3 +2792,29 @@ mod int316 {
         );
     }
 }
+
+/// INT-378. A state.db that never saw Friday's second phase has no friday_state table. The
+/// session roll read the table with `.ok()`, took the error for "no session", and then failed on
+/// the insert that starts one.
+#[cfg(test)]
+mod int378_friday_state_tests {
+    use super::*;
+
+    #[test]
+    fn int378_friday_state_exists_after_ensure_tables_on_a_fresh_db() {
+        let ctx = crate::domains::int378_support::scratch_ctx(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        );
+        ensure_tables(&ctx).unwrap_or_else(|e| panic!("ensure_tables on a fresh db: {e}"));
+        let n: i64 = ctx
+            .runtime
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='friday_state'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+}

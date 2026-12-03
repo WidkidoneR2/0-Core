@@ -499,3 +499,204 @@ fn emit_event(ctx: &AppContext, action: &str) {
     let _ = crate::domains::events::emit(ctx, "snapshot", action, &payload, "core", None);
     crate::runtime::write_event_log("snapshot", action, &payload, ts);
 }
+
+/// INT-378. Tests for the snapshot: it must not panic on a database without the decisions or
+/// events table, it must not invent a health or a check count, and it must not cut a decision
+/// text in the middle of a character. The health tests run in a child process of the test binary
+/// with its own HOME and cache directory, so they never read or write the real ones.
+#[cfg(test)]
+mod int378_snapshot_tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    const CHILD: &str = "CORE_INT378_SNAPSHOT_CHILD";
+
+    fn scratch_ctx(db: Connection) -> AppContext {
+        crate::domains::int378_support::scratch_ctx(db)
+    }
+
+    /// A database with the two tables a first run may or may not have, and nothing in them.
+    fn db_with_tables() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE decisions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, dec_id TEXT NOT NULL UNIQUE,
+                timestamp INTEGER NOT NULL, context_hash TEXT NOT NULL,
+                domain TEXT NOT NULL DEFAULT 'general', description TEXT NOT NULL,
+                intent_id TEXT, risk_score REAL, confidence TEXT DEFAULT 'medium',
+                expected_outcome TEXT, outcome TEXT DEFAULT 'pending', outcome_notes TEXT,
+                outcome_ts INTEGER, half_life_days INTEGER DEFAULT 90
+            );
+            CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT NOT NULL, action TEXT NOT NULL,
+                payload TEXT, timestamp INTEGER NOT NULL,
+                source_tool TEXT NOT NULL DEFAULT '', correlation_id TEXT
+            );",
+        )
+        .unwrap();
+        db
+    }
+
+    fn health_table(db: &Connection) {
+        db.execute_batch(
+            "CREATE TABLE health_patterns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL,
+                health_pct INTEGER NOT NULL, integrity_pct INTEGER NOT NULL,
+                checks_passed INTEGER NOT NULL, checks_warned INTEGER NOT NULL,
+                checks_failed INTEGER NOT NULL, checks_unknown INTEGER NOT NULL DEFAULT 0,
+                trigger_type TEXT NOT NULL DEFAULT 'manual'
+            );",
+        )
+        .unwrap();
+    }
+
+    /// Runs `name` again in a child process with a scratch HOME, cache and state directory, and
+    /// nothing else in its environment. The child sets CHILD, so the test body runs there.
+    fn run_in_child(name: &str) {
+        let base = std::env::temp_dir().join(format!(
+            "core-int378-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let path = module_path!().split_once("::").map(|p| p.1).unwrap_or("");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{path}::{name}"),
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HOME", base.join("home"))
+            .env("XDG_CACHE_HOME", base.join("cache"))
+            .env("XDG_STATE_HOME", base.join("state"))
+            .env("ZERO_STATE_DIR", base.join("zero-state"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "child {}: {text}", out.status);
+        assert!(
+            text.contains("1 passed"),
+            "the child test did not run: {text}"
+        );
+    }
+
+    /// Finding 35. A first run has no decisions table and no events table. The snapshot said
+    /// "no such table: decisions" with a panic and exit 101.
+    #[test]
+    fn int378_snapshot_fresh_db_does_not_panic() {
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        let d = gather_snapshot_data(&ctx);
+        assert!(
+            d.decisions.is_empty(),
+            "no table means no decisions recorded"
+        );
+    }
+
+    /// The invented 95 and 23/23. A machine whose doctor never ran has no health and no check
+    /// counts: the text says "not measured" and the JSON says null.
+    #[test]
+    fn int378_snapshot_health_not_measured_without_a_doctor_run() {
+        if std::env::var_os(CHILD).is_none() {
+            return run_in_child("int378_snapshot_health_not_measured_without_a_doctor_run");
+        }
+        let ctx = scratch_ctx(db_with_tables());
+        let d = gather_snapshot_data(&ctx);
+        let json = render_json(&d);
+        assert!(
+            json.contains("\"health\": null"),
+            "health must be null: {json}"
+        );
+        assert!(
+            json.contains("\"checks\": null"),
+            "checks must be null: {json}"
+        );
+        assert!(!json.contains("23/23"), "{json}");
+        let text = strip_ansi(&render_markdown(&d));
+        assert!(text.contains("health not measured"), "{text}");
+        assert!(!text.contains("95%"), "{text}");
+    }
+
+    /// With a doctor run on record the snapshot shows that run: the health the doctor wrote to its
+    /// status file and the check counts of its newest health_patterns row (passed, then the sum of
+    /// passed, warned, failed and unknown).
+    #[test]
+    fn int378_snapshot_health_and_checks_are_the_measured_ones() {
+        if std::env::var_os(CHILD).is_none() {
+            return run_in_child("int378_snapshot_health_and_checks_are_the_measured_ones");
+        }
+        zero_core::paths::write_health(&zero_core::paths::health_status_file(), Some(88)).unwrap();
+        let db = db_with_tables();
+        health_table(&db);
+        db.execute_batch(
+            "INSERT INTO health_patterns (timestamp, health_pct, integrity_pct, checks_passed, checks_warned, checks_failed, checks_unknown)
+             VALUES (10, 50, 100, 9, 9, 9, 9), (20, 88, 100, 24, 2, 1, 1);",
+        )
+        .unwrap();
+        let ctx = scratch_ctx(db);
+        let d = gather_snapshot_data(&ctx);
+        let json = render_json(&d);
+        assert!(json.contains("\"health\": 88,"), "{json}");
+        assert!(json.contains("\"checks\": \"24/28\""), "{json}");
+        let text = strip_ansi(&render_markdown(&d));
+        assert!(text.contains("88% health"), "{text}");
+    }
+
+    /// --save writes the same text and JSON to disk. A snapshot of a machine that was never
+    /// measured must not store a made-up number.
+    #[test]
+    fn int378_snapshot_health_save_writes_no_invented_number() {
+        if std::env::var_os(CHILD).is_none() {
+            return run_in_child("int378_snapshot_health_save_writes_no_invented_number");
+        }
+        let ctx = scratch_ctx(db_with_tables());
+        let d = gather_snapshot_data(&ctx);
+        save_snapshot(&d, None).unwrap();
+        let dir = zero_core::paths::snapshots_dir();
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            seen += 1;
+            assert!(
+                !text.contains("95%") && !text.contains("\"health\": 95"),
+                "{text}"
+            );
+            assert!(!text.contains("23/23"), "{text}");
+            if entry.path().extension().is_some_and(|e| e == "json") {
+                assert!(text.contains("\"health\": null"), "{text}");
+            } else {
+                assert!(text.contains("health not measured"), "{text}");
+            }
+        }
+        assert_eq!(
+            seen,
+            2,
+            "one text file and one JSON file in {}",
+            dir.display()
+        );
+    }
+
+    /// Finding 40. A decision text whose 50th byte is inside a character was cut there with a
+    /// byte slice, and the snapshot panicked.
+    #[test]
+    fn int378_cut1_snapshot_decision_cut_inside_a_character() {
+        let db = db_with_tables();
+        let desc = format!("{}\u{e9} tail words here", "a".repeat(49));
+        db.execute(
+            "INSERT INTO decisions (dec_id, timestamp, context_hash, description) VALUES ('D-1', 1, 'h', ?1)",
+            [&desc],
+        )
+        .unwrap();
+        let ctx = scratch_ctx(db);
+        let d = gather_snapshot_data(&ctx);
+        let text = strip_ansi(&render_markdown(&d));
+        assert!(text.contains("aaaa"), "the decision is shown: {text}");
+    }
+}

@@ -541,3 +541,19 @@ pub fn query_for_error(ctx: &AppContext, error: &str) -> Option<(String, String,
     )
     .ok()
 }
+
+/// INT-378. A domain typed after `core knowledge patterns` is a value, not SQL text.
+#[cfg(test)]
+mod int378_knowledge_tests {
+    use super::*;
+
+    #[test]
+    fn int378_sql_knowledge_patterns_with_a_quote_is_not_an_error() {
+        let ctx = crate::domains::int378_support::scratch_ctx(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        );
+        for typed in ["it's", "x' OR '1'='1", "build"] {
+            patterns(&ctx, Some(typed)).unwrap_or_else(|e| panic!("patterns {typed:?}: {e}"));
+        }
+    }
+}

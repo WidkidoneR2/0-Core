@@ -1869,3 +1869,31 @@ pub fn reversal(ctx: &AppContext) -> CoreResult<()> {
     println!();
     Ok(())
 }
+
+/// INT-378. `core decision story` cut a decision text with a byte slice at the 45th byte and
+/// panicked when that byte was inside a character.
+#[cfg(test)]
+mod int378_decision_tests {
+    use super::*;
+
+    #[test]
+    fn int378_cut1_decision_story_cut_inside_a_character() {
+        let ctx = crate::domains::int378_support::scratch_ctx(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        );
+        ensure_schema(&ctx).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let desc = format!("{}\u{e9} tail words here", "a".repeat(44));
+        ctx.runtime
+            .db
+            .execute(
+                "INSERT INTO decisions (dec_id, timestamp, context_hash, description) VALUES ('D-1', ?1, 'h', ?2)",
+                params![now - 60, desc],
+            )
+            .unwrap();
+        story(&ctx).unwrap();
+    }
+}

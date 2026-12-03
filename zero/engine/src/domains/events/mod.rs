@@ -2344,3 +2344,20 @@ mod int369_one_writer_tests {
         );
     }
 }
+
+/// INT-378. A domain typed after `core events filter` is a value, not SQL text.
+#[cfg(test)]
+mod int378_events_tests {
+    use super::*;
+
+    #[test]
+    fn int378_sql_events_filter_with_a_quote_is_not_an_error() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        crate::domains::int378_support::events_table(&db);
+        let ctx = crate::domains::int378_support::scratch_ctx(db);
+        record(&ctx.runtime.db, "shell", "run", "{}", now_ts()).unwrap();
+        for typed in ["it's", "x' OR '1'='1", "shell"] {
+            filter(&ctx, typed).unwrap_or_else(|e| panic!("filter {typed:?}: {e}"));
+        }
+    }
+}
