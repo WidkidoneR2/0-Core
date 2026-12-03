@@ -681,8 +681,6 @@ fn main() -> Result<()> {
                 || matches!(isolate_level, "net" | "full");
             let pid_isolated = isolate_level == "full";
             let fs_isolated = isolate_level == "full";
-            let seccomp_enabled = matches!(isolate_level, "seccomp" | "full");
-
             // ⭐ WHAT THE POLICY REQUIRES, AND WHAT ACTUALLY HAPPENED.
             //
             // Everything below records DEGRADATIONS: a control that was asked for and could not be
@@ -692,25 +690,19 @@ fn main() -> Result<()> {
             //   - unshare failing fell back to NO isolation at all, after the header had already
             //     printed "Network: OFF (isolated)"
             //   - seccomp was silently dropped whenever net isolation was on, with no message
+            //
+            // INT-381: a policy that requires seccomp turns the filter on, and the filter is
+            // applied even when the network is isolated. The non-strict filter does not block
+            // unshare, clone or mount; dropping it was the bug, not a real incompatibility.
             let required: Vec<String> = active_policy
                 .as_ref()
                 .map(|p| p.require.clone())
                 .unwrap_or_default();
+            let seccomp_enabled = matches!(isolate_level, "seccomp" | "full")
+                || required.iter().any(|r| r == "seccomp");
             let mut degraded: Vec<String> = Vec::new();
 
-            // ⚠ THIS WAS SILENT AND IS NOW NOT. `--isolate full` sets BOTH seccomp and net,
-            // and the old line dropped seccomp without a word. Whether the two are genuinely
-            // incompatible or the filter is merely too strict is UNRESOLVED -- the comment claimed
-            // "unshare needs syscalls blocked by strict seccomp" and nobody has tested it since.
-            // Until that is settled the behaviour is unchanged; what changed is that it says so.
-            let apply_seccomp = seccomp_enabled && !network_isolated;
-            if seccomp_enabled && network_isolated {
-                degraded.push(
-                    "seccomp: not applied because network isolation is on (unresolved: the filter \
-                     may block the syscalls unshare needs)"
-                        .to_string(),
-                );
-            }
+            let apply_seccomp = seccomp_enabled;
             if apply_seccomp {
                 match seccomp_filter::apply_filter(false) {
                     Ok(()) => eprintln!("  ✅ Seccomp filter applied"),
