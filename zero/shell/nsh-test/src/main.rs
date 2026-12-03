@@ -8066,6 +8066,22 @@ fn main() {
         return;
     }
 
+    // INT-383: THE CACHE HOME IS SET ONCE, FOR THE WHOLE RUN, BEFORE ANY SHELL STARTS.
+    //
+    // Every shell this suite starts writes the prompt's caret file, `zero/last-exit-status`, below
+    // the XDG cache home after each command, and the file a live shell reads to colour its prompt
+    // is the same one. Cases that set only ZERO_STATE_DIR or ZERO_STATE_DB left the cache home to
+    // whatever the caller had, so a run of this suite rewrote the real caret file of the user who
+    // ran it. Setting it here, in the process, means every child inherits it, including a spawn
+    // site added later that forgets to ask. A case that wants its own cache home still passes one,
+    // because per-case environment is applied after this. The directory sits inside the run
+    // directory, so it goes when the run's directory goes at the end of main.
+    {
+        let cache = format!("{}/cache", repl::case_db_dir());
+        let _ = std::fs::create_dir_all(&cache);
+        std::env::set_var("XDG_CACHE_HOME", &cache);
+    }
+
     let show_only_failed = args.contains(&"--failed".to_string());
     let category_filter = args
         .iter()
