@@ -511,7 +511,7 @@ fn draw_ui(
                 }
             };
             let name = Span::styled(
-                format!("{:<20}", &e.name[..e.name.len().min(20)]),
+                format!("{:<20}", zero_core::text::clip(&e.name, 20)),
                 if dim {
                     Style::default()
                         .fg(Color::Rgb(90, 100, 95))
@@ -524,7 +524,7 @@ fn draw_ui(
             );
             let desc_len = 25usize;
             let desc = if e.description.len() > desc_len {
-                format!("{}…", &e.description[..desc_len])
+                format!("{}…", zero_core::text::clip(&e.description, desc_len))
             } else {
                 e.description.clone()
             };

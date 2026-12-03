@@ -424,7 +424,7 @@ fn draw_ui(
             // Truncate title to fit pane
             let max_title = 32usize;
             let title = if intent.title.len() > max_title {
-                format!("{}…", &intent.title[..max_title])
+                format!("{}…", zero_core::text::clip(&intent.title, max_title))
             } else {
                 intent.title.clone()
             };

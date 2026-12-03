@@ -426,7 +426,7 @@ fn draw_info_panel(
         for (section, detail) in &warnings {
             // Truncate detail to avoid overflow
             let detail_short = if detail.len() > 45 {
-                &detail[..45]
+                zero_core::text::clip(detail, 45)
             } else {
                 detail
             };
