@@ -1297,18 +1297,6 @@ mod health_class_tests {
             1,
             "F-0076",
         ),
-        (
-            "engine:domains/tradeoffs/mod.rs",
-            r#".unwrap_or(95)"#,
-            1,
-            "F-0071",
-        ),
-        (
-            "engine:domains/tradeoffs/mod.rs",
-            r#".unwrap_or_else(|_| "95".to_string())"#,
-            1,
-            "F-0071",
-        ),
         ("shell:commands/mod.rs", r#".unwrap_or(0);"#, 1, "F-0080"),
         ("shell:commands/mod.rs", r#".unwrap_or(95);"#, 1, "F-0080"),
         (

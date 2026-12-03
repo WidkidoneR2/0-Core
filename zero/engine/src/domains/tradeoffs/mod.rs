@@ -29,13 +29,10 @@ fn next_id(ctx: &AppContext) -> String {
     format!("TRADEOFF-{:03}", count + 1)
 }
 
-fn read_health(_ctx: &AppContext) -> u32 {
-    std::fs::read_to_string(zero_core::paths::health_cache())
-        .unwrap_or_else(|_| "95".to_string())
-        .trim()
-        .trim_end_matches('%')
-        .parse()
-        .unwrap_or(95)
+/// INT-379. The health the doctor measured, or None when it never ran. health.txt was read here
+/// before and nothing writes it, so the stability axis was 0.95 on every machine.
+fn read_health(_ctx: &AppContext) -> Option<u32> {
+    zero_core::paths::read_health().map(u32::from)
 }
 
 fn confidence_colored(c: &str) -> colored::ColoredString {
@@ -61,7 +58,7 @@ struct AxisAnalysis {
     name: &'static str,
     left: &'static str,
     right: &'static str,
-    left_score: f64,
+    left_score: Option<f64>, // None: this side was not measured
     right_score: f64,
     tension: String,
     lean: &'static str,
@@ -114,7 +111,7 @@ fn analyze_axes(ctx: &AppContext, description: &str) -> Vec<AxisAnalysis> {
         .unwrap_or(0);
 
     // Axis 1: Stability <-> Evolution
-    let stability_score = (health as f64 / 100.0).min(1.0);
+    let stability_score = health.map(|h| (h as f64 / 100.0).min(1.0));
     let evolution_score = if evolution_proposals > 0 { 0.7 } else { 0.3 };
     let stab_tension =
         if desc.contains("refactor") || desc.contains("rewrite") || desc.contains("migrate") {
@@ -124,10 +121,10 @@ fn analyze_axes(ctx: &AppContext, description: &str) -> Vec<AxisAnalysis> {
         } else {
             "Low: change is contained".to_string()
         };
-    let stab_lean = if stability_score > evolution_score {
-        "stability"
-    } else {
-        "evolution"
+    let stab_lean = match stability_score {
+        Some(s) if s > evolution_score => "stability",
+        Some(_) => "evolution",
+        None => "unknown (health not measured)",
     };
 
     // Axis 2: Complexity <-> Capability
@@ -211,7 +208,7 @@ fn analyze_axes(ctx: &AppContext, description: &str) -> Vec<AxisAnalysis> {
             name: "Complexity ↔ Capability",
             left: "Complexity",
             right: "Capability",
-            left_score: complexity_score,
+            left_score: Some(complexity_score),
             right_score: capability_score,
             tension: comp_tension,
             lean: comp_lean,
@@ -220,7 +217,7 @@ fn analyze_axes(ctx: &AppContext, description: &str) -> Vec<AxisAnalysis> {
             name: "Privacy ↔ Utility",
             left: "Privacy",
             right: "Utility",
-            left_score: privacy_score,
+            left_score: Some(privacy_score),
             right_score: utility_score,
             tension: priv_tension,
             lean: priv_lean,
@@ -229,7 +226,7 @@ fn analyze_axes(ctx: &AppContext, description: &str) -> Vec<AxisAnalysis> {
             name: "Performance ↔ Power",
             left: "Performance",
             right: "Power",
-            left_score: perf_score,
+            left_score: Some(perf_score),
             right_score: power_score,
             tension: perf_tension,
             lean: perf_lean,
@@ -247,7 +244,13 @@ fn overall_recommendation(axes: &[AxisAnalysis]) -> (String, &'static str) {
         .filter(|a| a.tension.starts_with("Medium"))
         .count();
 
-    if high_tension == 0 && medium_tension <= 1 {
+    let unmeasured = axes.iter().any(|a| a.left_score.is_none());
+    if high_tension == 0 && medium_tension <= 1 && unmeasured {
+        (
+            "Conditions look favorable, but stability was not measured — run: d first".to_string(),
+            "medium",
+        )
+    } else if high_tension == 0 && medium_tension <= 1 {
         (
             "Conditions favorable — proceed with confidence".to_string(),
             "high",
@@ -304,15 +307,25 @@ pub fn analyze(ctx: &AppContext, description: &str) -> CoreResult<()> {
     let mut scores_data = vec![];
 
     for axis in &axes {
-        let left_label = if axis.left_score > axis.right_score {
-            format!("+ {}", axis.left).bright_green().to_string()
-        } else {
-            format!("- {}", axis.left).dimmed().to_string()
-        };
-        let right_label = if axis.right_score > axis.left_score {
-            format!("+ {}", axis.right).bright_green().to_string()
-        } else {
-            format!("- {}", axis.right).dimmed().to_string()
+        let (left_label, right_label) = match axis.left_score {
+            Some(left) => (
+                if left > axis.right_score {
+                    format!("+ {}", axis.left).bright_green().to_string()
+                } else {
+                    format!("- {}", axis.left).dimmed().to_string()
+                },
+                if axis.right_score > left {
+                    format!("+ {}", axis.right).bright_green().to_string()
+                } else {
+                    format!("- {}", axis.right).dimmed().to_string()
+                },
+            ),
+            None => (
+                format!("? {} (not measured)", axis.left)
+                    .yellow()
+                    .to_string(),
+                format!("· {}", axis.right).dimmed().to_string(),
+            ),
         };
 
         println!(
@@ -326,7 +339,10 @@ pub fn analyze(ctx: &AppContext, description: &str) -> CoreResult<()> {
         println!();
 
         axes_names.push(axis.name);
-        scores_data.push(format!("{:.2}/{:.2}", axis.left_score, axis.right_score));
+        scores_data.push(match axis.left_score {
+            Some(left) => format!("{:.2}/{:.2}", left, axis.right_score),
+            None => format!("n/a/{:.2}", axis.right_score),
+        });
     }
 
     println!("{}", "─".repeat(56).dimmed());
@@ -470,7 +486,7 @@ pub fn balance(ctx: &AppContext) -> CoreResult<()> {
         .query_row("SELECT COUNT(*) FROM tradeoffs", [], |r| r.get(0))
         .unwrap_or(0);
 
-    let stability = health as f64 / 100.0;
+    let stability = health.map(|h| h as f64 / 100.0);
     let evolution = if evolution_proposals > 0 { 0.65 } else { 0.35 };
     let complexity = (active_goals as f64 / 10.0).min(1.0);
     let capability = 0.7_f64;
@@ -487,14 +503,18 @@ pub fn balance(ctx: &AppContext) -> CoreResult<()> {
     println!();
 
     println!("  {} ", "Stability ↔ Evolution".bright_white().bold());
-    println!("    Stability  {}", score_bar(stability));
+    match stability {
+        Some(s) => println!("    Stability  {}", score_bar(s)),
+        None => println!("    Stability  {}", "not measured".dimmed()),
+    }
     println!("    Evolution  {}", score_bar(evolution));
-    let se_state = if stability > 0.85 && evolution < 0.5 {
-        "Project 0 is stable — capacity for evolution exists".yellow()
-    } else if stability < 0.9 {
-        "Stability focus recommended before expanding".bright_red()
-    } else {
-        "Balanced — proceed with intention".bright_green()
+    let se_state = match stability {
+        Some(s) if s > 0.85 && evolution < 0.5 => {
+            "Project 0 is stable — capacity for evolution exists".yellow()
+        }
+        Some(s) if s < 0.9 => "Stability focus recommended before expanding".bright_red(),
+        Some(_) => "Balanced — proceed with intention".bright_green(),
+        None => "Stability not measured — run: d, then look again".dimmed(),
     };
     println!("    State: {}", se_state);
     println!();
@@ -587,5 +607,32 @@ mod int379_tests {
             return;
         }
         balance(&ctx()).unwrap();
+    }
+}
+
+/// INT-379. Without a measured health the recommendation is never "high" confidence.
+#[cfg(test)]
+mod int379_recommendation_tests {
+    use super::*;
+
+    fn calm_axis(left: Option<f64>) -> AxisAnalysis {
+        AxisAnalysis {
+            name: "Stability",
+            left: "Stability",
+            right: "Evolution",
+            left_score: left,
+            right_score: 0.3,
+            tension: "Low: change is contained".to_string(),
+            lean: "stability",
+        }
+    }
+
+    #[test]
+    fn int379_tradeoffs_confidence_is_high_only_when_stability_was_measured() {
+        let (_, measured) = overall_recommendation(&[calm_axis(Some(0.9))]);
+        assert_eq!(measured, "high");
+        let (text, unmeasured) = overall_recommendation(&[calm_axis(None)]);
+        assert_eq!(unmeasured, "medium");
+        assert!(text.contains("not measured"), "{text}");
     }
 }
