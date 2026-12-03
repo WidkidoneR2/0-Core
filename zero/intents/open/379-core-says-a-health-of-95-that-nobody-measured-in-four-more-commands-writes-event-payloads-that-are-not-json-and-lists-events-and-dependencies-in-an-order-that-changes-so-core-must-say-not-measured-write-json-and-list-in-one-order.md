@@ -3,7 +3,7 @@ id: 379
 date: 2026-12-02
 type: fix
 title: "core says a health of 95 that nobody measured in four more commands, writes event payloads that are not JSON and lists events and dependencies in an order that changes, so core must say not measured, write JSON and list in one order"
-status: planned
+status: in-progress
 tags: [core, doctor, events, tests]
 depends_on: []
 format: 3
@@ -238,48 +238,48 @@ events are written with events::record.
   A ticked gate with empty evidence does not complete.
 
 ## Success Criteria
-- [ ] G1 red first: tests only, no production change, 33 tests
+- [x] G1 red first: tests only, no production change, 33 tests
       named int379_ in the core crate. cargo test -p core
       -- int379: 3 passed, 30 failed, each failure for the
       reason in The Problem; the child-process tests ran their
       child. The whole suite: 460 passed, 30 failed.
       ask: the red tests fail on main for the reason in The
       Problem, and nothing else changes
-      ruling:
-      evidence:
-- [ ] G2 prioritize reads read_health() and says not measured.
+      ruling: confirmed on int-379 2d147e37
+      evidence: J1 2d147e37 on int-379: 33 int379_ tests and no production change; at that commit core -- int379 gave 3 passed and 30 failed (Cursor J1 and J10 runs); the suite 460 passed and 30 failed
+- [x] G2 prioritize reads read_health() and says not measured.
       cargo test -p core -- int379_prioritize
       int379_health_prioritize g11_no_health_read: 5 passed
       (three commands, one scan, one ratchet). The whole suite:
       464 passed, 26 failed (the later gates).
       ask: no health is shown that nobody measured
-      ruling:
-      evidence:
-- [ ] G3 goals reads read_health() and says not measured.
+      ruling: confirmed on int-379 32de7aca
+      evidence: J2 32de7aca: prioritize reads read_health and says not measured; the suite 464 passed and 26 failed; commit and blobs verified on GitHub
+- [x] G3 goals reads read_health() and says not measured.
       cargo test -p core -- int379_goals int379_health_goals
       g11_no_health_read: 5 passed. The whole suite: 468
       passed, 22 failed.
       ask: no health goal is judged on a made-up number
-      ruling:
-      evidence:
-- [ ] G4 reaction reads read_health(), says not measured and
+      ruling: confirmed on int-379 2d98ac58
+      evidence: J3 2d98ac58: goals reads read_health and says not measured and proposes no health goal; the suite 468 passed and 22 failed; commit and blobs verified on GitHub
+- [x] G4 reaction reads read_health(), says not measured and
       keeps the gates that need a health closed without one.
       cargo test -p core -- int379_reaction
       int379_health_reaction g11_no_health_read: 8 passed. The
       whole suite: 475 passed, 18 failed.
       ask: a machine with no measured health does not run
       maintenance and expansion reactions
-      ruling:
-      evidence:
-- [ ] G5 tradeoffs reads read_health(), scores no stability
+      ruling: confirmed on int-379 33c42113
+      evidence: J4 33c42113: reaction reads read_health; without a measured health the maintenance and expansion gates stay CLOSED and the stability rules always fire; the suite 475 passed and 18 failed; verified on GitHub
+- [x] G5 tradeoffs reads read_health(), scores no stability
       without it and never gives high confidence then.
       cargo test -p core -- int379_tradeoffs
       int379_health_tradeoffs g11_no_health_read: 6 passed.
       The whole suite: 480 passed, 14 failed.
       ask: the stability axis is measured or says it is not
-      ruling:
-      evidence:
-- [ ] G6 JSON helpers, EventWriter and one JSONL line builder,
+      ruling: confirmed on int-379 1c69db4d
+      evidence: J5 1c69db4d: tradeoffs scores no stability without a measured health and never says high confidence then; the suite 480 passed and 14 failed; verified on GitHub
+- [x] G6 JSON helpers, EventWriter and one JSONL line builder,
       the two stale allow(dead_code) marks removed.
       cargo test -p core -- int379_event_writer
       int379_event_log_line int379_every_jsonl int379_json_text
@@ -287,29 +287,29 @@ events are written with events::record.
       int379_no_stale: 10 passed. The whole suite: 489 passed,
       9 failed.
       ask: every event and every JSONL line is JSON
-      ruling:
-      evidence:
-- [ ] G7 the intent, friday decision and decision-created events
+      ruling: confirmed on int-379 a2c0fc58
+      evidence: J6 a2c0fc58: json_text and json_value helpers and one event_log_line builder; the two stale allow dead_code marks removed; the suite 489 passed and 9 failed; verified on GitHub
+- [x] G7 the intent, friday decision and decision-created events
       carry text as JSON. cargo test -p core -- int379_intent
       int379_friday int379_decision int379_json_intent
       int379_json_friday int379_json_decision: 7 passed. The
       whole suite: 496 passed, 4 failed.
       ask: a quote typed in a decision no longer breaks its event
-      ruling:
-      evidence:
-- [ ] G8 the events queries break a tie by id. cargo test -p
+      ruling: confirmed on int-379 11d53a1f
+      evidence: J7 11d53a1f: intent and friday and decision events carry typed text as JSON; the suite 496 passed and 4 failed; verified on GitHub
+- [x] G8 the events queries break a tie by id. cargo test -p
       core -- int379_events: 5 passed. The whole suite: 499
       passed, 2 failed.
       ask: events of one second come out in one order
-      ruling:
-      evidence:
-- [ ] G9 deps graph and risk come out in one order. cargo test
+      ruling: confirmed on int-379 ddaf6683
+      evidence: J8 ddaf6683: events listings break a one second tie by row id; the suite 499 passed and 2 failed; verified on GitHub
+- [x] G9 deps graph and risk come out in one order. cargo test
       -p core -- int379_deps: 2 passed. The whole suite: 501
       passed, 0 failed.
       ask: the same command shows the same list twice
-      ruling:
-      evidence:
-- [ ] G10 box proof, no commit: with env -i, a scratch HOME and
+      ruling: confirmed on int-379 2ac39aa0
+      evidence: J9 2ac39aa0: deps graph and risk sorted by name; core -- int379_deps 2 passed; the whole core suite 501 passed and 0 failed
+- [x] G10 box proof, no commit: with env -i, a scratch HOME and
       a scratch ZERO_STATE_DIR, never a live one. The whole
       core suite passes 501 of 501 on the branch and the
       int379 tests pass 20 runs of 20; the 30 red tests fail on
@@ -329,9 +329,9 @@ events are written with events::record.
       integrity, 6 in intent, none new).
       ask: nothing a user can see changed except the lines
       named under The Solution
-      ruling:
-      evidence:
-- [ ] G11 laptop: cargo test -p core and -p novashell (the
+      ruling: confirmed on the box on 2ac39aa0, no commit
+      evidence: J10 made no commit: tip 2ac39aa0 is 10 commits over main 731c2bb4; the core suite 501 of 501; int379 tests 44 passed in the first run and in 20 more runs; the 13 blobs match. On the box with a scratch state: main prints Health 95 with no health file while the branch says not measured; main stores payloads that are not JSON while the branch stores JSON; deps graph and risk gave 5 different outputs in 5 runs on main and 1 on the branch. The events tie order was not shown by the CLI run (same order on both) and rests on unit tests. clippy core bin 705 (main 714) and test 832 (main 841); the one error at ledger_json.rs line 932 is main own; rustfmt the same 17 hunks as main
+- [x] G11 laptop: cargo test -p core and -p novashell (the
       doors), doors run three times, d. core goals priority,
       core prioritize explain, core react bounds and core
       tradeoff balance show the health the doctor last wrote
@@ -340,8 +340,8 @@ events are written with events::record.
       core deps graph print the same order twice. No live
       state.db repair.
       ask: the laptop agrees
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 2ac39aa0
+      evidence: laptop on int-379 at 2ac39aa0 run by Christian 2026-12-02: cargo test core 501 passed and novashell 391 passed; doors three times 4 of 4 pass; d 27 of 27 and 100 percent; goals priority and prioritize explain and react bounds and tradeoff balance show the measured 100 from the health file; deps graph and deps risk the same twice (cmp); events filter doctor lists newest first with no error. Not run on the laptop: the not measured path and friday decide with a quote (box and unit tests only; no live state.db was touched)
 
 ## Job order
 Jobs run on branch int-379 only. Agents never push to main and
