@@ -36,12 +36,12 @@ fn query_events(
     // INT-378: the domain is typed by a person. It is bound as ?1, never pasted into the text.
     let sql = if domain_filter.is_some() {
         format!(
-            "SELECT domain, action, payload, timestamp FROM events WHERE {} AND domain = ?1 ORDER BY timestamp DESC LIMIT 100",
+            "SELECT domain, action, payload, timestamp FROM events WHERE {} AND domain = ?1 ORDER BY timestamp DESC, id DESC LIMIT 100",
             where_clause
         )
     } else {
         format!(
-            "SELECT domain, action, payload, timestamp FROM events WHERE {} ORDER BY timestamp DESC LIMIT 100",
+            "SELECT domain, action, payload, timestamp FROM events WHERE {} ORDER BY timestamp DESC, id DESC LIMIT 100",
             where_clause
         )
     };
@@ -602,7 +602,7 @@ pub fn why_domain(ctx: &AppContext, domain: &str) -> CoreResult<()> {
 
 pub fn trace_last(ctx: &AppContext) -> CoreResult<()> {
     let mut stmt = ctx.runtime.db.prepare(
-        "SELECT domain, action, payload, timestamp FROM events ORDER BY timestamp DESC LIMIT 10",
+        "SELECT domain, action, payload, timestamp FROM events ORDER BY timestamp DESC, id DESC LIMIT 10",
     )?;
 
     let rows: Vec<(String, String, Option<String>, i64)> = stmt
@@ -635,7 +635,7 @@ pub fn trace_last(ctx: &AppContext) -> CoreResult<()> {
 
 pub fn trace_domain(ctx: &AppContext, domain: &str) -> CoreResult<()> {
     let mut stmt = ctx.runtime.db.prepare(
-        "SELECT action, payload, timestamp FROM events WHERE domain = ? ORDER BY timestamp DESC LIMIT 20"
+        "SELECT action, payload, timestamp FROM events WHERE domain = ? ORDER BY timestamp DESC, id DESC LIMIT 20"
     )?;
 
     let rows: Vec<(String, Option<String>, i64)> = stmt
@@ -1117,7 +1117,7 @@ fn format_bytes(bytes: u64) -> String {
 
 pub fn ledger_query(ctx: &AppContext, domain: &str) -> CoreResult<()> {
     let mut stmt = ctx.runtime.db.prepare(
-        "SELECT id, action, payload, timestamp FROM events WHERE domain = ? ORDER BY timestamp DESC LIMIT 50"
+        "SELECT id, action, payload, timestamp FROM events WHERE domain = ? ORDER BY timestamp DESC, id DESC LIMIT 50"
     )?;
     let rows: Vec<(i64, String, Option<String>, i64)> = stmt
         .query_map([domain], |r| {
@@ -1318,7 +1318,7 @@ pub fn why_health_since(ctx: &AppContext, since: &str) -> CoreResult<()> {
 pub fn why_causal(ctx: &AppContext, domain: &str) -> CoreResult<()> {
     // Find health drops and show what happened in the given domain around that time
     let mut stmt = ctx.runtime.db.prepare(
-        "SELECT payload, timestamp FROM events WHERE domain='doctor' ORDER BY timestamp DESC LIMIT 20"
+        "SELECT payload, timestamp FROM events WHERE domain='doctor' ORDER BY timestamp DESC, id DESC LIMIT 20"
     )?;
     let health_events: Vec<(i64, i64)> = stmt
         .query_map([], |r| {
@@ -1416,7 +1416,7 @@ pub fn why_causal(ctx: &AppContext, domain: &str) -> CoreResult<()> {
 pub fn why_chain(ctx: &AppContext) -> CoreResult<()> {
     // Find the most recent health drop and build a full causal chain
     let mut stmt = ctx.runtime.db.prepare(
-        "SELECT payload, timestamp FROM events WHERE domain='doctor' ORDER BY timestamp DESC LIMIT 10"
+        "SELECT payload, timestamp FROM events WHERE domain='doctor' ORDER BY timestamp DESC, id DESC LIMIT 10"
     )?;
     let health_events: Vec<(i64, i64)> = stmt
         .query_map([], |r| {

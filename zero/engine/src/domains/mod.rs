@@ -934,6 +934,20 @@ mod int379_scan_tests {
         assert!(hits.is_empty(), "text is pasted into JSON: {hits:?}");
     }
 
+    /// Finding 41. The events listings sort newest first and break a tie of one second by the
+    /// row id. Without the tie-break the order depended on whether the timestamp index existed.
+    #[test]
+    fn int379_events_listings_break_a_tie_by_row_id() {
+        let hits = found(&[(
+            "domains/events/mod.rs",
+            concat!("ORDER BY timestamp DESC", " LIMIT"),
+        )]);
+        assert!(
+            hits.is_empty(),
+            "a newest-first query has no tie-break: {hits:?}"
+        );
+    }
+
     /// Finding 41. One JSONL line builder, in runtime. The event bus used a byte-identical copy.
     #[test]
     fn int379_jsonl_one_line_builder() {
