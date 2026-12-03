@@ -229,8 +229,18 @@ fn save_session_with_history(session: &SandboxSession) -> Result<()> {
     Ok(())
 }
 
-fn home() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/home/christian".to_string())
+fn home() -> Result<String> {
+    // INT-381: do not invent a path. The rest of Project 0 fails if HOME is
+    // unset; this crate used to fall back to /home/christian, which can point
+    // a default watch or snapshot at another person's tree.
+    std::env::var("HOME").map_err(|_| anyhow::anyhow!("HOME environment variable must be set"))
+}
+
+fn shorten(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() => path.replace(&h, "~"),
+        _ => path.to_string(),
+    }
 }
 
 fn ensure_state_dir() -> Result<()> {
@@ -420,7 +430,7 @@ fn print_diff(session: &SandboxSession, patch: bool) {
     if !added.is_empty() {
         println!("\n  {} Added ({}):", "✚".bright_green(), added.len());
         for p in &added {
-            let short = p.replace(&home(), "~");
+            let short = shorten(p);
             println!("    {} {}", "+".bright_green(), short);
             if patch {
                 print_hunks(p, true);
@@ -431,7 +441,7 @@ fn print_diff(session: &SandboxSession, patch: bool) {
     if !modified.is_empty() {
         println!("\n  {} Modified ({}):", "~".bright_yellow(), modified.len());
         for p in &modified {
-            let short = p.replace(&home(), "~");
+            let short = shorten(p);
             println!("    {} {}", "~".bright_yellow(), short);
             if patch {
                 print_hunks(p, false);
@@ -442,7 +452,7 @@ fn print_diff(session: &SandboxSession, patch: bool) {
     if !removed.is_empty() {
         println!("\n  {} Removed ({}):", "✗".bright_red(), removed.len());
         for p in &removed {
-            let short = p.replace(&home(), "~");
+            let short = shorten(p);
             println!("    {} {}", "-".bright_red(), short);
             if patch {
                 print_hunks(p, false);
@@ -550,7 +560,10 @@ fn main() -> Result<()> {
         } => {
             ensure_state_dir()?;
 
-            let watch_dir = watch.unwrap_or_else(|| format!("{}/0-core", home()));
+            let watch_dir = match watch {
+                Some(w) => w,
+                None => format!("{}/0-core", home()?),
+            };
             let watch_path = PathBuf::from(&watch_dir);
 
             if !watch_path.exists() {
@@ -1218,7 +1231,10 @@ fn main() -> Result<()> {
 
         Commands::Snapshot { target, name } => {
             ensure_state_dir()?;
-            let target_dir = target.unwrap_or_else(|| format!("{}/0-core", home()));
+            let target_dir = match target {
+                Some(t) => t,
+                None => format!("{}/0-core", home()?),
+            };
             let snap_name =
                 name.unwrap_or_else(|| Local::now().format("%Y%m%d-%H%M%S").to_string());
             let snap_dir = state_dir().join("snapshots").join(&snap_name);
@@ -1302,7 +1318,7 @@ fn main() -> Result<()> {
             }
 
             let snap_content = &entries[0].path();
-            let target = PathBuf::from(&home()).join(entries[0].file_name());
+            let target = PathBuf::from(home()?).join(entries[0].file_name());
 
             print!("  {} Restoring...", "🔄".cyan());
             let status = Command::new("cp")
