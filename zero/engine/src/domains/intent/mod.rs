@@ -4152,9 +4152,10 @@ pub fn burndown(ctx: &AppContext) -> CoreResult<()> {
     // Group completions by month
     let mut monthly: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for intent in intents.iter().filter(|i| i.status == "complete") {
-        if intent.date.len() >= 7 {
-            let month = intent.date[..7].to_string();
-            *monthly.entry(month).or_insert(0) += 1;
+        // INT-380: `.get` is `None` where byte 7 is inside a character, so a date written
+        // with a non-ASCII character is skipped instead of panicking.
+        if let Some(month) = intent.date.get(..7) {
+            *monthly.entry(month.to_string()).or_insert(0) += 1;
         }
     }
 
@@ -4236,9 +4237,10 @@ pub fn velocity(ctx: &AppContext) -> CoreResult<()> {
 
     let mut monthly: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for intent in intents.iter().filter(|i| i.status == "complete") {
-        if intent.date.len() >= 7 {
-            let month = intent.date[..7].to_string();
-            *monthly.entry(month).or_insert(0) += 1;
+        // INT-380: `.get` is `None` where byte 7 is inside a character, so a date written
+        // with a non-ASCII character is skipped instead of panicking.
+        if let Some(month) = intent.date.get(..7) {
+            *monthly.entry(month.to_string()).or_insert(0) += 1;
         }
     }
 

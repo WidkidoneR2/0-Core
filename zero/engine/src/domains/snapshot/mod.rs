@@ -7,6 +7,7 @@
 use crate::app::context::AppContext;
 use crate::capabilities::Capability;
 use crate::errors::CoreResult;
+use crate::runtime::json_text;
 use colored::*;
 
 pub fn narrative(ctx: &AppContext, json: bool, save: bool) -> CoreResult<()> {
@@ -381,8 +382,10 @@ fn render_json(d: &SnapshotData) -> String {
         .iter()
         .map(|(name, ver, score)| {
             format!(
-                r#"{{"name":"{}","version":"{}","score":{}}}"#,
-                name, ver, score
+                r#"{{"name":{},"version":{},"score":{}}}"#,
+                json_text(name),
+                json_text(ver),
+                score
             )
         })
         .collect::<Vec<_>>()
@@ -393,9 +396,9 @@ fn render_json(d: &SnapshotData) -> String {
         .iter()
         .map(|(desc, outcome)| {
             format!(
-                r#"{{"description":"{}","outcome":"{}"}}"#,
-                desc.replace('"', "'"),
-                outcome
+                r#"{{"description":{},"outcome":{}}}"#,
+                json_text(desc),
+                json_text(outcome)
             )
         })
         .collect::<Vec<_>>()
@@ -404,43 +407,43 @@ fn render_json(d: &SnapshotData) -> String {
     let policies_json: String = d
         .active_policies
         .iter()
-        .map(|p| format!(r#""{}""#, p))
+        .map(|p| json_text(p))
         .collect::<Vec<_>>()
         .join(",");
 
     format!(
         r#"{{
-  "version": "{}",
-  "date": "{}",
+  "version": {},
+  "date": {},
   "commit_count": {},
   "tool_count": {},
   "health": {},
   "checks": {},
   "intents_complete": {},
   "intents_planned": {},
-  "git_remote": "{}",
+  "git_remote": {},
   "tools": [{}],
   "decisions": [{}],
   "active_policies": [{}],
   "reconstruction": {{
-    "step1": "git clone {}",
+    "step1": {},
     "step2": "cargo build --release --workspace",
     "step3": "core bootstrap plan"
   }}
 }}"#,
-        d.version,
-        d.date,
+        json_text(&d.version),
+        json_text(&d.date),
         d.commit_count,
         d.tool_count,
         health_json(d.health),
         checks_json(d.checks),
         d.intents_complete,
         d.intents_planned,
-        d.git_remote,
+        json_text(&d.git_remote),
         tools_json,
         decisions_json,
         policies_json,
-        d.git_remote
+        json_text(&format!("git clone {}", d.git_remote))
     )
 }
 
