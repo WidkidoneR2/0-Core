@@ -92,7 +92,7 @@ impl SandboxPolicy {
 
         if !policy_path.exists() {
             anyhow::bail!(
-                "Policy file not found: {}\nRun: core sandbox policy list",
+                "Policy file not found: {}\nRun: zero-sandbox policy-list",
                 policy_path.display()
             );
         }
@@ -108,7 +108,7 @@ impl SandboxPolicy {
             .find(|p| p.name == name)
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "Policy '{}' not found — run: zero-sandbox policy list",
+                    "Policy '{}' not found — run: zero-sandbox policy-list",
                     name
                 )
             })
