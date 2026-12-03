@@ -1787,3 +1787,79 @@ mod int371 {
         );
     }
 }
+
+/// INT-380. query_events builds its SQL from the domain a person typed. A quote in the domain
+/// broke the query, and the error was read as "no events"; text with SQL in it changed the query.
+#[cfg(test)]
+mod int380_events_listing_tests {
+    use super::StateDb;
+
+    fn now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+
+    fn db_with_events() -> StateDb {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        db.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT NOT NULL, action TEXT NOT NULL, payload TEXT, timestamp INTEGER NOT NULL, source_tool TEXT NOT NULL DEFAULT '', correlation_id TEXT);",
+            )
+            .expect("events table");
+        for (domain, action, ts) in [
+            ("git", "commit", 100),
+            ("doctor", "run", 200),
+            ("it's", "say", 300),
+        ] {
+            zero_core::events::record(&db.conn, domain, action, "{}", ts).unwrap();
+        }
+        db
+    }
+
+    #[test]
+    fn int380_events_listing_finds_a_domain_with_a_quote_in_it() {
+        let db = db_with_events();
+        let rows = db.query_events(Some("it's"), false, 10);
+        assert_eq!(
+            rows,
+            vec![("it's".to_string(), "say".to_string(), 300)],
+            "a quote in the domain must not turn the listing into an error that reads as empty"
+        );
+    }
+
+    #[test]
+    fn int380_events_listing_does_not_run_typed_text_as_sql() {
+        let db = db_with_events();
+        for typed in [
+            "x' OR '1'='1",
+            "git' --",
+            "nope' UNION SELECT domain, action, timestamp FROM events WHERE '1'='1",
+        ] {
+            assert!(
+                db.query_events(Some(typed), false, 10).is_empty(),
+                "{typed:?} matched events: it was run as SQL"
+            );
+        }
+    }
+
+    /// A guard: the four filters keep answering as before.
+    #[test]
+    fn int380_events_listing_keeps_the_four_filters_it_has() {
+        let db = db_with_events();
+        zero_core::events::record(&db.conn, "nowdom", "tick", "{}", now()).unwrap();
+        assert_eq!(db.query_events(Some("git"), false, 10).len(), 1);
+        assert_eq!(db.query_events(Some("git"), true, 10).len(), 0);
+        assert_eq!(db.query_events(Some("nowdom"), true, 10).len(), 1);
+        let all = db.query_events(None, false, 10);
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].0, "nowdom", "newest first");
+        assert_eq!(db.query_events(None, true, 10).len(), 1);
+        assert_eq!(
+            db.query_events(None, false, 2).len(),
+            2,
+            "the limit applies"
+        );
+    }
+}

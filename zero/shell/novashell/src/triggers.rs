@@ -267,3 +267,60 @@ pub fn render_list(db: &StateDb) {
     println!("{}", "━".repeat(56).dimmed());
     println!();
 }
+
+/// INT-380. The `event <domain>` trigger counted recent events with the domain pasted into the
+/// SQL. A quote in the domain was an error (the trigger never fired, with a message) and SQL in
+/// the domain changed the question.
+#[cfg(test)]
+mod int380_trigger_tests {
+    use super::*;
+
+    fn db_with_recent_event(domain: &str) -> StateDb {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        db.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT NOT NULL, action TEXT NOT NULL, payload TEXT, timestamp INTEGER NOT NULL, source_tool TEXT NOT NULL DEFAULT '', correlation_id TEXT);",
+            )
+            .expect("events table");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        zero_core::events::record(&db.conn, domain, "tick", "{}", now).unwrap();
+        db
+    }
+
+    fn ctx() -> TriggerContext {
+        TriggerContext {
+            last_command: String::new(),
+            health_score: None,
+            last_domain: None,
+        }
+    }
+
+    #[test]
+    fn int380_event_trigger_does_not_run_its_domain_as_sql() {
+        let db = db_with_recent_event("other");
+        assert!(
+            !match_trigger("event x' OR '1'='1", &ctx(), &db),
+            "the domain was run as SQL and matched an event of another domain"
+        );
+    }
+
+    #[test]
+    fn int380_event_trigger_fires_for_a_domain_with_a_quote_in_it() {
+        let db = db_with_recent_event("it's");
+        assert!(
+            match_trigger("event it's", &ctx(), &db),
+            "a quote in the domain made the count fail, so the trigger never fired"
+        );
+    }
+
+    /// A guard: a recent event of the domain fires the trigger, another domain does not.
+    #[test]
+    fn int380_event_trigger_still_fires_on_a_recent_event_of_its_domain() {
+        let db = db_with_recent_event("git");
+        assert!(match_trigger("event git", &ctx(), &db));
+        assert!(!match_trigger("event doctor", &ctx(), &db));
+    }
+}

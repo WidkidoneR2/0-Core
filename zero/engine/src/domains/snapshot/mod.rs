@@ -747,3 +747,57 @@ mod int378_snapshot_tests {
         assert!(text.contains("aaaa"), "the decision is shown: {text}");
     }
 }
+
+/// INT-380. render_json is what `core snapshot --json` prints and a script reads. Names, decision
+/// descriptions, policy names and the git remote are text from outside, so the JSON is made from
+/// them by serde_json and is valid whatever they hold.
+#[cfg(test)]
+mod int380_snapshot_json_tests {
+    use super::*;
+
+    fn data(tool: &str, desc: &str, policy: &str, remote: &str) -> SnapshotData {
+        SnapshotData {
+            version: "1.2.3".to_string(),
+            date: "2026-12-02".to_string(),
+            commit_count: 7,
+            tool_count: 1,
+            tools: vec![(tool.to_string(), "9.9.9".to_string(), 80)],
+            health: Some(91),
+            checks: Some((26, 27)),
+            decisions: vec![(desc.to_string(), "success".to_string())],
+            intents_complete: 3,
+            intents_planned: 2,
+            active_policies: vec![policy.to_string()],
+            _recent_events: vec![],
+            git_remote: remote.to_string(),
+        }
+    }
+
+    #[test]
+    fn int380_snapshot_json_is_json_for_any_text() {
+        let d = data(
+            "to\"ol\\x",
+            "pick \"A\" over B\\ then\nnewline",
+            "no \"delete\" \\ here",
+            "git@host:\"a\"/b.git",
+        );
+        let text = render_json(&d);
+        let v: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("snapshot --json is not JSON ({e}): {text}"));
+        assert_eq!(v["tools"][0]["name"], "to\"ol\\x");
+        assert_eq!(
+            v["decisions"][0]["description"], "pick \"A\" over B\\ then\nnewline",
+            "the description is kept as typed, not rewritten"
+        );
+        assert_eq!(v["active_policies"][0], "no \"delete\" \\ here");
+        assert_eq!(v["git_remote"], "git@host:\"a\"/b.git");
+    }
+
+    /// A guard: plain text prints exactly as before, so a script that reads it sees no change.
+    #[test]
+    fn int380_snapshot_json_with_plain_text_is_the_same_as_before() {
+        let d = data("core", "keep it simple", "no-delete", "git@host:a/b.git");
+        let expected = "{\n  \"version\": \"1.2.3\",\n  \"date\": \"2026-12-02\",\n  \"commit_count\": 7,\n  \"tool_count\": 1,\n  \"health\": 91,\n  \"checks\": \"26/27\",\n  \"intents_complete\": 3,\n  \"intents_planned\": 2,\n  \"git_remote\": \"git@host:a/b.git\",\n  \"tools\": [{\"name\":\"core\",\"version\":\"9.9.9\",\"score\":80}],\n  \"decisions\": [{\"description\":\"keep it simple\",\"outcome\":\"success\"}],\n  \"active_policies\": [\"no-delete\"],\n  \"reconstruction\": {\n    \"step1\": \"git clone git@host:a/b.git\",\n    \"step2\": \"cargo build --release --workspace\",\n    \"step3\": \"core bootstrap plan\"\n  }\n}";
+        assert_eq!(render_json(&d), expected);
+    }
+}

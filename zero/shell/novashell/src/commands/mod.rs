@@ -17502,3 +17502,89 @@ mod ledger_reader_tests {
         );
     }
 }
+
+/// INT-380. `find <prefix>` listed the files under a path prefix with the prefix pasted into a
+/// LIKE. A quote was an error, SQL in the prefix was run, and a % or _ in the prefix matched
+/// other files. The prefix is a literal prefix.
+#[cfg(test)]
+mod int380_find_tests {
+    use super::*;
+    use crate::value::Value;
+
+    fn db_with_files(paths: &[&str]) -> StateDb {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        db.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS file_index (path TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL, extension TEXT, modified INTEGER NOT NULL);",
+            )
+            .expect("file_index");
+        for (i, path) in paths.iter().enumerate() {
+            db.conn
+                .execute(
+                    "INSERT INTO file_index (path, name, kind, size, extension, modified) VALUES (?1, 'n', 'file', ?2, NULL, 0)",
+                    rusqlite::params![path, 1000 - i as i64],
+                )
+                .expect("insert file");
+        }
+        db
+    }
+
+    fn found(r: CommandResult) -> Vec<String> {
+        match r {
+            CommandResult::Value(Value::Table(rows)) => rows
+                .iter()
+                .map(|row| row.get("path").map(|v| v.as_text()).unwrap_or_default())
+                .collect(),
+            CommandResult::Output(_) => vec![],
+            CommandResult::Error(e, _) => panic!("find answered with an error: {e}"),
+            _ => panic!("find answered with something else"),
+        }
+    }
+
+    #[test]
+    fn int380_find_prefix_with_a_quote_lists_that_prefix() {
+        let db = db_with_files(&["/a/it's/x", "/a/other"]);
+        assert_eq!(
+            found(find_cmd(&db, "/nonexistent", &["/a/it's"])),
+            vec!["/a/it's/x".to_string()]
+        );
+    }
+
+    #[test]
+    fn int380_find_prefix_is_not_run_as_sql() {
+        let db = db_with_files(&["/a/x", "/a/y"]);
+        assert!(
+            found(find_cmd(
+                &db,
+                "/nonexistent",
+                &["zz' OR 1=1 OR path LIKE '"]
+            ))
+            .is_empty(),
+            "the prefix was run as SQL and listed every file"
+        );
+    }
+
+    #[test]
+    fn int380_find_prefix_percent_and_underscore_are_not_wildcards() {
+        let db = db_with_files(&["/a/50%x", "/a/50zz", "/a/b_c", "/a/bxc"]);
+        assert_eq!(
+            found(find_cmd(&db, "/nonexistent", &["/a/50%"])),
+            vec!["/a/50%x".to_string()]
+        );
+        assert_eq!(
+            found(find_cmd(&db, "/nonexistent", &["/a/b_"])),
+            vec!["/a/b_c".to_string()]
+        );
+    }
+
+    /// A guard: a plain prefix and no prefix list as before, biggest first.
+    #[test]
+    fn int380_find_with_a_plain_prefix_or_none_lists_as_before() {
+        let db = db_with_files(&["/a/x", "/b/y", "/a/z"]);
+        assert_eq!(
+            found(find_cmd(&db, "/nonexistent", &["/a"])),
+            vec!["/a/x".to_string(), "/a/z".to_string()]
+        );
+        assert_eq!(found(find_cmd(&db, "/nonexistent", &[])).len(), 3);
+    }
+}

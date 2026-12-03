@@ -977,3 +977,82 @@ mod int379_scan_tests {
         );
     }
 }
+
+/// INT-380. Source scans for the event payloads that still paste text between quotes. The needles
+/// are built in halves so this file does not match itself.
+#[cfg(test)]
+mod int380_scan_tests {
+    fn found(rel: &str, needle: &str) -> Vec<String> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let text = std::fs::read_to_string(src.join(rel)).expect("read source");
+        let mut out = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            if line.contains(needle) {
+                out.push(format!("{}:{}: {}", rel, n + 1, needle));
+            }
+        }
+        out
+    }
+
+    fn none(rel: &str, needle: &str) {
+        let hits = found(rel, needle);
+        assert!(hits.is_empty(), "text is pasted into JSON: {hits:?}");
+    }
+
+    /// doctor/mod.rs 338. The message of a failed check is text a probe wrote, often with quotes.
+    #[test]
+    fn int380_json_doctor_failed_check_event_is_not_pasted() {
+        none("domains/doctor/mod.rs", concat!("\"check_", "id\":\"{}\""));
+    }
+
+    /// git/mod.rs 102. A branch name may hold a quote.
+    #[test]
+    fn int380_json_git_status_event_is_not_pasted() {
+        none("domains/git/mod.rs", concat!("\"bran", "ch\":\"{}\""));
+    }
+
+    /// synthesis/mod.rs 136. The brief is text Friday wrote; a quote was swapped for another
+    /// character, and a backslash or a line break still broke the JSON.
+    #[test]
+    fn int380_json_synthesis_event_is_not_pasted() {
+        none("domains/synthesis/mod.rs", concat!("\"bri", "ef\":\"{}\""));
+    }
+
+    /// deploy/mod.rs 153. The tool, version and outcome are typed on the command line.
+    #[test]
+    fn int380_json_deploy_event_is_not_pasted() {
+        none("domains/deploy/mod.rs", concat!("\"to", "ol\":\"{}\""));
+    }
+
+    /// security/mod.rs 1147. The patch name is typed.
+    #[test]
+    fn int380_json_security_simulate_event_is_not_pasted() {
+        none("domains/security/mod.rs", concat!("\"pat", "ch\":\"{}\""));
+    }
+
+    /// narrative/mod.rs 214. --since is typed.
+    #[test]
+    fn int380_json_narrative_event_is_not_pasted() {
+        none("domains/narrative/mod.rs", concat!("\"sin", "ce\":\"{}\""));
+    }
+
+    /// snapshot/mod.rs. The tool, decision and policy lists and the template of render_json.
+    #[test]
+    fn int380_json_snapshot_render_does_not_paste_text() {
+        let rel = "domains/snapshot/mod.rs";
+        for needle in [
+            concat!("\"na", "me\":\"{}\""),
+            concat!("\"descrip", "tion\":\"{}\""),
+            concat!("r#\"", "\"{}\"\"#"),
+            concat!("\"git_", "remote\": \"{}\""),
+            concat!("\"vers", "ion\": \"{}\""),
+            concat!("\"da", "te\": \"{}\""),
+            concat!("desc.", "replace('\"'"),
+        ] {
+            none(rel, needle);
+        }
+    }
+}

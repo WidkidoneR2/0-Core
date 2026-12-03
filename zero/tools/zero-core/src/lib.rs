@@ -163,7 +163,7 @@ mod int370_one_writer_tests {
         "engine/src/domains/events/bus.rs",
     ];
 
-    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    pub(crate) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("read dir").flatten() {
             let path = entry.path();
             let name = entry.file_name();
@@ -182,7 +182,7 @@ mod int370_one_writer_tests {
     /// a #[cfg(test)] item. Such an item ends at its header when the header ends in ';', or else
     /// at the first line that is its own indentation followed by '}' (rustfmt's closing brace),
     /// so a brace inside a string cannot end it early.
-    fn production_lines(text: &str) -> Vec<(usize, &str)> {
+    pub(crate) fn production_lines(text: &str) -> Vec<(usize, &str)> {
         let lines: Vec<&str> = text.lines().collect();
         let mut out = Vec::new();
         let mut i = 0;
@@ -262,5 +262,354 @@ mod int370_one_writer_tests {
                     #[cfg(test)]\nmod u;\nfn d() {}\n";
         let kept: Vec<usize> = production_lines(text).iter().map(|(n, _)| *n).collect();
         assert_eq!(kept, vec![1, 7, 10]);
+    }
+}
+
+/// INT-380. Text that a person typed or stored is cut for display with zero_core::text, never
+/// with a byte slice: `&s[..57]` panics when byte 57 is inside a character, and a shell, a chat
+/// or a browser that panics on an accented letter is closed by it. A source scan of every crate
+/// under zero/, like INT-370 above. It finds the slices that cut at a byte count ([..N], [0..N],
+/// [..x.len().min(N)], [x.len() - N..]). The few that remain are cuts of ASCII the program made
+/// itself (a commit hash, a git date, a status code) and are named in SAFE with the reason; a
+/// new cut that is not named fails here first.
+#[cfg(test)]
+mod int380_cut_tests {
+    use crate::int370_one_writer_tests::{production_lines, rust_files};
+    use std::path::Path;
+
+    /// (file, a piece of the line, why the cut cannot split a character). A hit that is in this
+    /// list is not reported.
+    const SAFE: [(&str, &str, &str); 20] = [
+        (
+            "engine/src/domains/bootstrap/mod.rs",
+            "missing[..missing.len().min(3)]",
+            "a list, not a string",
+        ),
+        (
+            "engine/src/domains/decisions/mod.rs",
+            "&ctx_hash[..6]",
+            "a hash made by Core",
+        ),
+        (
+            "engine/src/domains/decisions/mod.rs",
+            "&context_hash[..6]",
+            "a hash made by Core",
+        ),
+        (
+            "engine/src/domains/decisions/mod.rs",
+            "fingerprint[..6]",
+            "a hash made by Core",
+        ),
+        (
+            "engine/src/domains/friday/doc_steward.rs",
+            "&hash[..hash.len().min(8)]",
+            "a git hash",
+        ),
+        (
+            "engine/src/domains/friday/reasoning.rs",
+            "time[..8].split",
+            "the time of a git date, length checked",
+        ),
+        (
+            "engine/src/domains/friday/reasoning.rs",
+            "rest[..2].parse",
+            "the zone of a git date, length checked",
+        ),
+        (
+            "engine/src/domains/intent/bug.rs",
+            "num(&day[0..4])",
+            "day_number checks is_ascii first",
+        ),
+        (
+            "engine/src/domains/simulate/mod.rs",
+            "fingerprint[..6]",
+            "a hash made by Core",
+        ),
+        (
+            "shell/novashell/src/commands/mod.rs",
+            "parts[0][..7]",
+            "a git hash",
+        ),
+        (
+            "shell/novashell/src/commands/mod.rs",
+            "parts[3][..10]",
+            "a git date, always 25 characters",
+        ),
+        (
+            "shell/novashell/src/commands/mod.rs",
+            "line[..2].trim()",
+            "the two status letters of git status",
+        ),
+        (
+            "shell/novashell/src/git_tui.rs",
+            "l[..2].trim()",
+            "the two status letters of git status",
+        ),
+        (
+            "tools/zero-core/src/ledger.rs",
+            "digits(&bytes[..4])",
+            "bytes, not a string cut",
+        ),
+        (
+            "tools/zero-git/src/commands/rollback.rs",
+            "parts[2][..10]",
+            "a git date",
+        ),
+        (
+            "tools/zero-git/src/commands/rollback.rs",
+            "&hash[..7]",
+            "a git hash",
+        ),
+        (
+            "tools/zero-git/src/commands/sync.rs",
+            "&line[0..2]",
+            "the two status letters of git status",
+        ),
+        (
+            "tools/zero-git/src/git/repo.rs",
+            "commit.id().to_string()[..7]",
+            "a git hash",
+        ),
+        (
+            "tools/zero-git/src/git/repo.rs",
+            "hash_full[..7]",
+            "a git hash",
+        ),
+        (
+            "tools/zero-git/src/git/repo.rs",
+            "oid.to_string()[..7]",
+            "a git hash",
+        ),
+    ];
+
+    fn squeeze(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// Whether the line holds a slice that cuts at a byte count.
+    pub(crate) fn cuts(line: &str) -> bool {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+        let mut from = 0;
+        while let Some(open) = line[from..].find('[') {
+            let open = from + open;
+            let Some(len) = line[open + 1..].find(']') else {
+                break;
+            };
+            let inner = squeeze(&line[open + 1..open + 1 + len]);
+            if let Some((a, z)) = inner.split_once("..") {
+                let min_n = z
+                    .strip_suffix(')')
+                    .and_then(|s| s.rsplit_once(".min("))
+                    .map(|(_, n)| digits(n))
+                    .unwrap_or(false);
+                let last_n = a
+                    .rsplit_once(".len()-")
+                    .map(|(_, n)| digits(n))
+                    .unwrap_or(false);
+                // a length kept in a variable: prefix_len, desc_len, max_title
+                let named = !z.is_empty()
+                    && z.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    && (z.contains("_len") || z.starts_with("max_"));
+                if ((a.is_empty() || a == "0") && (digits(z) || min_n || named))
+                    || (last_n && z.is_empty())
+                {
+                    return true;
+                }
+            }
+            from = open + 1;
+        }
+        false
+    }
+
+    /// zero/-relative file:line: text of every cut in the production lines of `files` (all the
+    /// files of the tree when `files` is empty, minus `except`) that SAFE does not name.
+    fn hits(files: &[&str], except: &[&str]) -> Vec<String> {
+        let zero = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let zero = zero.canonicalize().expect("zero/ dir");
+        let mut all = Vec::new();
+        rust_files(&zero, &mut all);
+        all.sort();
+        let mut found = Vec::new();
+        for file in all {
+            let rel = file
+                .strip_prefix(&zero)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .to_string();
+            if rel.contains("/tests/") || rel.ends_with("proptests.rs") {
+                continue;
+            }
+            if !files.is_empty() && !files.contains(&rel.as_str()) {
+                continue;
+            }
+            if files.is_empty() && except.contains(&rel.as_str()) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            for (n, line) in production_lines(&text) {
+                if cuts(line)
+                    && !SAFE
+                        .iter()
+                        .any(|(f, piece, _)| *f == rel && line.contains(piece))
+                {
+                    found.push(format!("{}:{}: {}", rel, n, line.trim()));
+                }
+            }
+        }
+        found
+    }
+
+    const GROUPED: [&str; 10] = [
+        "shell/novashell/src/commands/mod.rs",
+        "shell/novashell/src/health_tui.rs",
+        "shell/novashell/src/intent_tui.rs",
+        "shell/novashell/src/cheatsheet_tui.rs",
+        "tools/friday-chat/src/main.rs",
+        "tools/db-browse/src/main.rs",
+        "tools/zero-daemon/src/daemon.rs",
+        "tools/zero-ade/src/main.rs",
+        "tools/zero-sandbox/src/main.rs",
+        "engine/src/domains/intent/mod.rs",
+    ];
+
+    fn none(files: &[&str]) {
+        let found = hits(files, &[]);
+        assert!(
+            found.is_empty(),
+            "text is cut at a byte count, which panics inside a character; use zero_core::text:\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn int380_cuts_novashell_commands_use_the_text_helper() {
+        none(&[GROUPED[0]]);
+    }
+
+    #[test]
+    fn int380_cuts_novashell_screens_use_the_text_helper() {
+        none(&[GROUPED[1], GROUPED[2], GROUPED[3]]);
+    }
+
+    #[test]
+    fn int380_cuts_friday_chat_uses_the_text_helper() {
+        none(&[GROUPED[4]]);
+    }
+
+    #[test]
+    fn int380_cuts_db_browse_uses_the_text_helper() {
+        none(&[GROUPED[5]]);
+    }
+
+    #[test]
+    fn int380_cuts_daemon_ade_and_sandbox_use_the_text_helper() {
+        none(&[GROUPED[6], GROUPED[7], GROUPED[8]]);
+    }
+
+    #[test]
+    fn int380_cuts_core_intent_dates_do_not_slice_by_bytes() {
+        none(&[GROUPED[9]]);
+    }
+
+    /// Everything else under zero/ was read for this intent: the cuts left are in SAFE with the
+    /// reason, and a new one is not. This passes on main and must keep passing.
+    #[test]
+    fn int380_every_other_cut_in_the_tree_was_reviewed() {
+        let found = hits(&[], &GROUPED);
+        assert!(
+            found.is_empty(),
+            "a cut at a byte count that nobody reviewed; use zero_core::text or name it in SAFE \
+             with the reason it cannot split a character:\n{}",
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn int380_the_scanner_sees_the_shapes_it_must() {
+        for yes in [
+            "format!(\"{}...\", &val[..57])",
+            "let s = &name[..22];",
+            "&q[..q.len().min(40)]",
+            "&dir[dir.len()-37..]",
+            "&dir[dir.len() - 37..]",
+            "x[0..2]",
+            "&typed[..prefix_len]",
+            "&title[..max_title]",
+        ] {
+            assert!(cuts(yes), "missed: {yes}");
+        }
+        for no in [
+            "&s[..end]",
+            "&args[1..]",
+            "&rest[i + 1..]",
+            "&b[..b.len() - 3]",
+            "let a = [0u8; 4];",
+            "&x[start..end]",
+            "&buf[..n]",
+            "&spec[..colon]",
+        ] {
+            assert!(!cuts(no), "wrongly flagged: {no}");
+        }
+    }
+}
+
+/// INT-380. SQL is not made by pasting typed or configured text between quotes. Source scans of
+/// the files that did, like the cut scans above; the needles are built in halves so this file
+/// does not match itself. Each line holds all the pieces.
+#[cfg(test)]
+mod int380_sql_scan_tests {
+    use std::path::Path;
+
+    fn found(rel: &str, pieces: &[&str]) -> Vec<String> {
+        let zero = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let text = std::fs::read_to_string(zero.join(rel)).expect("read source");
+        let mut out = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            if pieces.iter().all(|p| line.contains(p)) {
+                out.push(format!("{}:{}: {}", rel, n + 1, line.trim()));
+            }
+        }
+        out
+    }
+
+    fn none(rel: &str, pieces: &[&str]) {
+        let hits = found(rel, pieces);
+        assert!(hits.is_empty(), "SQL is built from text: {hits:?}");
+    }
+
+    /// novashell db.rs, query_events: the typed domain.
+    #[test]
+    fn int380_sql_events_listing_binds_the_domain() {
+        none("shell/novashell/src/db.rs", &[concat!("domain", "='{}'")]);
+    }
+
+    /// novashell triggers.rs: the domain of an event trigger, from the config.
+    #[test]
+    fn int380_sql_event_trigger_binds_the_domain() {
+        none(
+            "shell/novashell/src/triggers.rs",
+            &[concat!("domain", "='{}'")],
+        );
+    }
+
+    /// novashell commands/mod.rs: `db events --domain X --action Y`, and `find <prefix>`.
+    #[test]
+    fn int380_sql_db_events_and_find_bind_what_was_typed() {
+        let rel = "shell/novashell/src/commands/mod.rs";
+        none(rel, &[concat!("AND domain", "='{}'")]);
+        none(rel, &[concat!("AND action", "='{}'")]);
+        none(rel, &[concat!("path LIKE ", "'{}%'")]);
+    }
+
+    /// db-browse: a table name is quoted as an identifier, so a quote in it cannot end the name.
+    #[test]
+    fn int380_sql_db_browse_quotes_the_table_name() {
+        let rel = "tools/db-browse/src/main.rs";
+        none(rel, &["SELECT", "\", name"]);
     }
 }
