@@ -20,5 +20,4 @@ zero/shell/nsh-test/src/main.rs	echo ok && grep 'expand_braces' ~/0-core/zero/sh
 zero/shell/nsh-test/src/main.rs	ls ~/0-core/zero/shell
 zero/shell/nsh-test/src/main.rs	ls ~/0-core/zero/shell/novashell/src
 zero/shell/nsh-test/src/main.rs	0-core/zero/tools/README.md
-zero/shell/nsh-test/src/main.rs	zero/shell/novashell/Cargo.toml
 zero/tools/teach/src/main.rs	zero/tools/

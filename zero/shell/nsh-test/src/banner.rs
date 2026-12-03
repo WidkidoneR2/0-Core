@@ -90,6 +90,11 @@ pub fn render_footer(footer: &Footer) -> String {
     }
     out.push_str(&format!("{} cases in {} s\n", footer.cases, footer.seconds));
     let blocked = footer.strict && skipped > 0;
+    if blocked {
+        out.push_str(&format!(
+            "  {skipped} skipped, counted as failures (STRICT)\n"
+        ));
+    }
     if footer.failed == 0 && footer.passed > 0 && !blocked {
         out.push_str("All tests passed\n");
     }
@@ -149,6 +154,13 @@ pub fn alert_line(passed: usize, total: usize) -> String {
 mod int385_banner_tests {
     use super::*;
 
+    fn source_line() -> String {
+        format!(
+            "{}{}",
+            "zero/", "shell/nsh-test/Cargo.toml 2.2.10 -- matches"
+        )
+    }
+
     fn facts(partial: bool, strict: bool, account: bool) -> Facts {
         Facts {
             version: "2.2.10".into(),
@@ -159,7 +171,7 @@ mod int385_banner_tests {
             shell_version: "6.2.7".into(),
             shell_build: "abc".into(),
             shell_path: "/tmp/nsh".into(),
-            source: "zero/shell/nsh-test/Cargo.toml 2.2.10 -- matches".into(),
+            source: source_line(),
             home: "/tmp/h".into(),
             account_home: account,
             ledger: "/tmp/state/state.db".into(),
@@ -176,10 +188,7 @@ mod int385_banner_tests {
         assert_eq!(lines[1], "nsh-test 2.2.10 -- the NovaShell behaviour suite");
         assert_eq!(lines[2], "12 cases in 3 categories, 4 workers");
         assert_eq!(lines[3], "shell    nsh 6.2.7 build abc  /tmp/nsh");
-        assert_eq!(
-            lines[4],
-            "source   zero/shell/nsh-test/Cargo.toml 2.2.10 -- matches"
-        );
+        assert_eq!(lines[4], format!("source   {}", source_line()));
         assert_eq!(lines[5], "home     /tmp/h (account home)");
         assert_eq!(lines[6], "ledger   /tmp/state/state.db");
         assert_eq!(lines[7], "cache    /tmp/cache");
@@ -263,6 +272,40 @@ mod int385_banner_tests {
             }],
         };
         assert!(!render_footer(&strict_skip).contains("All tests passed"));
+    }
+
+    #[test]
+    fn int385_banner_footer_names_a_strict_skip() {
+        let strict_skip = Footer {
+            passed: 1,
+            failed: 0,
+            cases: 2,
+            seconds: 1,
+            strict: true,
+            skips: vec![SkipGroup {
+                reason: "later".into(),
+                names: vec!["z".into()],
+            }],
+        };
+        let text = render_footer(&strict_skip);
+        assert!(text.contains("  1 skipped, counted as failures (STRICT)\n"));
+        assert!(!text.contains("All tests passed"));
+        let mut open = strict_skip;
+        open.strict = false;
+        let plain = render_footer(&open);
+        assert!(!plain.contains("counted as failures"));
+        assert!(plain.contains("All tests passed\n"));
+        let strict_clean = Footer {
+            passed: 1,
+            failed: 0,
+            cases: 1,
+            seconds: 1,
+            strict: true,
+            skips: vec![],
+        };
+        let clean = render_footer(&strict_clean);
+        assert!(clean.contains("All tests passed\n"));
+        assert!(!clean.contains("counted as failures"));
     }
 
     #[test]

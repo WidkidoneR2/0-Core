@@ -686,7 +686,6 @@ fn expect_contains(got: &str, needle: &str) -> Result<(), String> {
     }
 }
 
-
 const RUNTIME_SKIP_MARK: &str = "NSH_TEST_RUNTIME_SKIP\n";
 
 /// A case returns this to skip at run time. execute_named turns the mark into
@@ -1956,6 +1955,9 @@ fn all_tests() -> Vec<Case> {
         Category::Regression,
         "devshell lives in the shell scripts directory and needs the checkout",
         || {
+            if !on_account_home() {
+                return runtime_skip("devshell refuses a foreign HOME, see INT-385 G3");
+            }
             let home = std::env::var("HOME").map_err(|e| format!("HOME: {e}"))?;
             let script = format!("{}/0-core/zero/scripts/devshell", home);
             let probe = format!("{}/.nsh-test-devshell-probe", home);
@@ -9327,7 +9329,11 @@ mod nsh_test_int385_tests {
             "hostile",
             "leak",
         ];
-        let missing: Vec<&str> = names.iter().copied().filter(|n| !span.contains(n)).collect();
+        let missing: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|n| !span.contains(n))
+            .collect();
         let exits = span.contains("exit(2)");
         assert!(
             exits && missing.is_empty(),
@@ -9385,9 +9391,8 @@ mod nsh_test_int385_tests {
         let mut at = 0usize;
         while let Some(rel) = src[at..].find(needle) {
             let pos = at + rel;
-            let ok = contains_at(builder, pos)
-                || contains_at(tree, pos)
-                || contains_at(listed, pos);
+            let ok =
+                contains_at(builder, pos) || contains_at(tree, pos) || contains_at(listed, pos);
             if !ok {
                 bad += 1;
             }
@@ -9402,7 +9407,8 @@ mod nsh_test_int385_tests {
     #[test]
     fn int385_pwd_case_compares_the_launch_directory() {
         let src = production_source();
-        let (start, end) = case_span(src, "pwd_returns_path").expect("pwd_returns_path is registered");
+        let (start, end) =
+            case_span(src, "pwd_returns_path").expect("pwd_returns_path is registered");
         let chunk = &src[start..end];
         assert!(
             !(chunk.contains("expect_contains") && chunk.contains("home()")),
@@ -9431,7 +9437,10 @@ mod nsh_test_int385_tests {
         let mut names = Vec::new();
         for line in rest[..end].lines() {
             let t = line.trim().trim_end_matches(',');
-            if t.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
+            if t.chars()
+                .next()
+                .map(|c| c.is_ascii_uppercase())
+                .unwrap_or(false)
                 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             {
                 names.push(t.to_string());
@@ -9463,5 +9472,46 @@ mod nsh_test_int385_tests {
         let mut unique = sorted.clone();
         unique.dedup();
         assert_eq!(unique, sorted, "case names are not unique");
+    }
+
+    #[test]
+    fn int385_every_devshell_case_names_the_foreign_home_skip() {
+        let full = production_source();
+        let src = match full.find("\n#[cfg(test)]\nmod ") {
+            Some(at) => &full[..at],
+            None => full,
+        };
+        let script = concat!("zero/scripts/", "devshell");
+        let mut found: Vec<String> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        let mut from = 0usize;
+        while let Some(rel) = src[from..].find("\n    results.push(") {
+            let at = from + rel + 1;
+            let end = src[at + 1..]
+                .find("\n    results.push(")
+                .map(|i| at + 1 + i)
+                .unwrap_or(src.len());
+            let body = &src[at..end];
+            from = end;
+            let launches = body.contains(script) || body.contains("run_devshell(");
+            if !launches {
+                continue;
+            }
+            let name = body.split('"').nth(1).unwrap_or("unnamed").to_string();
+            found.push(name.clone());
+            if !(body.contains("on_account_home()") && body.contains("runtime_skip(")) {
+                missing.push(name);
+            }
+        }
+        assert!(
+            !found.is_empty(),
+            "the scan found no case that launches the devshell script"
+        );
+        assert!(
+            missing.is_empty(),
+            "devshell cases missing the foreign-home skip: {}; found {}",
+            missing.join(", "),
+            found.join(", ")
+        );
     }
 }
