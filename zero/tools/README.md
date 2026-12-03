@@ -10,21 +10,21 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`core`](../engine/) | 5.9.0 | The single Rust engine at the heart of Project 0 -- health, intent ledger, integrity, prediction, and Friday the reasoning layer, in one binary. |
-| [`zero-daemon`](./zero-daemon/) | 5.0.1 | Background daemon for Project 0 operations |
+| [`core`](../engine/) | 5.9.1 | The single Rust engine at the heart of Project 0 -- health, intent ledger, integrity, prediction, and Friday the reasoning layer, in one binary. |
+| [`zero-daemon`](./zero-daemon/) | 5.0.2 | Background daemon for Project 0 operations |
 
 ## Development
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`db-browse`](./db-browse/) | 2.1.2 | - |
+| [`db-browse`](./db-browse/) | 2.1.3 | - |
 | [`nsh-test`](../shell/nsh-test/) | 2.2.9 | nsh permanent regression suite |
 | [`ship`](./ship/) | 1.0.2 | Build the workspace and place binaries where PATH can see them |
 | [`teach`](./teach/) | 4.0.2 | Live system narrator — adapts to newcomer or expert |
 | [`zero-deadwood`](./zero-deadwood/) | 1.1.1 | - |
 | [`zero-gate`](./zero-gate/) | 0.1.2 | - |
 | [`zero-git`](./zero-git/) | 5.2.1 | Git governance for Project 0 -- guarded commits, health-aware verification, and intent-commit genealogy. |
-| [`zero-sandbox`](./zero-sandbox/) | 3.0.3 | Project 0's process boundary -- a policy engine with namespace isolation, so nothing runs unconfined without explicit authorization. |
+| [`zero-sandbox`](./zero-sandbox/) | 3.0.4 | Project 0's process boundary -- a policy engine with namespace isolation, so nothing runs unconfined without explicit authorization. |
 
 ## Documentation
 
@@ -36,8 +36,8 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`friday-chat`](./friday-chat/) | 2.1.4 | - |
-| [`zero-ade`](./zero-ade/) | 1.0.2 | - |
+| [`friday-chat`](./friday-chat/) | 2.1.5 | - |
+| [`zero-ade`](./zero-ade/) | 1.0.3 | - |
 | [`zero-context`](./zero-context/) | 1.1.0 | - |
 | [`zero-insightd`](./zero-insightd/) | 0.1.1 | Background awareness daemon — the nervous system of Project 0 |
 
@@ -51,7 +51,7 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`novashell`](../shell/novashell/) | 6.2.6 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
+| [`novashell`](../shell/novashell/) | 6.2.7 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
 
 ---
 

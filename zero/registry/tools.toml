@@ -5,7 +5,7 @@
 
 [[tool]]
 name = "core"
-version = "5.9.0"
+version = "5.9.1"
 category = "core"
 description = "Main engine — 15 domains, capability model"
 expected_usage = "high"
@@ -24,7 +24,7 @@ retired = true
 
 [[tool]]
 name = "zero-daemon"
-version = "5.0.1"
+version = "5.0.2"
 category = "core"
 description = "Background daemon with event bus and pub/sub"
 expected_usage = "rare"
@@ -42,7 +42,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "zero-sandbox"
-version = "3.0.3"
+version = "3.0.4"
 category = "development"
 description = "Safe execution sandbox with session history"
 expected_usage = "medium"
@@ -51,7 +51,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh"
-version = "6.2.6"
+version = "6.2.7"
 category = "shell"
 description = "NovaShell -- the structured shell of Project 0. Package: novashell."
 expected_usage = "high"
@@ -267,7 +267,7 @@ retired = false
 # --- Added by INT-098 Phase 2 (registry reconciliation, 2026-06-28) ---
 [[tool]]
 name = "db-browse"
-version = "2.1.2"
+version = "2.1.3"
 category = "development"
 description = "TUI SQLite browser for state.db -- list, query, filter"
 expected_usage = "medium"
@@ -276,7 +276,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "zero-ade"
-version = "1.0.2"
+version = "1.0.3"
 category = "intelligence"
 description = "Agentic dev environment -- fsh PTY + Friday Chat split-pane TUI"
 expected_usage = "medium"
@@ -295,7 +295,7 @@ retired = false
 
 [[tool]]
 name = "zero-core"
-version = "1.5.0"
+version = "1.6.0"
 category = "core"
 description = "Shared library crate -- Wayland, theme, glyph, canvas primitives (lib, not a binary)"
 expected_usage = "medium"
@@ -313,7 +313,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "friday-chat"
-version = "2.1.4"
+version = "2.1.5"
 category = "intelligence"
 description = "Friday Chat TUI -- reads state.db, never invents"
 expected_usage = "medium"
