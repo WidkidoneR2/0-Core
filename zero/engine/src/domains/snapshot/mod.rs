@@ -278,7 +278,7 @@ fn render_markdown(d: &SnapshotData) -> String {
             _ => "⬜",
         };
         let short = if desc.len() > 50 {
-            format!("{}...", &desc[..50])
+            format!("{}...", crate::domains::clip(desc, 50))
         } else {
             desc.clone()
         };

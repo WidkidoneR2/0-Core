@@ -243,7 +243,10 @@ fn detect_unintented_commits(core_root: &str) -> Vec<Anomaly> {
             || msg.starts_with("update ");
         if !has_intent {
             anomalies.push(Anomaly {
-                description: format!("Commit without intent ref: {}", &msg[..msg.len().min(50)]),
+                description: format!(
+                    "Commit without intent ref: {}",
+                    crate::domains::clip(msg, 50)
+                ),
                 file: String::new(),
                 commit: hash.to_string(),
                 date: date.to_string(),

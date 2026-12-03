@@ -60,6 +60,20 @@ pub mod registry;
 pub mod strategy;
 pub mod stress;
 
+/// INT-378. The longest prefix of `s` that is at most `max` bytes and ends on a character
+/// boundary. Text typed or stored by a person is cut for display with this, never with
+/// `&s[..n]`, which panics when byte n is inside a character. For ASCII it is the same cut.
+pub fn clip(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// INT-368: Core never depends on Friday. Outside Friday's own two domains, only the
 /// composition root (app/dispatcher.rs) may name them; every other file reaches Friday
 /// through nothing. A source scan, so a new call from a Core domain fails here first.
@@ -702,5 +716,49 @@ mod int378_scan_tests {
             ("knowledge/mod.rs", concat!("WHERE domain = '", "{}'")),
         ]);
         assert!(hits.is_empty(), "typed text is pasted into SQL: {hits:?}");
+    }
+}
+
+/// INT-378. The cut helper itself.
+#[cfg(test)]
+mod int378_clip_tests {
+    use super::clip;
+
+    #[test]
+    fn int378_cut1_clip_leaves_ascii_cut_at_the_byte_count() {
+        assert_eq!(clip("abcdef", 3), "abc");
+        assert_eq!(clip("abcdef", 6), "abcdef");
+        assert_eq!(clip("abcdef", 99), "abcdef");
+        assert_eq!(clip("abcdef", 0), "");
+        assert_eq!(clip("", 5), "");
+    }
+
+    #[test]
+    fn int378_cut1_clip_backs_up_to_a_character_boundary() {
+        // e with acute accent is 2 bytes, the snowman 3, the grinning face 4.
+        let two = "a\u{e9}b";
+        assert_eq!(clip(two, 1), "a");
+        assert_eq!(clip(two, 2), "a");
+        assert_eq!(clip(two, 3), "a\u{e9}");
+        let three = "\u{2603}x";
+        assert_eq!(clip(three, 1), "");
+        assert_eq!(clip(three, 2), "");
+        assert_eq!(clip(three, 3), "\u{2603}");
+        let four = "ab\u{1f600}";
+        assert_eq!(clip(four, 3), "ab");
+        assert_eq!(clip(four, 5), "ab");
+        assert_eq!(clip(four, 6), four);
+    }
+
+    #[test]
+    fn int378_cut1_clip_never_panics_at_any_count() {
+        let text = "a\u{e9}\u{2603}\u{1f600}z";
+        for max in 0..=text.len() + 2 {
+            let cut = clip(text, max);
+            assert!(
+                cut.len() <= max && text.starts_with(cut),
+                "max {max}: {cut:?}"
+            );
+        }
     }
 }

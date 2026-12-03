@@ -1014,7 +1014,7 @@ pub fn advise(ctx: &AppContext, planned_decision: Option<&str>) -> CoreResult<()
                 _ => outcome.dimmed().to_string(),
             };
             let short_desc = if desc.len() > 40 {
-                format!("{}...", &desc[..40])
+                format!("{}...", crate::domains::clip(desc, 40))
             } else {
                 desc.clone()
             };
@@ -1409,7 +1409,7 @@ pub fn story(ctx: &AppContext) -> CoreResult<()> {
                 _ => "○",
             };
             let short = if desc.len() > 45 {
-                format!("{}...", &desc[..45])
+                format!("{}...", crate::domains::clip(desc, 45))
             } else {
                 desc.clone()
             };
