@@ -110,16 +110,20 @@ fn gather_snapshot_data(ctx: &AppContext) -> SnapshotData {
         .unwrap_or(95);
 
     // Decisions
-    let decisions: Vec<(String, String)> = {
-        let mut stmt = ctx
-            .runtime
-            .db
-            .prepare("SELECT description, outcome FROM decisions ORDER BY timestamp DESC LIMIT 10")
-            .unwrap();
-        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map(|rows| rows.filter_map(|r| r.ok()).collect())
-            .unwrap_or_default()
-    };
+    let decisions: Vec<(String, String)> =
+        {
+            // INT-378: a database that never held a decision has no decisions table. That is no
+            // decisions recorded, not a panic.
+            match ctx.runtime.db.prepare(
+                "SELECT description, outcome FROM decisions ORDER BY timestamp DESC LIMIT 10",
+            ) {
+                Ok(mut stmt) => stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map(|rows| rows.filter_map(|r| r.ok()).collect())
+                    .unwrap_or_default(),
+                Err(_) => Vec::new(),
+            }
+        };
 
     // Intent counts
     let intents_complete = zero_core::ledger::completed_ids().len();
@@ -137,14 +141,17 @@ fn gather_snapshot_data(ctx: &AppContext) -> SnapshotData {
 
     // Recent events
     let recent_events: Vec<(String, String)> = {
-        let mut stmt = ctx
+        match ctx
             .runtime
             .db
             .prepare("SELECT domain, action FROM events ORDER BY timestamp DESC LIMIT 10")
-            .unwrap();
-        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map(|rows| rows.filter_map(|r| r.ok()).collect())
-            .unwrap_or_default()
+        {
+            Ok(mut stmt) => stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map(|rows| rows.filter_map(|r| r.ok()).collect())
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
     };
 
     // Git remote
