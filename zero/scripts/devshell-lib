@@ -158,3 +158,28 @@ layers_read() {
     if [ -d "$root/upper-pacman" ]; then printf 'pacman\t/var/lib/pacman\t%s\n' "$DEVSHELL_LOWER/var/lib/pacman"; fi
     printf 'home\t%s\t%s\n' "$HOME" "$HOME"
 }
+
+# The account home from the password file. Never from HOME.
+account_home() {
+    getent passwd "$(id -u)" | cut -d: -f6
+}
+
+# Exit 1 when HOME is not the account home, unless the opt-in is set.
+# Sets DEVSHELL_FOREIGN=1 when that opt-in lets a different HOME through.
+# Creates nothing.
+refuse_foreign_home() {
+    DEVSHELL_FOREIGN=0
+    local raw canon_home canon_account
+    raw="$(account_home)"
+    canon_home="$(readlink -f "${HOME}")"
+    canon_account="$(readlink -f "$raw")"
+    if [ "$canon_home" = "$canon_account" ]; then
+        return 0
+    fi
+    if [ "${DEVSHELL_ALLOW_FOREIGN_HOME:-}" = "1" ]; then
+        DEVSHELL_FOREIGN=1
+        return 0
+    fi
+    echo "devshell REFUSES -- HOME is ${HOME} but the account home is ${raw}; the sandbox can only hide the account home it knows. Set DEVSHELL_ALLOW_FOREIGN_HOME=1 to run anyway (the account home stays visible)." >&2
+    exit 1
+}

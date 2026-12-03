@@ -17,6 +17,10 @@ set -euo pipefail
 # The facts every devshell script shares -- ONE definition, INT-257.
 source "$(dirname "$(readlink -f "$0")")/devshell-lib"
 
+# A HOME that is not the account home is refused before any directory is created,
+# including before --where. DEVSHELL_ALLOW_FOREIGN_HOME=1 is the only way through.
+refuse_foreign_home
+
 # --where prints where sessions live -- the ONE definition, asked of devshell itself by anything
 # that needs it (nsh-test), so no second copy of the path can drift.
 if [ "${1:-}" = "--where" ]; then
@@ -199,7 +203,11 @@ fi
 
 echo "  devshell $SESSION"
 echo "  upper: $ROOT"
-echo "  laws:  fs=overlay pid=isolated net=none uid=0 host=devshell env=declared usr=$USR_MODE base=ro home=$HOME_MODE"
+home_shown="$HOME_MODE"
+if [ "${DEVSHELL_FOREIGN:-0}" = "1" ]; then
+    home_shown="NOT-THE-ACCOUNT-HOME"
+fi
+echo "  laws:  fs=overlay pid=isolated net=none uid=0 host=devshell env=declared usr=$USR_MODE base=ro home=$home_shown"
 echo ""
 
 # RE-ENTERING A SESSION waits briefly first. Its uppers may still be held by the mounts of the
