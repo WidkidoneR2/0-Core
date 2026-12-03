@@ -1293,21 +1293,9 @@ mod health_class_tests {
         ),
         (
             "engine:domains/reaction/mod.rs",
-            r#".unwrap_or(95)"#,
-            1,
-            "F-0072",
-        ),
-        (
-            "engine:domains/reaction/mod.rs",
             r#".unwrap_or(95))"#,
             1,
             "F-0076",
-        ),
-        (
-            "engine:domains/reaction/mod.rs",
-            r#".unwrap_or_else(|_| "95".to_string())"#,
-            1,
-            "F-0072",
         ),
         (
             "engine:domains/tradeoffs/mod.rs",

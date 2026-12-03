@@ -384,13 +384,29 @@ fn goal_context_for(rule_id: &str, goals: &[GoalContext]) -> Option<String> {
     goals.first().map(|g| format!("{} — {}", g.id, g.title))
 }
 
-fn current_health(_ctx: &AppContext) -> u32 {
-    std::fs::read_to_string(zero_core::paths::health_cache())
-        .unwrap_or_else(|_| "95".to_string())
-        .trim()
-        .trim_end_matches('%')
-        .parse()
-        .unwrap_or(95)
+/// INT-379. The health the doctor measured, or None when it never ran. health.txt was read here
+/// before and nothing writes it, so every gate below saw 95 on every machine.
+fn current_health(_ctx: &AppContext) -> Option<u32> {
+    zero_core::paths::read_health().map(u32::from)
+}
+
+fn health_text(health: Option<u32>) -> String {
+    match health {
+        Some(h) => format!("{h}%"),
+        None => "not measured".to_string(),
+    }
+}
+
+/// Whether the boundary of a rule class is open. Stability rules always fire. The other classes
+/// need a measured health: with no doctor run on record their gates stay closed, because nothing
+/// shows that the machine is healthy enough for them.
+fn rule_allowed(class: Option<&RuleClass>, health: Option<u32>) -> bool {
+    match class {
+        Some(RuleClass::Stability) => true,
+        Some(RuleClass::Maintenance) => health.is_some_and(|h| h >= 80),
+        Some(RuleClass::Expansion) => health.is_some_and(|h| h >= 95),
+        None => health.is_some_and(|h| h >= 80),
+    }
 }
 
 fn evaluate_all(ctx: &AppContext) -> Vec<Reaction> {
@@ -412,12 +428,7 @@ fn evaluate_all(ctx: &AppContext) -> Vec<Reaction> {
         if let Some(mut reaction) = eval(ctx) {
             // Boundary gate — Rule 3
             let rule = all_rules.iter().find(|r| r.id == reaction.rule_id.as_str());
-            let allowed = match rule.map(|r| &r.class) {
-                Some(RuleClass::Stability) => true,           // always fires
-                Some(RuleClass::Maintenance) => health >= 80, // needs basic health
-                Some(RuleClass::Expansion) => health >= 95,   // only when healthy
-                None => health >= 80,
-            };
+            let allowed = rule_allowed(rule.map(|r| &r.class), health);
             if !allowed {
                 continue;
             }
@@ -640,27 +651,25 @@ pub fn bounds(ctx: &AppContext) -> CoreResult<()> {
     println!("{}", "━".repeat(52).dimmed());
     println!();
 
-    let gate_status = |threshold: u32, _label: &str| {
-        if health >= threshold {
-            format!("✅ OPEN  (health {}% ≥ {}%)", health, threshold)
-                .green()
-                .to_string()
-        } else {
-            format!("🔒 CLOSED (health {}% < {}%)", health, threshold)
-                .yellow()
-                .to_string()
-        }
+    let gate_status = |threshold: u32, _label: &str| match health {
+        Some(h) if h >= threshold => format!("✅ OPEN  (health {}% ≥ {}%)", h, threshold)
+            .green()
+            .to_string(),
+        Some(h) => format!("🔒 CLOSED (health {}% < {}%)", h, threshold)
+            .yellow()
+            .to_string(),
+        None if threshold == 0 => "✅ OPEN  (needs no health)".green().to_string(),
+        None => "🔒 CLOSED (health not measured)".yellow().to_string(),
     };
 
     println!(
-        "  {} Current health: {}%",
+        "  {} Current health: {}",
         "📊".normal(),
-        if health >= 95 {
-            health.to_string().bright_green()
-        } else if health >= 80 {
-            health.to_string().yellow()
-        } else {
-            health.to_string().bright_red()
+        match health {
+            Some(h) if h >= 95 => health_text(health).bright_green(),
+            Some(h) if h >= 80 => health_text(health).yellow(),
+            Some(_) => health_text(health).bright_red(),
+            None => health_text(health).dimmed(),
         }
     );
     println!();
@@ -720,18 +729,14 @@ pub fn audit(ctx: &AppContext) -> CoreResult<()> {
     println!("{}", "Reaction Audit".cyan().bold());
     println!("{}", "━".repeat(52).dimmed());
     println!();
-    println!("  Health: {}%  Goals: {}", health, goals.len());
+    println!("  Health: {}  Goals: {}", health_text(health), goals.len());
     println!();
 
     for rule in &all_rules {
         let toml = toml_overrides.iter().find(|r| r.id == rule.id);
         let enabled = toml.and_then(|t| t.enabled).unwrap_or(true);
 
-        let boundary_ok = match &rule.class {
-            RuleClass::Stability => true,
-            RuleClass::Maintenance => health >= 80,
-            RuleClass::Expansion => health >= 95,
-        };
+        let boundary_ok = rule_allowed(Some(&rule.class), health);
 
         let cooldown_s = toml
             .and_then(|t| t.cooldown_m)
@@ -1416,5 +1421,34 @@ mod int379_tests {
         }
         let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
         audit(&ctx).unwrap();
+    }
+}
+
+/// INT-379. The boundary of each rule class, with and without a measured health.
+#[cfg(test)]
+mod int379_gate_tests {
+    use super::*;
+
+    #[test]
+    fn int379_reaction_stability_rules_fire_whatever_the_health() {
+        for h in [None, Some(0), Some(50), Some(100)] {
+            assert!(rule_allowed(Some(&RuleClass::Stability), h), "{h:?}");
+        }
+    }
+
+    #[test]
+    fn int379_reaction_gates_that_need_health_stay_closed_when_not_measured() {
+        assert!(!rule_allowed(Some(&RuleClass::Maintenance), None));
+        assert!(!rule_allowed(Some(&RuleClass::Expansion), None));
+        assert!(!rule_allowed(None, None));
+    }
+
+    #[test]
+    fn int379_reaction_gates_open_at_their_thresholds() {
+        assert!(!rule_allowed(Some(&RuleClass::Maintenance), Some(79)));
+        assert!(rule_allowed(Some(&RuleClass::Maintenance), Some(80)));
+        assert!(!rule_allowed(Some(&RuleClass::Expansion), Some(94)));
+        assert!(rule_allowed(Some(&RuleClass::Expansion), Some(95)));
+        assert!(rule_allowed(None, Some(80)));
     }
 }
