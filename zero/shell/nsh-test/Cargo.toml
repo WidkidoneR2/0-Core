@@ -6,7 +6,10 @@ license = "MIT"
 description = "nsh permanent regression suite -- INT-202"
 
 [dependencies]
-zero-core = { path = "../../tools/zero-core" }
+# INT-383: main.rs reads the tool registry (zero_core::registry), which zero-core builds only with
+# this feature. Without it the crate built only when another member, novashell, switched the feature
+# on for the whole workspace build, and `cargo build -p nsh-test` alone failed.
+zero-core = { path = "../../tools/zero-core", features = ["registry"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 colored = "2"
 chrono = "0.4"
