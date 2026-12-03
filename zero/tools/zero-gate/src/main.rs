@@ -337,13 +337,6 @@ fn gate_gitleaks(root: &Path, staged: &[String]) -> Verdict {
     }
 }
 
-/// Format, then RE-STAGE what was formatted.
-///
-/// ⭐ THE RE-STAGE IS THE WHOLE FEATURE (INT-184). A formatter that rewrites a staged file and then
-/// fails the commit makes the author run the same command twice for no reason. Formatting is not a
-/// judgement -- there is nothing for a human to decide -- so it fixes and stages, and only a
-/// formatter that CANNOT RUN is reported.
-
 /// INT-382. git diff --quiet: 0 means the worktree matches the index for this path.
 fn has_unstaged_changes(root: &Path, rel: &str) -> Result<bool, String> {
     let status = Command::new("git")
@@ -358,6 +351,14 @@ fn has_unstaged_changes(root: &Path, rel: &str) -> Result<bool, String> {
     }
 }
 
+/// Format, then RE-STAGE what was formatted.
+///
+/// ⭐ THE RE-STAGE IS THE WHOLE FEATURE (INT-184). A formatter that rewrites a staged file and then
+/// fails the commit makes the author run the same command twice for no reason. Formatting is not a
+/// judgement -- there is nothing for a human to decide -- so it fixes and stages, and only a
+/// formatter that CANNOT RUN is reported.
+///
+/// INT-382: a staged file with unstaged changes is refused, not re-staged.
 fn gate_rustfmt(root: &Path, staged: &[String]) -> Verdict {
     let rs: Vec<&String> = staged.iter().filter(|f| f.ends_with(".rs")).collect();
     if rs.is_empty() {
