@@ -143,7 +143,7 @@ fn log_conversation(db: &Connection, message: &str) {
         db,
         "friday",
         "chat_message",
-        &message[..message.len().min(200)],
+        zero_core::text::clip(message, 200),
         now,
         "friday-chat",
     );
@@ -271,7 +271,7 @@ fn friday_intent(db: &Connection) -> String {
         stmt.query_map(rusqlite::params![id], |r| r.get::<_, String>(0))
             .unwrap()
             .flatten()
-            .map(|m| format!("  · {}", &m[..m.len().min(60)]))
+            .map(|m| format!("  · {}", zero_core::text::clip(&m, 60)))
             .collect()
     };
     format!(
@@ -340,7 +340,7 @@ fn friday_facts(db: &Connection) -> String {
         .query_map([], |r| r.get::<_, String>(0))
         .unwrap()
         .flatten()
-        .map(|s| format!("  · {}", &s[..s.len().min(80)]))
+        .map(|s| format!("  · {}", zero_core::text::clip(&s, 80)))
         .collect();
     if rows.is_empty() {
         "No facts in friday_knowledge yet.".to_string()
@@ -395,7 +395,7 @@ fn friday_recall(db: &Connection, term: &str) -> String {
         stmt.query_map(rusqlite::params![pattern], |r| r.get::<_, String>(0))
             .unwrap()
             .flatten()
-            .map(|s| format!("  [knowledge] {}", &s[..s.len().min(80)]))
+            .map(|s| format!("  [knowledge] {}", zero_core::text::clip(&s, 80)))
             .collect()
     };
     let commits: Vec<String> = {
@@ -475,7 +475,7 @@ fn friday_natural(db: &Connection, input: &str) -> String {
         stmt.query_map(rusqlite::params![pattern], |r| r.get::<_, String>(0))
             .unwrap()
             .flatten()
-            .map(|s| format!("  · {}", &s[..s.len().min(100)]))
+            .map(|s| format!("  · {}", zero_core::text::clip(&s, 100)))
             .collect()
     };
     if facts.is_empty() {

@@ -220,7 +220,7 @@ impl App {
         self.col_offset = 0;
         self.status_msg = format!(
             "Query: {} ({} rows)",
-            &q[..q.len().min(40)],
+            zero_core::text::clip(&q, 40),
             self.filtered_rows.len()
         );
         self.query_input.clear();
@@ -287,17 +287,25 @@ fn get_tables(db: &Connection) -> Vec<(String, i64)> {
         .into_iter()
         .map(|name| {
             let count: i64 = db
-                .query_row(&format!("SELECT COUNT(*) FROM \"{}\"", name), [], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {}", quote_ident(&name)),
+                    [],
+                    |r| r.get(0),
+                )
                 .unwrap_or(0);
             (name, count)
         })
         .collect()
 }
 
+/// INT-380. A table name as an SQL identifier: in double quotes, a quote inside it doubled, so a
+/// name with a quote in it cannot end the name and run the rest as SQL.
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
 fn query_table(db: &Connection, name: &str, limit: usize) -> (Vec<String>, Vec<Vec<String>>) {
-    let sql = format!("SELECT * FROM \"{}\" LIMIT {}", name, limit);
+    let sql = format!("SELECT * FROM {} LIMIT {}", quote_ident(name), limit);
     run_sql(db, &sql)
 }
 
@@ -423,7 +431,7 @@ fn draw_table_list(f: &mut ratatui::Frame, app: &mut App, area: Rect) {
             };
             ListItem::new(Line::from(vec![
                 Span::raw(format!("{} ", icon)),
-                Span::styled(format!("{:<18}", &name[..name.len().min(18)]), style),
+                Span::styled(format!("{:<18}", zero_core::text::clip(&name, 18)), style),
                 Span::styled(format!(" {:>4}", count), Style::default().fg(AMBER)),
                 if !key.is_empty() {
                     Span::styled(format!(" {}", key), Style::default().fg(DIM))
@@ -509,7 +517,7 @@ fn draw_data_panel(f: &mut ratatui::Frame, app: &mut App, area: Rect) {
                         .get(ci)
                         .map(|s| {
                             if s.len() > 40 {
-                                format!("{}…", &s[..39])
+                                format!("{}…", zero_core::text::clip(s, 39))
                             } else {
                                 s.clone()
                             }
@@ -834,12 +842,13 @@ fn main() -> anyhow::Result<()> {
                     // Yank / export
                     KeyCode::Char('y') => {
                         if let Some(val) = app.yank_cell() {
-                            app.status_msg = format!("Yanked: {}", &val[..val.len().min(60)]);
+                            app.status_msg = format!("Yanked: {}", zero_core::text::clip(&val, 60));
                         }
                     }
                     KeyCode::Char('Y') => {
                         if let Some(val) = app.yank_row() {
-                            app.status_msg = format!("Yanked row: {}", &val[..val.len().min(60)]);
+                            app.status_msg =
+                                format!("Yanked row: {}", zero_core::text::clip(&val, 60));
                         }
                     }
                     KeyCode::Char('x') => match app.export_csv() {
@@ -876,4 +885,48 @@ fn main() -> anyhow::Result<()> {
     )?;
     terminal.show_cursor()?;
     Ok(())
+}
+
+/// INT-380. A table name with a quote in it is quoted as an identifier, not pasted between quotes.
+#[cfg(test)]
+mod int380_tests {
+    use super::*;
+
+    #[test]
+    fn int380_quote_ident_doubles_a_quote() {
+        assert_eq!(quote_ident("events"), "\"events\"");
+        assert_eq!(quote_ident("we\"ird"), "\"we\"\"ird\"");
+    }
+
+    #[test]
+    fn int380_a_table_whose_name_has_a_quote_is_listed_and_read() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE \"we\"\"ird\" (x TEXT); INSERT INTO \"we\"\"ird\" VALUES ('v');",
+        )
+        .unwrap();
+        let tables = get_tables(&db);
+        assert_eq!(
+            tables,
+            vec![("we\"ird".to_string(), 1)],
+            "the count is read"
+        );
+        let (headers, rows) = query_table(&db, "we\"ird", 10);
+        assert_eq!(headers, vec!["x".to_string()]);
+        assert_eq!(rows, vec![vec!["v".to_string()]]);
+    }
+
+    /// A guard: an ordinary table is listed and read as before.
+    #[test]
+    fn int380_an_ordinary_table_is_listed_and_read_as_before() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE t (a TEXT, b INTEGER); INSERT INTO t VALUES ('x', 1), ('y', 2);",
+        )
+        .unwrap();
+        assert_eq!(get_tables(&db), vec![("t".to_string(), 2)]);
+        let (headers, rows) = query_table(&db, "t", 1);
+        assert_eq!(headers, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(rows.len(), 1);
+    }
 }
