@@ -76,8 +76,8 @@ NSH_CONFIG = "/tmp/devbox-{session}/config.nsh"
 
 [[policy]]
 name = "hardened"
-description = "Requires what it claims -- refuses rather than degrading"
+description = "Requires seccomp and network isolation -- refuses rather than degrading"
 allow_net = false
 allow_fs_write = true
 allow_env = ["PATH", "TERM"]
-require = ["seccomp"]
+require = ["seccomp", "net"]
