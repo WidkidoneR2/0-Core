@@ -37,6 +37,10 @@ pub fn graph(ctx: &AppContext) -> CoreResult<()> {
 
     let mut domains: Vec<String> = domain_map.keys().cloned().collect();
     domains.sort();
+    // INT-379: the tools of a domain came out of a HashMap, in a different order on every run.
+    for tools in domain_map.values_mut() {
+        tools.sort();
+    }
 
     for domain in &domains {
         let tools = &domain_map[domain];
@@ -137,7 +141,9 @@ pub fn risk(ctx: &AppContext) -> CoreResult<()> {
         })
         .collect();
 
-    risk_list.sort_by_key(|a| std::cmp::Reverse(a.1));
+    // INT-379: most used first, and by name among equal counts. The list came out of a HashMap,
+    // so equal counts were in a different order on every run.
+    risk_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     println!(
         "  │  {} High-coupling dependencies (used by 2+ tools):",
