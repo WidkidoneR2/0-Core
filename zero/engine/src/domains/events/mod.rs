@@ -33,10 +33,11 @@ fn query_events(
     where_clause: &str,
     domain_filter: Option<&str>,
 ) -> CoreResult<()> {
-    let sql = if let Some(d) = domain_filter {
+    // INT-378: the domain is typed by a person. It is bound as ?1, never pasted into the text.
+    let sql = if domain_filter.is_some() {
         format!(
-            "SELECT domain, action, payload, timestamp FROM events WHERE {} AND domain = '{}' ORDER BY timestamp DESC LIMIT 100",
-            where_clause, d
+            "SELECT domain, action, payload, timestamp FROM events WHERE {} AND domain = ?1 ORDER BY timestamp DESC LIMIT 100",
+            where_clause
         )
     } else {
         format!(
@@ -48,7 +49,7 @@ fn query_events(
     let mut stmt = ctx.runtime.db.prepare(&sql)?;
     let mut count = 0;
 
-    let rows = stmt.query_map([], |row| {
+    let rows = stmt.query_map(rusqlite::params_from_iter(domain_filter), |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,

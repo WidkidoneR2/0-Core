@@ -399,12 +399,12 @@ pub fn patterns(ctx: &AppContext, domain: Option<&str>) -> CoreResult<()> {
     ensure_tables(ctx)?;
     let db = &ctx.runtime.db;
     let rows: Vec<(String, String, String, f64, i64)> = {
-        let mut s = if let Some(d) = domain {
-            db.prepare(&format!(
+        // INT-378: the domain is typed by a person. It is bound as ?1, never pasted into the text.
+        let mut s = if domain.is_some() {
+            db.prepare(
                 "SELECT id, domain, description, confidence, occurrence_count
-                 FROM knowledge_entries WHERE domain = '{}' ORDER BY confidence DESC",
-                d
-            ))?
+                 FROM knowledge_entries WHERE domain = ?1 ORDER BY confidence DESC",
+            )?
         } else {
             db.prepare(
                 "SELECT id, domain, description, confidence, occurrence_count
@@ -412,7 +412,7 @@ pub fn patterns(ctx: &AppContext, domain: Option<&str>) -> CoreResult<()> {
             )?
         };
         let x: Vec<(String, String, String, f64, i64)> = s
-            .query_map([], |r| {
+            .query_map(rusqlite::params_from_iter(domain), |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
