@@ -98,13 +98,27 @@ pub fn status(ctx: &AppContext) -> CoreResult<()> {
         "status",
         "core git status",
         "ok",
-        Some(&format!(
-            r#"{{"branch":"{}","modified":{},"staged":{},"risk":{}}}"#,
-            branch, modified, staged, risk
-        )),
+        Some(&status_payload(&branch, modified, staged, risk)),
     );
 
     Ok(())
+}
+
+/// INT-380. The event of `core git status`. A branch name can hold a quote or a backslash, so it
+/// is made with `json_text`; the three numbers are numbers.
+pub(crate) fn status_payload(
+    branch: &str,
+    modified: impl std::fmt::Display,
+    staged: impl std::fmt::Display,
+    risk: impl std::fmt::Display,
+) -> String {
+    format!(
+        r#"{{"branch":{},"modified":{},"staged":{},"risk":{}}}"#,
+        crate::runtime::json_text(branch),
+        modified,
+        staged,
+        risk
+    )
 }
 
 pub fn risk(_ctx: &AppContext) -> CoreResult<()> {
@@ -295,5 +309,28 @@ fn risk_label(risk: usize) -> &'static str {
         "🟠"
     } else {
         "🔴"
+    }
+}
+
+/// INT-380: the git status event is JSON for any branch name.
+#[cfg(test)]
+mod int380_payload_tests {
+    use super::status_payload;
+
+    #[test]
+    fn int380_a_branch_with_a_quote_or_a_backslash_is_json() {
+        let v: serde_json::Value = serde_json::from_str(&status_payload("fix/\"q\"\\z", 2, 1, 15))
+            .expect("the payload is JSON");
+        assert_eq!(v["branch"], "fix/\"q\"\\z");
+        assert_eq!(v["modified"], 2);
+        assert_eq!(v["risk"], 15);
+    }
+
+    #[test]
+    fn int380_a_plain_branch_is_written_as_before() {
+        assert_eq!(
+            status_payload("main", 0, 3, 5),
+            r#"{"branch":"main","modified":0,"staged":3,"risk":5}"#
+        );
     }
 }

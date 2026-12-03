@@ -210,14 +210,19 @@ fn full_narrative(ctx: &AppContext, since: Option<&str>) -> CoreResult<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let payload = format!(
-        r#"{{"actor":"core","result":"ok","detail":{{"command":"narrative","since":"{}"}}}}"#,
-        since.unwrap_or("beginning")
-    );
+    let payload = run_payload(since);
     crate::domains::events::record(&ctx.runtime.db, "narrative", "run", &payload, ts).ok();
     crate::runtime::write_event_log("narrative", "run", &payload, ts);
 
     Ok(())
+}
+
+/// INT-380. The event of `core narrative`. `--since` is typed, so it is made with `json_text`.
+pub(crate) fn run_payload(since: Option<&str>) -> String {
+    format!(
+        r#"{{"actor":"core","result":"ok","detail":{{"command":"narrative","since":{}}}}}"#,
+        crate::runtime::json_text(since.unwrap_or("beginning"))
+    )
 }
 
 fn intent_narrative(ctx: &AppContext, intent_id: &str) -> CoreResult<()> {
@@ -311,4 +316,29 @@ fn intent_narrative(ctx: &AppContext, intent_id: &str) -> CoreResult<()> {
     );
     println!();
     Ok(())
+}
+
+/// INT-380: the narrative event is JSON for any `--since` text.
+#[cfg(test)]
+mod int380_payload_tests {
+    use super::run_payload;
+
+    #[test]
+    fn int380_a_since_with_a_quote_is_json() {
+        let v: serde_json::Value = serde_json::from_str(&run_payload(Some("2026-01\"-01\\")))
+            .expect("the payload is JSON");
+        assert_eq!(v["detail"]["since"], "2026-01\"-01\\");
+    }
+
+    #[test]
+    fn int380_no_since_and_a_plain_since_are_written_as_before() {
+        assert_eq!(
+            run_payload(None),
+            r#"{"actor":"core","result":"ok","detail":{"command":"narrative","since":"beginning"}}"#
+        );
+        assert_eq!(
+            run_payload(Some("2026-01-01")),
+            r#"{"actor":"core","result":"ok","detail":{"command":"narrative","since":"2026-01-01"}}"#
+        );
+    }
 }

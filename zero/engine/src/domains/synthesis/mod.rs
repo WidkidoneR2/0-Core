@@ -132,11 +132,7 @@ pub fn synthesize_now(ctx: &AppContext) -> CoreResult<SynthesisResult> {
         params![now, health, alignment, active_intent, session_commits, top_pattern, brief, confidence, contradiction_str],
     );
     // 10. Emit to events_v2
-    let payload = format!(
-        r#"{{"brief":"{}","confidence":{:.2}}}"#,
-        brief.replace('"', "'"),
-        confidence
-    );
+    let payload = brief_payload(&brief, confidence);
     let _ = crate::domains::events::signal::emit(
         db,
         "synthesis",
@@ -168,6 +164,16 @@ pub struct SynthesisResult {
     pub confidence: f64,
     pub contradictions: Vec<String>,
 }
+/// INT-380. The event of a synthesis. The brief is prose and holds quotes; it was written with its
+/// double quotes swapped for single ones, which still broke on a backslash or a line break.
+pub(crate) fn brief_payload(brief: &str, confidence: f64) -> String {
+    format!(
+        r#"{{"brief":{},"confidence":{:.2}}}"#,
+        crate::runtime::json_text(brief),
+        confidence
+    )
+}
+
 fn generate_brief(
     health: Option<u32>,
     alignment: f64,
@@ -356,4 +362,27 @@ pub fn cmd_history(ctx: &AppContext) -> CoreResult<()> {
     }
     println!();
     Ok(())
+}
+
+/// INT-380: the synthesis event is JSON for any brief.
+#[cfg(test)]
+mod int380_payload_tests {
+    use super::brief_payload;
+
+    #[test]
+    fn int380_a_brief_with_quotes_a_backslash_and_a_line_break_is_json() {
+        let brief = "Say \"hi\" to C:\\x\nthen go";
+        let v: serde_json::Value =
+            serde_json::from_str(&brief_payload(brief, 0.7)).expect("the payload is JSON");
+        assert_eq!(v["brief"], brief);
+        assert_eq!(v["confidence"], 0.7);
+    }
+
+    #[test]
+    fn int380_a_plain_brief_is_written_as_before() {
+        assert_eq!(
+            brief_payload("All quiet", 0.8),
+            r#"{"brief":"All quiet","confidence":0.80}"#
+        );
+    }
 }

@@ -149,15 +149,7 @@ pub fn record(
         "failed" => 0.3,
         _ => 0.0,
     };
-    let payload = format!(
-        r#"{{"tool":"{}","version":"{}","outcome":"{}","health":{}}}"#,
-        tool,
-        version,
-        outcome,
-        health
-            .map(|h| h.to_string())
-            .unwrap_or_else(|| "null".to_string())
-    );
+    let payload = deploy_payload(tool, version, outcome, health);
     let _ = db.execute(
         "INSERT INTO engine_signals (source, signal_type, payload, weight, created_at) VALUES ('deploy', 'deploy', ?1, ?2, ?3)",
         rusqlite::params![payload, weight, now],
@@ -195,6 +187,26 @@ pub fn record(
 /// THREE STATES, NOT TWO. `rollback` has been written by core deploy rollback since before this
 /// was measured, and `retired` joined it in 2026-09. Both are DECISIONS. Rendering them as
 /// failures is the same error the doctor made before INT-148 gave Unknown its own mark.
+/// INT-380. The signal and the event of a recorded deploy. The tool, the version and the outcome
+/// are typed (`core deploy record`), so each is made with `json_text`; the health is a number or
+/// null.
+pub(crate) fn deploy_payload(
+    tool: &str,
+    version: &str,
+    outcome: &str,
+    health: Option<i64>,
+) -> String {
+    format!(
+        r#"{{"tool":{},"version":{},"outcome":{},"health":{}}}"#,
+        crate::runtime::json_text(tool),
+        crate::runtime::json_text(version),
+        crate::runtime::json_text(outcome),
+        health
+            .map(|h| h.to_string())
+            .unwrap_or_else(|| "null".to_string())
+    )
+}
+
 fn outcome_icon(outcome: &str) -> &'static str {
     match outcome {
         "success" => "✅",
@@ -452,5 +464,34 @@ fn tool_dependencies(tool: &str) -> Vec<&'static str> {
         "core" => vec!["all tools using core commands"],
         "zero-git" => vec!["zg alias", "cistart/cicomplete hooks"],
         _ => vec![],
+    }
+}
+
+/// INT-380: the deploy payload is JSON for any typed text.
+#[cfg(test)]
+mod int380_payload_tests {
+    use super::deploy_payload;
+
+    #[test]
+    fn int380_a_tool_and_a_version_with_quotes_are_json() {
+        let v: serde_json::Value =
+            serde_json::from_str(&deploy_payload("my\"tool", "1.0\\x\n2", "ok\"", Some(90)))
+                .expect("the payload is JSON");
+        assert_eq!(v["tool"], "my\"tool");
+        assert_eq!(v["version"], "1.0\\x\n2");
+        assert_eq!(v["outcome"], "ok\"");
+        assert_eq!(v["health"], 90);
+    }
+
+    #[test]
+    fn int380_a_plain_deploy_is_written_as_before() {
+        assert_eq!(
+            deploy_payload("core", "5.9.0", "success", None),
+            r#"{"tool":"core","version":"5.9.0","outcome":"success","health":null}"#
+        );
+        assert_eq!(
+            deploy_payload("core", "5.9.0", "failed", Some(80)),
+            r#"{"tool":"core","version":"5.9.0","outcome":"failed","health":80}"#
+        );
     }
 }

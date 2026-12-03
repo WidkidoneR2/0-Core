@@ -334,10 +334,7 @@ pub fn run(ctx: &AppContext) -> CoreResult<Vec<CheckResult>> {
             ctx,
             "doctor",
             "health_check_failed",
-            &format!(
-                r#"{{"check_id":"{}","check_name":"{}","message":"{}"}}"#,
-                check.id, check.name, check.message
-            ),
+            &failed_check_payload(check),
             "core",
             None,
         );
@@ -1980,6 +1977,55 @@ fn from_engine() -> Vec<CheckResult> {
         });
     }
     out
+}
+
+/// INT-380. The event of a failed check. The id, the name and the message come from a probe, and
+/// a message can hold a quote, a backslash or a line break, so each is made with `json_text`.
+pub(crate) fn failed_check_payload(check: &CheckResult) -> String {
+    format!(
+        r#"{{"check_id":{},"check_name":{},"message":{}}}"#,
+        crate::runtime::json_text(&check.id),
+        crate::runtime::json_text(&check.name),
+        crate::runtime::json_text(&check.message)
+    )
+}
+
+/// INT-380: the failed-check event is JSON for any message text.
+#[cfg(test)]
+mod int380_payload_tests {
+    use super::{failed_check_payload, CheckResult, Status, Tier};
+
+    fn check(id: &str, name: &str, message: &str) -> CheckResult {
+        CheckResult {
+            section: "System".to_string(),
+            id: id.to_string(),
+            name: name.to_string(),
+            status: Status::Fail,
+            tier: Tier::System,
+            message: message.to_string(),
+            fix: None,
+        }
+    }
+
+    #[test]
+    fn int380_a_failed_check_with_a_quote_or_a_line_break_is_json() {
+        let msg = "can't read \"a\\b\"\nsecond line";
+        let c = check("x\"y", "name \\ here", msg);
+        let v: serde_json::Value =
+            serde_json::from_str(&failed_check_payload(&c)).expect("the payload is JSON");
+        assert_eq!(v["message"], msg);
+        assert_eq!(v["check_id"], "x\"y");
+        assert_eq!(v["check_name"], "name \\ here");
+    }
+
+    #[test]
+    fn int380_a_failed_check_with_plain_text_is_written_as_before() {
+        let c = check("disk", "Disk space", "only 3 GB left");
+        assert_eq!(
+            failed_check_payload(&c),
+            r#"{"check_id":"disk","check_name":"Disk space","message":"only 3 GB left"}"#
+        );
+    }
 }
 
 /// INT-376: what `core doctor run` exits with, decided from the checks alone.

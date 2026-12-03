@@ -1026,6 +1026,15 @@ pub fn advise(ctx: &AppContext) -> CoreResult<()> {
     Ok(())
 }
 
+/// INT-380. The event of `core security simulate <patch>`. The patch is typed, so it is made with
+/// `json_text`.
+pub(crate) fn simulate_payload(patch: &str) -> String {
+    format!(
+        r#"{{"actor":"core","result":"ok","detail":{{"patch":{},"command":"security.simulate"}}}}"#,
+        crate::runtime::json_text(patch)
+    )
+}
+
 pub fn simulate(ctx: &AppContext, patch: &str) -> CoreResult<()> {
     ctx.capabilities.require(
         "security",
@@ -1143,12 +1152,31 @@ pub fn simulate(ctx: &AppContext, patch: &str) -> CoreResult<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let payload = format!(
-        r#"{{"actor":"core","result":"ok","detail":{{"patch":"{}","command":"security.simulate"}}}}"#,
-        patch
-    );
+    let payload = simulate_payload(patch);
     crate::domains::events::record(&ctx.runtime.db, "security", "simulate", &payload, ts).ok();
     crate::runtime::write_event_log("security", "simulate", &payload, ts);
 
     Ok(())
+}
+
+/// INT-380: the simulate event is JSON for any patch text.
+#[cfg(test)]
+mod int380_payload_tests {
+    use super::simulate_payload;
+
+    #[test]
+    fn int380_a_patch_with_a_quote_or_a_backslash_is_json() {
+        let v: serde_json::Value =
+            serde_json::from_str(&simulate_payload("p\"q\\r\ns")).expect("the payload is JSON");
+        assert_eq!(v["detail"]["patch"], "p\"q\\r\ns");
+        assert_eq!(v["detail"]["command"], "security.simulate");
+    }
+
+    #[test]
+    fn int380_a_plain_patch_is_written_as_before() {
+        assert_eq!(
+            simulate_payload("CVE-1"),
+            r#"{"actor":"core","result":"ok","detail":{"patch":"CVE-1","command":"security.simulate"}}"#
+        );
+    }
 }
