@@ -8132,3 +8132,358 @@ mod int379_tests {
         assert_eq!(v["id"], "a\"b\\c");
     }
 }
+
+/// INT-386. Start names each declared finding. Close refuses an unsolved one, and a
+/// commit that names a finding with no Fixes: or Refs: trailer.
+#[cfg(test)]
+mod int386_findings_close_tests {
+    use super::complete_intent;
+    use super::validate_issues;
+    use super::BumpFlags;
+    use crate::app::context::AppContext;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    struct HoldEnv {
+        slots: Vec<(&'static str, Option<String>)>,
+    }
+
+    impl HoldEnv {
+        fn isolate(home: &Path) -> Self {
+            let keys = ["HOME", "ZERO_STATE_DIR", "ZERO_STATE_DB", "XDG_STATE_HOME"];
+            let slots = keys
+                .into_iter()
+                .map(|key| (key, std::env::var(key).ok()))
+                .collect();
+            let state = home.join("state");
+            std::fs::create_dir_all(&state).unwrap();
+            unsafe {
+                std::env::set_var("HOME", home);
+                std::env::set_var("ZERO_STATE_DIR", &state);
+                std::env::set_var("ZERO_STATE_DB", state.join("state.db"));
+                std::env::set_var("XDG_STATE_HOME", home.join("xdg"));
+            }
+            Self { slots }
+        }
+    }
+
+    impl Drop for HoldEnv {
+        fn drop(&mut self) {
+            for (key, prev) in &self.slots {
+                unsafe {
+                    match prev {
+                        Some(value) => std::env::set_var(key, value),
+                        None => std::env::remove_var(key),
+                    }
+                }
+            }
+        }
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let home = std::env::temp_dir().join(format!("int386-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo = home.join("0-core");
+        std::fs::create_dir_all(repo.join("zero/intents/open")).unwrap();
+        std::fs::create_dir_all(repo.join("zero/intents/findings")).unwrap();
+        std::fs::create_dir_all(repo.join("zero/tools")).unwrap();
+        std::fs::create_dir_all(repo.join("zero/shell")).unwrap();
+        std::fs::create_dir_all(repo.join("zero/engine")).unwrap();
+        std::fs::create_dir_all(repo.join("zero/registry")).unwrap();
+        std::fs::write(
+            repo.join("zero/engine/Cargo.toml"),
+            "[package]\nname = \"core\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("zero/registry/tools.toml"),
+            "[[tool]]\nname = \"core\"\nversion = \"0.0.0\"\ncrate = \"core\"\n",
+        )
+        .unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.email", "t@example.com"]);
+        git(&repo, &["config", "user.name", "test"]);
+        home
+    }
+
+    fn repo_of(home: &Path) -> PathBuf {
+        home.join("0-core")
+    }
+
+    fn git(repo: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn ctx(home: &Path) -> AppContext {
+        let repo = repo_of(home);
+        AppContext {
+            runtime: crate::runtime::Runtime {
+                root: repo.clone(),
+                logs: repo.join("logs"),
+                cache: repo.join("cache"),
+                snapshots: repo.join("snapshots"),
+                locks: repo.join("locks"),
+                db: rusqlite::Connection::open_in_memory().unwrap(),
+            },
+            capabilities: crate::capabilities::CapabilityContext::unprivileged(),
+            home: home.display().to_string(),
+            core_root: repo.display().to_string(),
+            source_root: repo.join("zero").display().to_string(),
+        }
+    }
+
+    fn write_intent(repo: &Path, name: &str, body: &str) {
+        let path = repo.join("zero/intents/open").join(name);
+        std::fs::write(&path, body).unwrap();
+    }
+
+    fn write_finding(repo: &Path, id: &str, severity: &str, what: &str) {
+        let body = format!(
+            "---\nid: {id}\nwhat: {what}\nat: a.rs:1\nfound_by: INT-386\nfound_on: 2026-12-04\nclosed_without_fix: no\nseverity: {severity}\n---\n"
+        );
+        std::fs::write(repo.join(format!("zero/intents/findings/{id}.md")), body).unwrap();
+    }
+
+    fn limits() -> &'static str {
+        "\
+## Limits
+- In scope: the header
+- Out of scope: the cases
+- How deep: one change
+- Stop and ask: a new law
+- Done means: the close knows the finding
+"
+    }
+
+    fn gates() -> &'static str {
+        "\
+## Success Criteria
+- [x] G1 the work
+      evidence: shown
+"
+    }
+
+    fn commit_intent(repo: &Path, rel: &str, message: &str) {
+        git(repo, &["add", rel]);
+        git(repo, &["commit", "-q", "-m", message]);
+    }
+
+    #[test]
+    fn int386_format3_names_a_fixes_value_that_is_not_an_id() {
+        let home = scratch("validate");
+        let repo = repo_of(&home);
+        write_intent(
+            &repo,
+            "901-fixes.md",
+            "---\nid: 901\ntitle: \"Fixes line\"\nstatus: planned\ndate: 2026-12-01\nformat: 3\nfixes: [F-0001, nope]\n---\n\n",
+        );
+        let _lock = crate::HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = HoldEnv::isolate(&home);
+        let (_count, issues, _notes) = validate_issues();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            issues.iter().any(|i| i.contains("901") && i.contains("nope")),
+            "a fixes value that is not F- and four digits is a validate issue naming the intent and the value: {issues:?}"
+        );
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.contains("F-0001") && i.contains("not")),
+            "F-0001 is a real id and must not be the issue: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn int386_cistart_prints_each_declared_finding() {
+        let src = include_str!("mod.rs");
+        let start = src.find("pub fn start(").expect("start");
+        let body = &src[start..];
+        let end = body[1..]
+            .find("\npub fn ")
+            .map(|i| i + 1)
+            .unwrap_or(body.len());
+        let body = &body[..end];
+        let banner = body.find("Intent Started").expect("the start banner");
+        let missing = body
+            .find("has no record")
+            .expect("cistart prints that a declared id has no record");
+        assert!(
+            banner < missing,
+            "the finding lines are printed after the intent has started"
+        );
+        assert!(
+            body.contains("read_records"),
+            "the lines are read through the one findings reader"
+        );
+        assert!(
+            body.contains("state_of"),
+            "the state is state_of, not a stored field"
+        );
+    }
+
+    #[test]
+    fn int386_close_refuses_an_unsolved_declared_finding() {
+        let home = scratch("unsolved");
+        let repo = repo_of(&home);
+        let body = format!(
+            "---\nid: 903\ntitle: \"Close\"\nstatus: in-progress\ndate: 2026-01-01\nformat: 3\nfixes: [F-0001]\n---\n\n{}{}\n",
+            limits(),
+            gates()
+        );
+        write_finding(&repo, "F-0001", "high", "the guard lets a path through");
+        write_intent(&repo, "903-close.md", &body);
+        commit_intent(
+            &repo,
+            "zero/intents/open/903-close.md",
+            "INT-903: open the intent\n\nIntent: INT-903\n",
+        );
+        let _lock = crate::HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = HoldEnv::isolate(&home);
+        let err = complete_intent(&ctx(&home), "903", &BumpFlags::default()).unwrap_err();
+        let text = err.to_string();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            text.contains("F-0001") && text.contains("Fixes: F-0001") && text.contains("fixes:"),
+            "an unsolved declared finding refuses and names the trailer to add, or removing it from fixes:: {text}"
+        );
+    }
+
+    #[test]
+    fn int386_close_refuses_a_commit_that_names_a_finding_with_no_trailer() {
+        let home = scratch("mention");
+        let repo = repo_of(&home);
+        let body = format!(
+            "---\nid: 904\ntitle: \"Mention\"\nstatus: in-progress\ndate: 2026-01-01\nformat: 3\n---\n\n{}{}\n",
+            limits(),
+            gates()
+        );
+        write_intent(&repo, "904-mention.md", &body);
+        commit_intent(
+            &repo,
+            "zero/intents/open/904-mention.md",
+            "INT-904: open the intent\n\nIntent: INT-904\n",
+        );
+        git(
+            &repo,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "INT-904: the note names F-0007 in the body\n\nIntent: INT-904\n",
+            ],
+        );
+        let sha = {
+            let out = Command::new("git")
+                .args(["-C", repo.to_str().unwrap(), "rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let _lock = crate::HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = HoldEnv::isolate(&home);
+        let err = complete_intent(&ctx(&home), "904", &BumpFlags::default()).unwrap_err();
+        let text = err.to_string();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            text.contains(&sha) && text.contains("F-0007"),
+            "a commit that names a finding with no Fixes: or Refs: trailer is refused by commit and id: {text}"
+        );
+    }
+
+    #[test]
+    fn int386_a_refs_trailer_does_not_solve_a_declared_finding() {
+        let home = scratch("refs");
+        let repo = repo_of(&home);
+        let body = format!(
+            "---\nid: 905\ntitle: \"Refs\"\nstatus: in-progress\ndate: 2026-01-01\nformat: 3\nfixes: [F-0001]\n---\n\n{}{}\n",
+            limits(),
+            gates()
+        );
+        write_finding(&repo, "F-0001", "low", "mentioned only");
+        write_intent(&repo, "905-refs.md", &body);
+        commit_intent(
+            &repo,
+            "zero/intents/open/905-refs.md",
+            "INT-905: open the intent\n\nIntent: INT-905\nRefs: F-0001\n",
+        );
+        let _lock = crate::HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = HoldEnv::isolate(&home);
+        let err = complete_intent(&ctx(&home), "905", &BumpFlags::default()).unwrap_err();
+        let text = err.to_string();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(
+            text.contains("F-0001") && text.contains("not solved"),
+            "Refs: mentions a finding and does not solve it: {text}"
+        );
+    }
+
+    #[test]
+    fn int386_an_intent_with_no_fixes_and_no_mention_closes() {
+        let home = scratch("plain");
+        let repo = repo_of(&home);
+        let body = format!(
+            "---\nid: 385\ntitle: \"Shaped\"\nstatus: in-progress\ndate: 2026-01-01\nformat: 3\n---\n\n{}{}\n",
+            limits(),
+            gates()
+        );
+        write_intent(&repo, "385-shaped.md", &body);
+        commit_intent(
+            &repo,
+            "zero/intents/open/385-shaped.md",
+            "INT-385: file the intent\n\nIntent: INT-385\n",
+        );
+        let _lock = crate::HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = HoldEnv::isolate(&home);
+        complete_intent(&ctx(&home), "385", &BumpFlags::default())
+            .expect("an intent with no fixes line and no commit naming a finding closes as before");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn int386_close_passes_once_the_finding_is_solved() {
+        let home = scratch("solved");
+        let repo = repo_of(&home);
+        let body = format!(
+            "---\nid: 906\ntitle: \"Solved\"\nstatus: in-progress\ndate: 2026-01-01\nformat: 3\nfixes: [F-0001]\n---\n\n{}{}\n",
+            limits(),
+            gates()
+        );
+        write_finding(&repo, "F-0001", "high", "the guard lets a path through");
+        write_intent(&repo, "906-solved.md", &body);
+        commit_intent(
+            &repo,
+            "zero/intents/open/906-solved.md",
+            "INT-906: open the intent\n\nIntent: INT-906\n",
+        );
+        git(
+            &repo,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "INT-906: the fix\n\nIntent: INT-906\nFixes: F-0001\n",
+            ],
+        );
+        let _lock = crate::HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = HoldEnv::isolate(&home);
+        complete_intent(&ctx(&home), "906", &BumpFlags::default())
+            .expect("a declared finding solved by a Fixes trailer lets the close pass");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
