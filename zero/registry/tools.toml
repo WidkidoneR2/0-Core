@@ -322,7 +322,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh-test"
-version = "2.3.0"
+version = "2.4.0"
 category = "development"
 description = "the NovaShell behaviour suite"
 expected_usage = "medium"
@@ -341,7 +341,7 @@ retired = false
 
 [[tool]]
 name = "zero-gate"
-version = "0.2.0"
+version = "0.3.0"
 category = "development"
 description = "The pre-commit and pre-push gates: secrets, formatting, the nsh-test suite. Absent means red."
 expected_usage = "high"

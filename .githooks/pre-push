@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tracked hook -- see .githooks/README.md
 #
-# zero-gate runs first (nsh-test, then cargo test -p core). Then each pushed
+# zero-gate runs first (nsh-test, then cargo test for core, novashell and nsh-test). Then each pushed
 # ref is checked with core intent seals check (INT-306). An absent binary is
 # not a pass.
 set -euo pipefail

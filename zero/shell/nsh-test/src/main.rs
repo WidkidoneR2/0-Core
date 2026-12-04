@@ -6,6 +6,7 @@
 //! real, complete 2026-08-05, and is the intent this suite actually belongs to.
 
 mod banner;
+mod record_rows;
 mod repl;
 
 use std::process::{Command, Stdio};
@@ -203,7 +204,6 @@ fn run_one(case: Case) -> TestResult {
 
 fn run_cases(cases: Vec<Case>) -> Vec<TestResult> {
     let jobs = worker_count(cases.len());
-    println!("  workers: {jobs}");
     run_cases_with(cases, jobs)
 }
 
@@ -797,6 +797,46 @@ fn all_tests() -> Vec<Case> {
     let mut results = vec![];
 
     // --- TILDE EXPANSION ---
+    // INT-384: finding 22. One entered line is one shell_history row and its segments' command_execution
+    // rows are all closed, read back from the case's own database after a real pty session.
+    results.push(test(
+        "repl_one_line_one_history_row_all_executions_closed",
+        Category::Repl,
+        || {
+            use record_rows::Typed;
+            let typed = [
+                Typed {
+                    line: "echo one",
+                    segments: 1,
+                },
+                Typed {
+                    line: "false",
+                    segments: 1,
+                },
+                Typed {
+                    line: "echo a; echo b",
+                    segments: 2,
+                },
+                Typed {
+                    line: "true && echo c",
+                    segments: 2,
+                },
+                Typed {
+                    line: "echo x | cat",
+                    segments: 1,
+                },
+                Typed {
+                    line: "export INT384_SCRATCH=1",
+                    segments: 1,
+                },
+            ];
+            let lines: Vec<&str> = typed.iter().map(|t| t.line).collect();
+            let db = repl::case_db_path();
+            repl::run_repl_lines_status(&lines, &[("ZERO_STATE_DB", db.as_str())])?;
+            let (history, exec) = record_rows::read_rows(&db)?;
+            record_rows::judge(&typed, &history, &exec)
+        },
+    ));
     results.push(test("tilde_basic", Category::Tilde, || {
         let out = run_fsh("echo ~")?;
         let home = std::env::var("HOME").unwrap_or_default();
@@ -8178,6 +8218,7 @@ fn main() {
             || arg == "--coverage"
             || arg == "--perf"
             || arg == "--strict"
+            || arg == "--info"
             || arg.starts_with("--category=");
         if !known {
             eprintln!("nsh-test: unknown argument: {arg}");
@@ -8200,6 +8241,20 @@ fn main() {
     let show_coverage = args.iter().any(|a| a == "--coverage");
     let show_perf = args.iter().any(|a| a == "--perf");
     let strict_run = args.iter().any(|a| a == "--strict") || strict();
+    let show_info = args.iter().any(|a| a == "--info");
+    let paint = {
+        use std::io::IsTerminal;
+        let on = |name: &str| std::env::var(name).map(|v| !v.is_empty()).unwrap_or(false);
+        let force = std::env::var("CLICOLOR_FORCE")
+            .map(|v| !v.is_empty() && v != "0")
+            .unwrap_or(false);
+        banner::Paint(banner::colour_wanted(
+            std::io::stdout().is_terminal(),
+            on("NO_COLOR"),
+            std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false),
+            force,
+        ))
+    };
     let category_filter = args
         .iter()
         .find(|a| a.starts_with("--category="))
@@ -8284,6 +8339,9 @@ fn main() {
     let mut category_names: Vec<String> = cases.iter().map(|c| c.category.to_string()).collect();
     category_names.sort();
     category_names.dedup();
+    let built = zero_core::paths::core_dir().join("target/release/nsh");
+    let tested = std::path::PathBuf::from(repl::fsh_bin());
+    let built_differs = built.exists() && tested.exists() && zero_core::differs(&built, &tested);
     let facts = banner::Facts {
         version: env!("CARGO_PKG_VERSION").to_string(),
         cases: cases.len(),
@@ -8299,19 +8357,16 @@ fn main() {
         ledger,
         cache,
         partial,
+        built_differs,
     };
-    print!("{}", banner::render_header(&facts));
-
-    let built = zero_core::paths::core_dir().join("target/release/nsh");
-    let tested = std::path::PathBuf::from(repl::fsh_bin());
-    if built.exists() && tested.exists() && zero_core::differs(&built, &tested) {
-        println!(
-            "  the binary above is NOT what cargo last built -- SAME VERSION, DIFFERENT BYTES"
-        );
-        println!("     built:  {}", built.display());
-        println!("     tested: {}", tested.display());
-        println!("     ship nsh, or point NSH_BIN at the build you meant");
+    if show_info {
+        print!("{}", banner::render_info(&facts));
+        if built_differs {
+            println!("built    {}", built.display());
+        }
+        return;
     }
+    print!("{}", banner::render_header(&facts, paint));
 
     let started = Instant::now();
     let results = if partial {
@@ -8329,11 +8384,7 @@ fn main() {
             passed += 1;
             continue;
         }
-        let status = match r.outcome {
-            Outcome::Passed => "[pass]",
-            Outcome::Failed => "[fail]",
-            Outcome::Skipped(_) => "[skip]",
-        };
+        let status = banner::status_token(r.passed(), r.skipped(), paint);
         println!(
             "  {status} [{:>11}] {} {}ms",
             r.category.to_string(),
@@ -8374,7 +8425,7 @@ fn main() {
         strict: strict_run,
         skips,
     };
-    print!("{}", banner::render_footer(&footer));
+    print!("{}", banner::render_footer(&footer, paint));
 
     if !partial {
         store_results(&results);
@@ -8421,9 +8472,6 @@ fn main() {
     let _ = std::fs::remove_dir_all(fixture_dir());
     let any_skip = results.iter().any(|r| r.skipped());
     if failed > 0 || (strict_run && any_skip) {
-        if failed > 0 {
-            println!("  {failed} tests failed");
-        }
         std::process::exit(1);
     }
 }
@@ -8504,7 +8552,7 @@ mod nsh_test_source_warning_tests {
 mod int374_g1_tests {
     // INT-374 G1: lock the registered case names and refuse a /tmp path
     // used by more than one named case. These tests read the source; they
-    // do not run the 325-case binary.
+    // do not run the 326-case binary.
 
     const SOURCE: &str = include_str!("main.rs");
     const LOCKED_NAMES: &str = include_str!("case-names.txt");
@@ -8793,8 +8841,8 @@ mod int374_g1_tests {
         );
         assert_eq!(
             got.len(),
-            325,
-            "expected 325 registered cases, got {}",
+            326,
+            "expected 326 registered cases, got {}",
             got.len()
         );
         assert_eq!(got, locked);

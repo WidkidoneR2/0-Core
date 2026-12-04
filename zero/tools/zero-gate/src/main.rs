@@ -182,41 +182,68 @@ fn run_repo_script(root: &Path, rel: &str, args: &[String]) -> Verdict {
     }
 }
 
-/// INT-279 G8: core's own unit tests, run on every push beside the shell suite. Until this gate
-/// nothing ran a crate's unit tests on commit or push, so a red doctor test could leave the
-/// machine. Failing tests are named from cargo's own "test ... FAILED" lines.
-fn gate_core_tests(root: &Path) -> Verdict {
-    if !has("cargo") {
-        return Verdict::Unknown("cargo not on PATH -- core tests NOT run".into());
+/// Names of the tests cargo reported as failed.
+///
+/// INT-384: cargo prints each failure twice, and the second list is the one to read. The
+/// "test x ... FAILED" lines come from parallel tests that share stdout, so one can arrive glued
+/// to the start of the next ("test a ... oktest b ... FAILED") and name two tests as one. The
+/// summary after the last "failures:" heading is one name per line and cannot be glued. The old
+/// line scan stays as the fallback for output that has no summary.
+fn failed_tests(stdout: &str) -> Vec<&str> {
+    let mut summary: Vec<&str> = Vec::new();
+    if let Some(at) = stdout.rfind("\nfailures:\n") {
+        for line in stdout[at + "\nfailures:\n".len()..].lines() {
+            if line.trim().is_empty() {
+                break;
+            }
+            let name = line.trim();
+            if line.starts_with("    ") && !name.contains(' ') {
+                summary.push(name);
+            }
+        }
     }
-    let out = match Command::new("cargo")
-        .args(["test", "-p", "core"])
-        .current_dir(root)
-        .output()
-    {
-        Ok(o) => o,
-        Err(e) => return Verdict::Unknown(format!("could not run cargo test -p core: {e}")),
-    };
-    if out.status.success() {
-        return Verdict::Pass;
+    if !summary.is_empty() {
+        return summary;
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let failed: Vec<&str> = stdout
+    stdout
         .lines()
         .filter(|l| l.starts_with("test ") && l.ends_with(" ... FAILED"))
         .map(|l| {
             l.trim_start_matches("test ")
                 .trim_end_matches(" ... FAILED")
         })
-        .collect();
+        .collect()
+}
+
+/// INT-279 G8: a crate's own unit tests, run on every push beside the shell suite. Until this gate
+/// nothing ran a crate's unit tests on commit or push, so a red doctor test could leave the
+/// machine. Failing tests are named from cargo's own "test ... FAILED" lines.
+/// INT-384: the one runner for every package the gate tests (core, then novashell).
+fn gate_cargo_tests(root: &Path, package: &str) -> Verdict {
+    if !has("cargo") {
+        return Verdict::Unknown(format!("cargo not on PATH -- {package} tests NOT run"));
+    }
+    let out = match Command::new("cargo")
+        .args(["test", "-p", package])
+        .current_dir(root)
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => return Verdict::Unknown(format!("could not run cargo test -p {package}: {e}")),
+    };
+    if out.status.success() {
+        return Verdict::Pass;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let failed = failed_tests(&stdout);
     if failed.is_empty() {
         Verdict::Fail(format!(
-            "cargo test -p core exited {} and named no failing test (a build error?) -- run it to see",
+            "cargo test -p {package} exited {} and named no failing test (a build error?) -- run it to see",
             out.status.code().unwrap_or(-1)
         ))
     } else {
         Verdict::Fail(format!(
-            "{} failing: {} -- reproduce: cargo test -p core",
+            "{} failing: {} -- reproduce: cargo test -p {package}",
             failed.len(),
             failed.join(", ")
         ))
@@ -509,7 +536,9 @@ fn main() -> ExitCode {
         eprintln!("zero-gate -- repository-owned quality gates");
         eprintln!();
         eprintln!("  zero-gate pre-commit    secrets, formatting, retired spawns   (default)");
-        eprintln!("  zero-gate pre-push      the shell test suite, then core unit tests");
+        eprintln!(
+            "  zero-gate pre-push      the shell test suite, then core, novashell and nsh-test unit tests"
+        );
         eprintln!("  zero-gate all           everything");
         eprintln!();
         eprintln!("Silent on success. A gate that cannot run reports UNKNOWN and fails the run,");
@@ -550,7 +579,15 @@ fn main() -> ExitCode {
         });
         gates.push(Gate {
             name: "core tests",
-            verdict: gate_core_tests(&root),
+            verdict: gate_cargo_tests(&root, "core"),
+        });
+        gates.push(Gate {
+            name: "novashell tests",
+            verdict: gate_cargo_tests(&root, "novashell"),
+        });
+        gates.push(Gate {
+            name: "nsh-test tests",
+            verdict: gate_cargo_tests(&root, "nsh-test"),
         });
     }
 
@@ -589,6 +626,19 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn int384_failed_tests_are_named_from_cargo_lines() {
+        let out = "running 2 tests\ntest a::ok ... ok\ntest b::bad ... FAILED\ntest c::worse ... FAILED\n";
+        assert_eq!(super::failed_tests(out), vec!["b::bad", "c::worse"]);
+        assert!(super::failed_tests("test a ... ok\n").is_empty());
+    }
+
+    #[test]
+    fn int384_a_glued_result_line_still_names_the_failing_test() {
+        let out = "test a::ok ... oktest b::ok ... \ntest c::bad ... FAILED\n\nfailures:\n\n---- c::bad stdout ----\nboom\n\nfailures:\n    c::bad\n\ntest result: FAILED. 2 passed; 1 failed\n";
+        assert_eq!(super::failed_tests(out), vec!["c::bad"]);
+    }
 
     #[test]
     fn f0016_fail_only_has_no_footer() {

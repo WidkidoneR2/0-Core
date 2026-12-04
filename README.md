@@ -468,7 +468,7 @@ sequenceDiagram
     L-->>C: version bumps written, release message suggested
     C->>G: release commit with Intent: and Release: trailers
     C->>G: push main and refs/notes/seals
-    G-->>C: pre-push runs nsh-test, core tests, then core intent seals check
+    G-->>C: pre-push runs nsh-test, the core, novashell and nsh-test unit tests, then core intent seals check
     Note over C,G: Later, core intent trace names the plan, the commits and what they fixed.
 ```
 
@@ -492,7 +492,7 @@ sequenceDiagram
   [zero/intents/findings/](zero/intents/findings/). Whether it's open is read from git
   (`Fixes:` trailers), never stored. `core bug` prints `unknown` and exits 3 when it can't answer.
 - **zero-gate.** The tracked pre-commit hook scans for secrets (ripsecrets, then gitleaks) and
-  checks formatting. Pre-push runs `nsh-test` and the core tests. A missing scanner fails the
+  checks formatting. Pre-push runs `nsh-test` and the unit tests of core, novashell and nsh-test. A missing scanner fails the
   commit. See [.githooks/README.md](.githooks/README.md).
 - **doors and d.** `doors` runs four test doors: core, shell, nsh-test, and `core intent validate`.
   `d` is its own door: the declared checks across system, git, internals, security, tools and
