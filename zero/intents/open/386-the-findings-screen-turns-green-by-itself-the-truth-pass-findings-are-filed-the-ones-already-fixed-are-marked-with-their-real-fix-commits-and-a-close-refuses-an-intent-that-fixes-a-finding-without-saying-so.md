@@ -3,7 +3,7 @@ id: 386
 date: 2026-12-03
 type: fix
 title: "the findings screen turns green by itself: the truth-pass findings are filed, the ones already fixed are marked with their real fix commits, and a close refuses an intent that fixes a finding without saying so"
-status: planned
+status: in-progress
 tags: [findings, ledger, trace, cicomplete, commit-msg, process]
 depends_on: []
 format: 3
@@ -167,61 +167,61 @@ opened.
   complete.
 
 ## Success Criteria
-- [ ] G1 the truth-pass findings are records (J1). 64 files
+- [x] G1 the truth-pass findings are records (J1). 64 files
       F-0122 to F-0185, no existing file changed, the map
       names all 67 numbers, core bug check shows no problem
       kind it did not show before.
-      ruling:
-      evidence:
+      ruling: confirmed on int-386 7e41968a
+      evidence: J1 7e41968a: 64 records F-0122 to F-0185 and TRUTH-PASS-MAP.md added, no existing record changed; core bug check shows no new problem kind (1 missing-field, 18 no-location, same as main).
       ask: every truth-pass number is on the screen once
 
-- [ ] G2 the verification table (J2, no commit). Every Open
+- [x] G2 the verification table (J2, no commit). Every Open
       record is ruled with a site, a test or a commit; no
       ruling rests on old text.
-      ruling:
-      evidence:
+      ruling: confirmed with Christian, who approved the table line by line, no commit
+      evidence: J2 table of 137 rows reviewed by Eric; the 27 FIXED rows approved by Christian on 2026-12-03, the 110 others stay open; table sha256 4415aafd4b846b0b447186b9b73de0c80a7c55d942b3a4964579a9ef97199132.
       ask: Christian approves the table line by line
 
-- [ ] G3 the fixed ones are marked (J3). Each approved fix
+- [x] G3 the fixed ones are marked (J3). Each approved fix
       has a ledger commit with its Fixes trailer and the real
       fix SHA in the subject; core bug list shows them
       solved; nothing else changed.
-      ruling:
-      evidence:
+      ruling: confirmed on int-386 684f0cec
+      evidence: J3 nine ledger commits 270e0489 to 684f0cec, empty, 27 Fixes trailers each with its real fix SHA in the subject; core bug list went from 134 open 41 solved 3 closed to 107 open 68 solved 3 closed; check kinds unchanged.
       ask: only verified fixes turned green
 
-- [ ] G4 close and start know the findings (J4). A declared
+- [x] G4 close and start know the findings (J4). A declared
       finding without its trailer stops cicomplete; a commit
       that names a finding without Fixes: or Refs: stops it;
       cistart lists the declared findings; red first.
-      ruling:
-      evidence:
+      ruling: confirmed on int-386 fb8a6eb3
+      evidence: J4 fb8a6eb3 (11 int386 tests, core 533 pass): a declared finding without its trailer and an unmarked mention stop cicomplete, Refs never counts as a fix, no skip flag; red first on 6eb821d6 (5 of 7 fail); scratch close refused F-0042 unsolved and passed after the Fixes commit.
       ask: an intent cannot close and leave a finding red
 
-- [ ] G5 the commit-msg hook agrees (J5). The same mention
+- [x] G5 the commit-msg hook agrees (J5). The same mention
       rule at commit time; the script and commit_message_gate
       agree on every case of the test.
-      ruling:
-      evidence:
+      ruling: confirmed on int-386 394a8fb4
+      evidence: J5 394a8fb4 (core 541 pass, commit-msg test ok): the hook refuses a prose mention of F-0001 and passes with Refs or Fixes; red first on 9d103ba8 (2 of 8 gate tests fail).
       ask: the mistake is caught when it is made
 
-- [ ] G10 box proof, no commit: env -i, scratch HOME and
+- [x] G10 box proof, no commit: env -i, scratch HOME and
       ledger; the red tests then green, core bug list and
       check before and after the ledger commits on a scratch
       clone, a rehearsal of a close with and without the
       trailer, clippy and rustfmt not above main. No live
       state.db. No push.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on 03d12baa, no commit
+      evidence: Box proof on 03d12baa, no commit: int386 tests red then green; core 541 passed against 522 on main; core findings piped 178 lines with no escape byte; clippy 783 on both trees; fmt differences preexisting and equal; no real state.db opened.
       ask: nothing a user can see changed except the lines
       named under The Solution
 
-- [ ] G11 laptop: plain cargo build of core, the tests, the
+- [x] G11 laptop: plain cargo build of core, the tests, the
       findings screen after the merge showing the marked
       records green, and a close of this intent that itself
       needs no trailer refusal. Never cargo +toolchain.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 03d12baa
+      evidence: Laptop plain cargo 1.99.1 on 03d12baa: 19 int386 tests pass, core 541 pass, commit-msg ok, tests-ok; COUNTS-OK, CHECK-SAME-AS-MAIN-OK, MARKED-ROWS-OK, PIPED-FINDINGS-OK; d HEALTHY 100 percent, 27 of 27, 0 warnings.
       ask: the laptop agrees
 
 ## Job order
