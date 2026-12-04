@@ -139,3 +139,62 @@ pub fn render(_mem: &SessionMemory, db: &StateDb, _core_root: &str) -> String {
 
     lines.join("\n")
 }
+
+#[cfg(test)]
+mod int388_digest_tests {
+    use super::*;
+
+    fn plain(s: &str) -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == 0x1b && i + 1 < b.len() && b[i + 1] == b'[' {
+                i += 2;
+                while i < b.len() && !b[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                if i < b.len() {
+                    i += 1;
+                }
+                continue;
+            }
+            out.push(b[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn int388_two_rows_for_one_tool_do_not_yet_count_as_one() {
+        let db = crate::db::StateDb::open_in_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "CREATE TABLE audit_scores (
+                    tool_name TEXT NOT NULL,
+                    score INTEGER NOT NULL,
+                    timestamp INTEGER NOT NULL
+                );
+                INSERT INTO audit_scores (tool_name, score, timestamp)
+                    VALUES ('nsh', 40, 9);
+                INSERT INTO audit_scores (tool_name, score, timestamp)
+                    VALUES ('nsh', 50, 9);",
+            )
+            .unwrap();
+        let mem = SessionMemory {
+            last_commit_count: 0,
+            current_commit_count: 0,
+            last_intent: None,
+            last_session_ts: None,
+        };
+        let text = plain(&render(&mem, &db, "/tmp/not-a-repo"));
+        let line = text
+            .lines()
+            .find(|l| l.contains("audit score < 70"))
+            .unwrap_or("");
+        assert!(
+            line.contains("1 tool") && !line.contains("2 tool"),
+            "two rows for one tool count as two: {line}"
+        );
+    }
+}

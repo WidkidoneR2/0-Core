@@ -6442,3 +6442,43 @@ mod int373_repair {
         assert_eq!(e.last_exit(), Some(0));
     }
 }
+
+#[cfg(test)]
+mod int388_welcome_tests {
+    fn fn_body(src: &str, needle: &str) -> String {
+        let start = src
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle} is missing"));
+        let rest = &src[start..];
+        let end = rest[1..].find("\nfn ").map(|i| i + 1).unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    #[test]
+    fn int388_failed_git_does_not_yet_say_git_unknown() {
+        let body = fn_body(include_str!("main.rs"), "fn print_welcome(");
+        let git = body
+            .find("// -- git")
+            .expect("the git section of print_welcome");
+        let block = &body[git..];
+        let header = block
+            .find("// -- header")
+            .expect("the header that follows the git section");
+        let section = &block[..header];
+        assert!(
+            section.contains("git unknown"),
+            "when either git call fails, print_welcome still produces \"clean and pushed\": {section}"
+        );
+    }
+
+    #[test]
+    fn int388_skipped_part_is_not_yet_marked_before_its_header() {
+        let body = fn_body(include_str!("main.rs"), "pub(crate) fn run_input(");
+        let header = body.find("seg_idx + 1").expect("the [n/m] header");
+        let skip = body.find("chain_skips(").expect("the skip decision");
+        assert!(
+            skip < header,
+            "run_input prints [n/m] for a part before chain_skips, so a skipped part still has a bare header"
+        );
+    }
+}

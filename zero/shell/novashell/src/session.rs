@@ -465,3 +465,42 @@ pub fn render_momentum(m: &Momentum) -> Option<String> {
     }
     Some(parts.join("\n"))
 }
+
+#[cfg(test)]
+mod int388_session_tests {
+    use super::*;
+
+    fn quiet_memory() -> SessionMemory {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        SessionMemory {
+            last_commit_count: 0,
+            current_commit_count: 0,
+            last_intent: None,
+            last_session_ts: Some(now),
+        }
+    }
+
+    #[test]
+    fn int388_missing_doctor_health_is_not_yet_unknown() {
+        let db = crate::db::StateDb::open_in_memory().unwrap();
+        let mode = detect_mode(&quiet_memory(), "/tmp/not-a-repo", 1, &db);
+        assert_ne!(
+            mode,
+            ShellMode::Recovery,
+            "detect_mode treats a missing doctor health row as Recovery"
+        );
+    }
+
+    #[test]
+    fn int388_missing_health_does_not_yet_skip_the_advisory() {
+        let db = crate::db::StateDb::open_in_memory().unwrap();
+        let text = render(&quiet_memory(), "/tmp/not-a-repo", &db);
+        assert!(
+            !text.contains("Health advisory"),
+            "render prints Health advisory when the doctor health row is missing: {text}"
+        );
+    }
+}
