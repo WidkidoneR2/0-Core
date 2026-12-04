@@ -21,7 +21,7 @@ success and reports anything it could not run rather than passing quietly.
 
     pre-commit   secrets, gitleaks, formatting, retired spawns
     commit-msg   a message with Intent: INT-xxx needs Seal: of 16 lowercase hex, unless it carries Release:
-    pre-push     nsh-test, then cargo test -p core, then core intent seals check on each pushed ref
+    pre-push     nsh-test, then cargo test for core, novashell and nsh-test, then core intent seals check on each pushed ref
 
 ## What this replaced
 
