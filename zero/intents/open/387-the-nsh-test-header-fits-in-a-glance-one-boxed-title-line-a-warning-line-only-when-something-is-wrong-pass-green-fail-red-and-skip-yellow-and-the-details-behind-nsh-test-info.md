@@ -3,7 +3,7 @@ id: 387
 date: 2026-12-03
 type: feature
 title: "the nsh-test header fits in a glance: one boxed title line, a warning line only when something is wrong, pass green, fail red and skip yellow, and the details behind nsh-test --info"
-status: planned
+status: in-progress
 tags: [nsh-test, tests, output, colour]
 depends_on: []
 format: 3
@@ -96,7 +96,7 @@ title, and that pass should be green and fail red.
   A ticked gate with empty evidence does not complete.
 
 ## Success Criteria
-- [ ] G1 header, footer, --info and colour (J1). The int387
+- [x] G1 header, footer, --info and colour (J1). The int387
       unit tests pass (clean title is two lines; STRICT
       suffix; one line per problem; token colours; footer
       green and red; no escape byte with colour off; the
@@ -105,28 +105,28 @@ title, and that pass should be green and fail red.
       on main; fmt clean; clippy count not above main; the
       added lines are ASCII; only the three in-scope files
       change.
-      ruling:
-      evidence:
+      ruling: confirmed on int-387 f1358717
+      evidence: J1 f1358717 on the Cursor cloud VM: 7 int387 header tests pass, int385 tests pass on render_info, fmt clean, clippy 228 on both trees, added lines ASCII, three files only; laptop 55 of 55 nsh-test unit tests pass.
       ask: the header fits in a glance and colour never reaches
       a pipe
 
-- [ ] G10 box proof, no commit. A real run through a pty shows
+- [x] G10 box proof, no commit. A real run through a pty shows
       the boxed title, coloured tokens and coloured footer; the
       same run piped has no escape byte; NO_COLOR and TERM=dumb
       turn colour off; CLICOLOR_FORCE=1 turns it on in a pipe;
       --info prints the detail block and runs no case; exit
       codes match main for a passing run and an unknown
       category.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on f1358717, no commit
+      evidence: Box proof on the Cursor cloud VM, no commit: boxed title, green tokens and green footer through a pty; no escape byte piped, under NO_COLOR or TERM=dumb; CLICOLOR_FORCE=1 colours a pipe; --info runs no case; exit codes 0 and 2 match main.
       ask: nothing but the look changed
 
-- [ ] G11 laptop: plain cargo build and test of nsh-test, a
+- [x] G11 laptop: plain cargo build and test of nsh-test, a
       category run and a full run on Christian's terminal with
       colour, nsh-test --info, and a piped run with no colour.
       Never cargo +toolchain.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on f1358717
+      evidence: Laptop plain cargo 1.99.1: 55 unit tests pass; tilde run boxed and green; --info prints the details; piped run has no escape byte; full run 326 passed, 0 skipped, 0 failed in 23 s; d 96 percent, only warning network offline.
       ask: Christian sees it and agrees
 
 ## Job order
