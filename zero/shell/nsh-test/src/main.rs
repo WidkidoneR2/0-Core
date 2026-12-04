@@ -9563,3 +9563,81 @@ mod nsh_test_int385_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod int388_info_tests {
+    use super::{all_tests, Category};
+
+    fn case_categories() -> Vec<String> {
+        let mut names: Vec<String> = all_tests()
+            .into_iter()
+            .map(|c| c.category.to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    #[test]
+    fn int388_info_reports_ten_categories_not_the_eight_with_cases() {
+        let declared: Vec<String> = Category::all().iter().map(|c| c.to_string()).collect();
+        assert_eq!(
+            declared.len(),
+            10,
+            "Category::all is the ten declared names"
+        );
+        let from_cases = case_categories();
+        assert_eq!(
+            from_cases.len(),
+            8,
+            "Signals and Performance have no case today"
+        );
+        assert!(!from_cases.iter().any(|n| n == "signals"));
+        assert!(!from_cases.iter().any(|n| n == "performance"));
+        let src = include_str!("main.rs");
+        let at = src
+            .find("let facts = banner::Facts {")
+            .expect("the info facts");
+        let end = src[at..].find("if show_info").expect("the info print");
+        let block = &src[at..at + end];
+        assert!(
+            block.contains("Category::all()"),
+            "nsh-test --info reports the unique case-list count ({}) not Category::all ({})",
+            from_cases.len(),
+            declared.len()
+        );
+    }
+
+    #[test]
+    fn int388_info_names_every_category_in_category_all() {
+        let declared: Vec<String> = Category::all().iter().map(|c| c.to_string()).collect();
+        let banner = include_str!("banner.rs");
+        let start = banner.find("pub fn render_info(").expect("render_info");
+        let rest = &banner[start..];
+        let end = rest.find("\npub fn render_header(").expect("render_header");
+        let body = &rest[..end];
+        for name in &declared {
+            assert!(
+                body.contains(name.as_str()),
+                "--info does not name {name} from Category::all"
+            );
+        }
+    }
+
+    #[test]
+    fn int388_older_or_stripped_binary_has_no_separate_path() {
+        let src = include_str!("main.rs");
+        let at = src.find("let built_differs =").expect("the byte compare");
+        let line = src[at..].lines().next().unwrap_or("");
+        let banner = include_str!("banner.rs");
+        let start = banner.find("pub fn render_header(").expect("render_header");
+        let rest = &banner[start..];
+        let end = rest.find("\npub fn status_token(").expect("status_token");
+        let header = &rest[..end];
+        let joined = format!("{line}\n{header}");
+        assert!(
+            joined.contains("strip"),
+            "a built binary that is older, or that differs only because it was stripped, has no separate path: {line}"
+        );
+    }
+}

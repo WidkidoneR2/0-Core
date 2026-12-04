@@ -648,3 +648,37 @@ mod int387_header_tests {
         assert!(colour_wanted(false, true, true, true));
     }
 }
+
+#[cfg(test)]
+mod int388_banner_tests {
+    use super::*;
+
+    fn facts() -> Facts {
+        Facts {
+            version: "2.4.0".into(),
+            cases: 326,
+            categories: 10,
+            workers: 4,
+            strict: false,
+            shell_version: "6.2.7".into(),
+            shell_build: "abc".into(),
+            shell_path: "/tmp/nsh".into(),
+            source: "Cargo.toml 2.4.0 -- matches".into(),
+            home: "/tmp/h".into(),
+            account_home: true,
+            ledger: "/tmp/state/state.db".into(),
+            cache: "/tmp/cache".into(),
+            partial: false,
+            built_differs: true,
+        }
+    }
+
+    #[test]
+    fn int388_header_warning_does_not_yet_say_a_newer_nsh_was_built() {
+        let text = render_header(&facts(), Paint(false));
+        assert!(
+            text.contains("you built a newer nsh than the one installed -- run: ship nsh"),
+            "the header warning is still the old sentence, so the new wording is not there yet: {text}"
+        );
+    }
+}
