@@ -1,3 +1,4 @@
+repl_one_line_one_history_row_all_executions_closed
 tilde_basic
 tilde_in_path
 tilde_in_var_assign
