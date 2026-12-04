@@ -40,6 +40,9 @@ pub struct Intent {
     pub depends_on: Vec<String>,
     pub blocks: Vec<String>,
     pub relates: Vec<String>,
+    /// INT-386. Format 3 may declare `fixes: [F-NNNN, ...]`, read the same way as depends_on.
+    /// Empty when the line is absent. Close refuses until each id is solved on the branch.
+    pub fixes: Vec<String>,
 }
 
 impl Intent {
@@ -297,6 +300,7 @@ pub(crate) fn parse_intent(path: &Path, folder: &str) -> Option<Intent> {
     let depends_on = list("depends_on");
     let blocks_field = list("blocks");
     let relates = list("relates");
+    let fixes = list("fixes");
 
     if id.is_empty() || title.is_empty() {
         return None;
@@ -318,6 +322,7 @@ pub(crate) fn parse_intent(path: &Path, folder: &str) -> Option<Intent> {
         depends_on,
         blocks: blocks_field,
         relates,
+        fixes,
     })
 }
 
@@ -791,6 +796,7 @@ pub fn validate_issues() -> (usize, Vec<String>, Vec<String>) {
             };
 
             let id = field("id");
+            let intent_id = id.clone().unwrap_or_default();
             for k in ["id", "title", "status", "date"] {
                 if field(k).is_none() {
                     issues.push(format!("Missing '{}': {}/{}", k, folder, name));
@@ -855,6 +861,24 @@ pub fn validate_issues() -> (usize, Vec<String>, Vec<String>) {
             if version >= 3 {
                 for issue in limits_issues(&content) {
                     issues.push(format!("format 3: {issue}: {folder}/{name}"));
+                }
+                // INT-386. Optional, and read like depends_on. A value that is not
+                // exactly F- and four digits is named with the intent.
+                if let Some(raw) = field("fixes") {
+                    let values: Vec<String> = raw
+                        .trim_matches('[')
+                        .trim_matches(']')
+                        .split(',')
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    for value in values {
+                        if !trace::is_finding_id(&value) {
+                            issues.push(format!(
+                                "INT-{intent_id} fixes: {value} is not F- and four digits: {folder}/{name}"
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -1409,8 +1433,33 @@ pub fn start(ctx: &AppContext, id: &str) -> CoreResult<()> {
         "🔏".green(),
         intent.id
     );
+    for line in declared_finding_lines(ctx, &intent.fixes) {
+        println!("  {line}");
+    }
 
     Ok(())
+}
+
+/// INT-386. One line per declared finding, after cistart has started the intent.
+/// The record comes from the one findings reader. The state comes from state_of.
+/// A declared id with no record is named and does not stop the start.
+fn declared_finding_lines(ctx: &AppContext, declared: &[String]) -> Vec<String> {
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let records = findings::read_records(&intents_dir(ctx).join("findings")).unwrap_or_default();
+    let named = trace::fixes(&ctx.core_root);
+    let mut lines = Vec::new();
+    for id in declared {
+        let Some(record) = records.iter().find(|r| &r.id == id) else {
+            lines.push(format!("{id} has no record"));
+            continue;
+        };
+        let state = bug::state_word(&trace::state_of(record, &named));
+        let what: String = record.what.chars().take(70).collect();
+        lines.push(format!("{id}  {}  {state}  {what}", record.severity));
+    }
+    lines
 }
 
 /// INT-271: how the close settles versions. Empty: ask in a terminal, refuse anywhere else.
@@ -3361,6 +3410,51 @@ mod int271_close_tests {
     }
 }
 
+/// INT-386. Err when a declared finding is not solved on this branch, or a commit of
+/// this intent names F-NNNN in its subject or body without a Fixes: or Refs: trailer
+/// for that same id. Nothing here writes.
+fn close_findings_ok(ctx: &AppContext, intent: &Intent) -> Result<(), String> {
+    let named = trace::fixes(&ctx.core_root).unwrap_or_default();
+    let mut problems = Vec::new();
+    for id in &intent.fixes {
+        let solved = named.iter().any(|(fid, _)| fid == id);
+        if !solved {
+            problems.push(format!(
+                "{id} is not solved on this branch. Add --trailer 'Fixes: {id}' to the commit that fixed it, or remove it from fixes: if this intent does not fix it"
+            ));
+        }
+    }
+    if let Ok(out) = intent_git_log(
+        &ctx.core_root,
+        &intent.id,
+        &intent.date,
+        &["--format=%H%x1f%B%x1e"],
+    ) {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for record in text.split('\u{1e}') {
+                let Some((hash, message)) = record.split_once('\u{1f}') else {
+                    continue;
+                };
+                let hash = hash.trim();
+                if hash.is_empty() {
+                    continue;
+                }
+                for id in trace::unmarked_mentions(message) {
+                    problems.push(format!(
+                        "commit {hash} names {id} with no Fixes: or Refs: trailer"
+                    ));
+                }
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
 /// Ok(Some(title)) when this call completed the intent, Ok(None) when it was already
 /// complete. The dispatcher hands the title to Friday (INT-368); Core does not call it.
 pub fn complete_intent(
@@ -3420,6 +3514,13 @@ pub fn complete_intent(
             }
             return Err(crate::errors::CoreError::Reported(msg));
         }
+    }
+
+    // INT-386. Before decide_versions writes anything. The same stop_close the gate uses.
+    if let Err(msg) = close_findings_ok(ctx, intent) {
+        let finish = format!("cicomplete {id}");
+        stop_close(true, &msg, &[], &finish);
+        return Err(crate::errors::CoreError::Reported(msg));
     }
 
     // INT-271: every version decision is made and checked here, before anything is written.
@@ -8333,6 +8434,25 @@ mod int386_findings_close_tests {
             body.contains("state_of"),
             "the state is state_of, not a stored field"
         );
+    }
+
+    #[test]
+    fn int386_declared_finding_line_names_state_and_cuts_what() {
+        let home = scratch("lines");
+        let repo = repo_of(&home);
+        let what = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789extra";
+        write_finding(&repo, "F-0001", "high", what);
+        git(&repo, &["add", "zero/intents/findings/F-0001.md"]);
+        git(&repo, &["commit", "-q", "-m", "add the finding"]);
+        let _lock = crate::HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = HoldEnv::isolate(&home);
+        let lines = super::declared_finding_lines(&ctx(&home), &["F-0001".into(), "F-0099".into()]);
+        let _ = std::fs::remove_dir_all(&home);
+        let shown: String = what.chars().take(70).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], format!("F-0001  high  open  {shown}"));
+        assert!(!lines[0].contains("extra"), "{lines:?}");
+        assert_eq!(lines[1], "F-0099 has no record");
     }
 
     #[test]

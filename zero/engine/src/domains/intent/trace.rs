@@ -72,8 +72,56 @@ pub fn trailers(core_root: &str) -> Result<Trailers, String> {
 
 /// A finding id as ruled 2026-10-04: F- and exactly four digits, nothing after. INT-300 R4: a
 /// Fixes value that is anything else names no finding, so prose after an id counts for nothing.
-fn is_finding_id(s: &str) -> bool {
+pub(crate) fn is_finding_id(s: &str) -> bool {
     s.len() == 6 && s.starts_with("F-") && s[2..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// INT-386. Finding ids named in a commit message that have no Fixes: or Refs: trailer
+/// for that same id. A token is F- and exactly four digits, and the digits are not part
+/// of a longer run. Refs: means the commit mentions the finding. It does not fix it, and
+/// state_of never reads it.
+pub fn unmarked_mentions(message: &str) -> Vec<String> {
+    let mut marked = std::collections::HashSet::new();
+    for line in message.lines() {
+        let trimmed = line.trim();
+        let rest = if let Some(rest) = trimmed.strip_prefix("Fixes:") {
+            rest
+        } else if let Some(rest) = trimmed.strip_prefix("Refs:") {
+            rest
+        } else {
+            continue;
+        };
+        for value in rest.split(',') {
+            let value = value.trim();
+            if is_finding_id(value) {
+                marked.insert(value.to_string());
+            }
+        }
+    }
+    let bytes = message.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 6 <= bytes.len() {
+        let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        let token = before_ok
+            && bytes[i] == b'F'
+            && bytes[i + 1] == b'-'
+            && bytes[i + 2..i + 6].iter().all(|b| b.is_ascii_digit());
+        if token {
+            let after = i + 6;
+            let longer = after < bytes.len() && bytes[after].is_ascii_digit();
+            if !longer {
+                let id = message[i..after].to_string();
+                if !marked.contains(&id) && !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            i = after;
+            continue;
+        }
+        i += 1;
+    }
+    out
 }
 
 /// One line per commit: the hash, a TAB, then the ids its Fixes: trailers name, comma-separated.
@@ -2369,5 +2417,44 @@ mod int320_trace_tests {
             text.contains("Reason: merged into 167"),
             "trace must print the reason: {text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod int386_mention_tests {
+    use super::{is_finding_id, split_trailers, state_of, unmarked_mentions};
+    use crate::domains::intent::findings::parse_record;
+
+    #[test]
+    fn int386_unmarked_mentions_ignores_a_fixes_or_refs_trailer() {
+        let msg = "INT-1: note F-0007 and F-0008\n\nIntent: INT-1\nFixes: F-0007\nRefs: F-0008\n";
+        assert!(
+            unmarked_mentions(msg).is_empty(),
+            "a Fixes: or Refs: trailer marks that id"
+        );
+    }
+
+    #[test]
+    fn int386_unmarked_mentions_keeps_an_unmarked_id_and_skips_a_longer_run() {
+        let msg = "see F-0007 and F-00070 and F-0008\n";
+        assert_eq!(
+            unmarked_mentions(msg),
+            vec!["F-0007".to_string(), "F-0008".to_string()]
+        );
+        assert!(is_finding_id("F-0007"));
+        assert!(!is_finding_id("F-00070"));
+        assert!(!is_finding_id("nope"));
+    }
+
+    #[test]
+    fn int386_a_refs_line_does_not_turn_a_record_green() {
+        let record = parse_record(
+            "---\nid: F-0001\nwhat: w\nat: a.rs:1\nfound_by: INT-1\nfound_on: 2026-12-04\nclosed_without_fix: no\nseverity: low\n---\n",
+        );
+        // A commit whose only trailer is Refs: emits no Fixes value.
+        let named = split_trailers("abc1234\t\n").named;
+        assert!(named.is_empty());
+        assert_eq!(state_of(&record, &Ok(named)), super::State::Open);
+        assert!(unmarked_mentions("the note\n\nRefs: F-0001\n").is_empty());
     }
 }
