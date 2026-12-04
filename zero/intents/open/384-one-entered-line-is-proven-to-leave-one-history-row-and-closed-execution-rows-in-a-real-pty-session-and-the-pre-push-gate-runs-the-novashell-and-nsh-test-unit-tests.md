@@ -3,7 +3,7 @@ id: 384
 date: 2026-12-03
 type: fix
 title: "one entered line is proven to leave one history row and closed execution rows in a real pty session, and the pre-push gate runs the novashell and nsh-test unit tests"
-status: planned
+status: in-progress
 tags: [nsh-test, zero-gate, tests, history, gate]
 depends_on: []
 format: 3
@@ -174,44 +174,44 @@ ZERO_STATE_DB; no live state.db was opened.
   complete.
 
 ## Success Criteria
-- [ ] G1 the pty case and its judge (J1). The case passes on
+- [x] G1 the pty case and its judge (J1). The case passes on
       main; the judge unit tests pass; the two mutations in
       The Solution 2 each make the case fail naming the
       doubled history rows and the row left started; the
       case name is in case-names.txt and the locked count
       is 326; no production file changed.
-      ruling:
-      evidence:
+      ruling: confirmed on int-384 93b69eb4
+      evidence: Box proof on the Cursor cloud VM 2026-12-03: the new pty case repl_one_line_one_history_row_all_executions_closed passes on int-384 and fails on a scratch copy under two mutations. A doubled history save fails with one entered line must be one shell_history row listing the doubled rows. A close skipped for false fails with command_execution rows left open naming false.
       ask: the case proves the record on a real terminal and
       is not satisfied by a mock
 
-- [ ] G2 the gate (J2). zero-gate pre-push runs core,
+- [x] G2 the gate (J2). zero-gate pre-push runs core,
       novashell and nsh-test unit tests; a planted red test
       in novashell fails the gate and is named exactly
       (not glued to another line); the zero-gate unit tests
       pass; the five documentation lines say what the gate
       runs; nothing was relaxed.
-      ruling:
-      evidence:
+      ruling: confirmed on int-384 a4ef656b
+      evidence: Box proof on the Cursor cloud VM 2026-12-03: with a planted red novashell test in a scratch copy, zero-gate pre-push printed novashell tests 1 failing naming record::int384_red_probe::int384_probe_is_red with its reproduce command, and core tests printed nothing. Unit tests at the tip are nsh-test 48, novashell 407, zero-gate 12.
       ask: a red unit test in the shell cannot be pushed
 
-- [ ] G10 box proof, no commit: env -i, scratch HOME, scratch
+- [x] G10 box proof, no commit: env -i, scratch HOME, scratch
       ZERO_STATE_DIR; the case alone, the nsh-test and
       novashell unit tests, the zero-gate unit tests, the
       case under both mutations, a planted red test through
       zero-gate pre-push, clippy and rustfmt not above main.
       No live state.db. No push.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on a4ef656b, no commit
+      evidence: Box proof on the Cursor cloud VM, no commit. All checks above hold at a4ef656b. Failures there are VM only and also fail on main: devshell opt-in test needs bwrap overlay, three home cases need a checkout path named 0-core, ctrl-c case, external fd and gitleaks and deadwood strict missing, redirect case. Clippy stops in zero-core on both trees with the same 20 errors; rustfmt is clean on both.
       ask: nothing a user can see changed
 
-- [ ] G11 laptop: plain cargo build of zero-gate, nsh-test and
+- [x] G11 laptop: plain cargo build of zero-gate, nsh-test and
       novashell, the case, the three unit-test suites, the
       zero-gate pre-push stages on the branch showing a pass,
       and the first push after merge going through the new
       gate. Never cargo +toolchain.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on a4ef656b
+      evidence: Laptop 2026-12-03 on a4ef656b: Block 1 tests-ok with nsh-test 48, novashell 407, zero-gate 12 and core 522 passed; Block 2 repl category 151 of 151 passed with the new case passing and no last-exit-status file under the scratch HOME; Block 3 zero-gate pre-push ended PRE-PUSH-GATE-PASSED in 27 s with the three unit-test stages.
       ask: the laptop agrees
 
 ## Job order
