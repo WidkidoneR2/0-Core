@@ -2300,13 +2300,7 @@ pub(crate) fn run_input(
             }
         }
         let mut _children_pre: Vec<std::process::Child> = Vec::new(); // ensures children is fresh each segment iteration
-        if segment_count > 2 {
-            println!(
-                "  {} {}",
-                format!("[{}/{}]", seg_idx + 1, segment_count).dimmed(),
-                segment.dimmed()
-            );
-        }
+
         // INT-169: THE SKIP DECISION -- all that remains of the boolean-chain
         // branch that used to live here. It ran its OWN reduced dispatch, so a chained
         // command never reached variable expansion, alias resolution, `export`, the
@@ -2330,8 +2324,21 @@ pub(crate) fn run_input(
         // reports and what bash consults for the same decision. Do NOT re-derive success from a
         // result variant at another call site; that divergence IS the bug 968c7be5 was.
         if engine.chain_skips(prev_op) {
+            if segment_count > 2 {
+                println!(
+                    "  {} skipped",
+                    format!("[{}/{}]", seg_idx + 1, segment_count).dimmed()
+                );
+            }
             prev_op = *op;
             continue;
+        }
+        if segment_count > 2 {
+            println!(
+                "  {} {}",
+                format!("[{}/{}]", seg_idx + 1, segment_count).dimmed(),
+                segment.dimmed()
+            );
         }
         prev_op = *op;
         // Findings 6 to 14 and 23: the record owner opens this segment's row before anything
@@ -4397,6 +4404,21 @@ fn fc_dim(r: u8, g: u8, b: u8, text: &str) -> String {
     format!("\x1b[2m\x1b[38;2;{};{};{}m{}\x1b[0m", r, g, b, text)
 }
 
+/// stdout of a git command, or None when git cannot answer. A non-zero exit
+/// is a failure even when stdout is empty: that used to count as zero.
+fn git_stdout(core_root: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(core_root)
+        .args(args)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout).ok()
+}
+
 fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
     use colored::Colorize;
 
@@ -4568,32 +4590,29 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
     };
 
     // -- git, and only what is actionable. 4383 total commits is not.
+    // A failed status or rev-list cannot be read as zero. That used to print
+    // "clean and pushed" when git could not answer.
     let git_line = {
-        let dirty = std::process::Command::new("git")
-            .args(["-C", core_root, "status", "--porcelain"])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
-            .unwrap_or(0);
-        let ahead = std::process::Command::new("git")
-            .args(["-C", core_root, "rev-list", "--count", "origin/main..HEAD"])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(0);
-        let mut parts: Vec<String> = Vec::new();
-        if dirty > 0 {
-            parts.push(format!("{} uncommitted", dirty));
-        }
-        if ahead > 0 {
-            parts.push(format!("{} unpushed", ahead));
-        }
-        if parts.is_empty() {
-            "clean and pushed".to_string()
-        } else {
-            parts.join(" \u{00b7} ")
+        let dirty = git_stdout(core_root, &["status", "--porcelain"])
+            .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count());
+        let ahead = git_stdout(core_root, &["rev-list", "--count", "origin/main..HEAD"])
+            .and_then(|s| s.trim().parse::<usize>().ok());
+        match (dirty, ahead) {
+            (Some(dirty), Some(ahead)) => {
+                let mut parts: Vec<String> = Vec::new();
+                if dirty > 0 {
+                    parts.push(format!("{} uncommitted", dirty));
+                }
+                if ahead > 0 {
+                    parts.push(format!("{} unpushed", ahead));
+                }
+                if parts.is_empty() {
+                    "clean and pushed".to_string()
+                } else {
+                    parts.join(" \u{00b7} ")
+                }
+            }
+            _ => "git unknown".to_string(),
         }
     };
 

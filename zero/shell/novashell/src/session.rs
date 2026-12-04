@@ -180,21 +180,12 @@ pub fn detect_mode(
     db: &crate::db::StateDb,
 ) -> ShellMode {
     let _ = core_root;
-    // INT-265: no doctor event is unknown, not 100 -- unknown is not a healthy session.
-    let health: Option<u32> = db
-        .conn
-        .query_row(
-            "SELECT payload FROM events WHERE domain='doctor' ORDER BY timestamp DESC LIMIT 1",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .ok()
-        .and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok())
-        .and_then(|v| v["detail"]["health"].as_i64())
-        .map(|h| h as u32);
+    let _ = db;
+    // The banner reads core_integration::health(). Unknown is not an advisory.
+    let health = crate::core_integration::health().map(u32::from);
 
-    // Recovery — health degraded
-    if health.map_or(true, |h| h < 95) {
+    // Recovery: health degraded. A missing reading is unknown, not degraded.
+    if health.is_some_and(|h| h < 95) {
         return ShellMode::Recovery;
     }
 

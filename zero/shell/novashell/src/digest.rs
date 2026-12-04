@@ -116,7 +116,8 @@ pub fn render(_mem: &SessionMemory, db: &StateDb, _core_root: &str) -> String {
     let low_score: i64 = db
         .conn
         .query_row(
-            "SELECT COUNT(*) FROM audit_scores WHERE score < 70",
+            "SELECT COUNT(DISTINCT tool_name) FROM audit_scores \
+             WHERE score < 70 AND timestamp = (SELECT MAX(timestamp) FROM audit_scores)",
             [],
             |r| r.get(0),
         )
