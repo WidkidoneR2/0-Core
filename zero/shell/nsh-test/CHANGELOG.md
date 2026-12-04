@@ -1,5 +1,12 @@
 # Changelog -- nsh-test
 
+### 2026-12-03 -- the header fits in a glance
+
+A run opens with one boxed title line, nsh-test version, NovaShell version
+and case count, and adds a warning line only when something is wrong. Pass is
+green, fail is red, skip is yellow, on a terminal only; NO_COLOR turns colour
+off. The paths, ledger, cache and workers moved to nsh-test --info. See INT-387.
+
 ### 2026-12-03 -- the banner says what this run did
 
 The title is one sentence: the NovaShell behaviour suite. The header names the
