@@ -18,11 +18,11 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 | Tool | Version | Description |
 |------|---------|-------------|
 | [`db-browse`](./db-browse/) | 2.2.0 | - |
-| [`nsh-test`](../shell/nsh-test/) | 2.3.0 | the NovaShell behaviour suite |
+| [`nsh-test`](../shell/nsh-test/) | 2.3.1 | the NovaShell behaviour suite |
 | [`ship`](./ship/) | 1.0.2 | Build the workspace and place binaries where PATH can see them |
 | [`teach`](./teach/) | 4.0.2 | Live system narrator — adapts to newcomer or expert |
 | [`zero-deadwood`](./zero-deadwood/) | 1.1.1 | - |
-| [`zero-gate`](./zero-gate/) | 0.2.0 | - |
+| [`zero-gate`](./zero-gate/) | 0.3.0 | - |
 | [`zero-git`](./zero-git/) | 5.3.0 | Git governance for Project 0 -- guarded commits, health-aware verification, and intent-commit genealogy. |
 | [`zero-sandbox`](./zero-sandbox/) | 3.1.0 | Project 0's process boundary -- a policy engine with namespace isolation, so nothing runs unconfined without explicit authorization. |
 
