@@ -89,6 +89,49 @@ Intent: INT-9
 Seal: 0123456789abcdef
 Release: nsh 1.2.3
 "
+# INT-386. A sealed message that names F-NNNN needs Fixes: or Refs: for that id.
+one fixes-for-the-id 0 "" "see F-0001
+
+Intent: INT-386
+Seal: aab56e82efbc134a
+Fixes: F-0001
+"
+one refs-for-the-id 0 "" "see F-0001
+
+Intent: INT-386
+Seal: aab56e82efbc134a
+Refs: F-0001
+"
+one different-id 1 "Fixes: F-0001" "see F-0001
+
+Intent: INT-386
+Seal: aab56e82efbc134a
+Fixes: F-0002
+"
+one prose-mention 1 "Fixes: F-0001" "see F-0001 in the body
+
+Intent: INT-386
+Seal: aab56e82efbc134a
+"
+one not-tokens 0 "" "see F-12345 and XF-0012
+
+Intent: INT-386
+Seal: aab56e82efbc134a
+"
+one fixes-line-only 0 "" "the subject names nothing
+
+Intent: INT-386
+Seal: aab56e82efbc134a
+Fixes: F-0001
+"
+one no-intent-mention 0 "" "see F-0001
+
+"
+one release-with-mention 0 "release exemption used" "see F-0001
+
+Intent: INT-386
+Release: nsh 1.2.3
+"
 
 # The refusal says what to add.
 f="$tmp/says-what"

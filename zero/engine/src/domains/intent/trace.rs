@@ -1855,6 +1855,75 @@ mod g5_seal_guard_tests {
         );
     }
 
+    fn shows_id(text: &str, id: &str) -> bool {
+        format!("{:?}", gate(text)).contains(id)
+    }
+
+    #[test]
+    fn int386_commit_message_gate_fixes_for_the_id_passes() {
+        assert_eq!(
+            gate("see F-0001\n\nIntent: INT-386\nSeal: aab56e82efbc134a\nFixes: F-0001\n"),
+            MessageGate::Sealed
+        );
+    }
+
+    #[test]
+    fn int386_commit_message_gate_refs_for_the_id_passes() {
+        assert_eq!(
+            gate("see F-0001\n\nIntent: INT-386\nSeal: aab56e82efbc134a\nRefs: F-0001\n"),
+            MessageGate::Sealed
+        );
+    }
+
+    #[test]
+    fn int386_commit_message_gate_a_different_id_refuses() {
+        let text = "see F-0001\n\nIntent: INT-386\nSeal: aab56e82efbc134a\nFixes: F-0002\n";
+        assert!(
+            shows_id(text, "F-0001"),
+            "a trailer for a different id does not cover the mention, got {:?}",
+            gate(text)
+        );
+    }
+
+    #[test]
+    fn int386_commit_message_gate_a_prose_mention_refuses() {
+        let text = "see F-0001 in the body\n\nIntent: INT-386\nSeal: aab56e82efbc134a\n";
+        assert!(
+            shows_id(text, "F-0001"),
+            "a prose mention with no trailer must be refused, got {:?}",
+            gate(text)
+        );
+    }
+
+    #[test]
+    fn int386_commit_message_gate_longer_and_prefixed_are_not_tokens() {
+        assert_eq!(
+            gate("see F-12345 and XF-0012\n\nIntent: INT-386\nSeal: aab56e82efbc134a\n"),
+            MessageGate::Sealed
+        );
+    }
+
+    #[test]
+    fn int386_commit_message_gate_a_fixes_line_is_not_a_prose_mention() {
+        assert_eq!(
+            gate("the subject names nothing\n\nIntent: INT-386\nSeal: aab56e82efbc134a\nFixes: F-0001\n"),
+            MessageGate::Sealed
+        );
+    }
+
+    #[test]
+    fn int386_commit_message_gate_no_intent_is_untouched() {
+        assert_eq!(gate("see F-0001\n\n"), MessageGate::Untouched);
+    }
+
+    #[test]
+    fn int386_commit_message_gate_release_stays_exempt() {
+        assert_eq!(
+            gate("see F-0001\n\nIntent: INT-386\nRelease: nsh 1.2.3\n"),
+            MessageGate::Exempt("nsh 1.2.3".to_string())
+        );
+    }
+
     #[test]
     fn g5_exempt_line_says_exempt_release() {
         let row = IntentRangeRow {
