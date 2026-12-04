@@ -322,7 +322,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh-test"
-version = "2.3.1"
+version = "2.4.0"
 category = "development"
 description = "the NovaShell behaviour suite"
 expected_usage = "medium"
