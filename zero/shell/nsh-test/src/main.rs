@@ -8190,6 +8190,71 @@ fn nsh_test_source_warning(running: &str, source_toml: Option<&str>) -> Option<S
     ))
 }
 
+struct FileStamp {
+    path: String,
+    when: String,
+    bytes: String,
+}
+
+fn file_stamp(path: &std::path::Path) -> FileStamp {
+    let shown = path.display().to_string();
+    match std::fs::metadata(path) {
+        Ok(meta) => FileStamp {
+            path: shown,
+            when: file_when(&meta),
+            bytes: format!("{} bytes", meta.len()),
+        },
+        Err(_) => FileStamp {
+            path: shown,
+            when: "unknown".to_string(),
+            bytes: "unknown".to_string(),
+        },
+    }
+}
+
+fn file_when(meta: &std::fs::Metadata) -> String {
+    let Ok(t) = meta.modified() else {
+        return "unknown".to_string();
+    };
+    let dt: chrono::DateTime<chrono::Utc> = t.into();
+    dt.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+}
+
+/// True only when the release binary is strictly newer than the tested one and
+/// the bytes still differ after the strip shipping applies. A missing time, an
+/// older build, or a strip-only difference is not a warning.
+fn release_is_newer_not_only_stripped(built: &std::path::Path, tested: &std::path::Path) -> bool {
+    let (Ok(b), Ok(t)) = (std::fs::metadata(built), std::fs::metadata(tested)) else {
+        return false;
+    };
+    let (Ok(b_time), Ok(t_time)) = (b.modified(), t.modified()) else {
+        return false;
+    };
+    if b_time <= t_time {
+        return false;
+    }
+    if !zero_core::differs(built, tested) {
+        return false;
+    }
+    !bytes_match_after_strip(built, tested)
+}
+
+fn bytes_match_after_strip(built: &std::path::Path, tested: &std::path::Path) -> bool {
+    let copy = std::env::temp_dir().join(format!("nsh-test-strip-{}", std::process::id()));
+    let copied = std::fs::copy(built, &copy).is_ok();
+    let stripped = copied
+        && std::process::Command::new("strip")
+            .arg(&copy)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    let same = stripped && !zero_core::differs(&copy, tested);
+    let _ = std::fs::remove_file(&copy);
+    same
+}
+
 // INT-256-EXEMPT: INT-219. Exits 2 with its own hook ON PURPOSE -- a truncated test run must not read as a complete one, and 141 would claim we died of SIGPIPE when we caught EPIPE and chose to stop.
 fn main() {
     // A closed stdout must not look like a finished run. Exit 2, not a signal claim.
@@ -8336,16 +8401,15 @@ fn main() {
     let home = std::env::var("HOME").unwrap_or_else(|_| "unknown".to_string());
     let ledger = zero_core::paths::state_db().display().to_string();
     let cache = std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| "unknown".to_string());
-    let mut category_names: Vec<String> = cases.iter().map(|c| c.category.to_string()).collect();
-    category_names.sort();
-    category_names.dedup();
     let built = zero_core::paths::core_dir().join("target/release/nsh");
-    let tested = std::path::PathBuf::from(repl::fsh_bin());
-    let built_differs = built.exists() && tested.exists() && zero_core::differs(&built, &tested);
+    let tested = std::path::PathBuf::from(&shell_path);
+    let built_stamp = file_stamp(&built);
+    let tested_stamp = file_stamp(&tested);
+    let built_differs = release_is_newer_not_only_stripped(&built, &tested);
     let facts = banner::Facts {
         version: env!("CARGO_PKG_VERSION").to_string(),
         cases: cases.len(),
-        categories: category_names.len(),
+        categories: Category::all().len(),
         workers: worker_count(cases.len()),
         strict: strict_run,
         shell_version: shell_version.to_string(),
@@ -8358,12 +8422,14 @@ fn main() {
         cache,
         partial,
         built_differs,
+        built_path: built_stamp.path,
+        built_when: built_stamp.when,
+        built_bytes: built_stamp.bytes,
+        tested_when: tested_stamp.when,
+        tested_bytes: tested_stamp.bytes,
     };
     if show_info {
         print!("{}", banner::render_info(&facts));
-        if built_differs {
-            println!("built    {}", built.display());
-        }
         return;
     }
     print!("{}", banner::render_header(&facts, paint));
@@ -8479,6 +8545,77 @@ fn main() {
 // Additional tests will be added here via append
 
 // This won't work as append - need to insert before main()
+
+#[cfg(test)]
+mod int388_build_compare_tests {
+    use super::release_is_newer_not_only_stripped;
+
+    fn touch(path: &std::path::Path, spec: &str) {
+        let status = std::process::Command::new("touch")
+            .args(["-d", spec])
+            .arg(path)
+            .status()
+            .expect("touch");
+        assert!(status.success());
+    }
+
+    #[test]
+    fn int388_warning_only_when_the_release_binary_is_newer_and_not_only_stripped() {
+        let dir = std::env::temp_dir().join(format!("nsh-test-cmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let built = dir.join("built");
+        let tested = dir.join("tested");
+        let exe = std::env::current_exe().unwrap();
+        std::fs::copy(&exe, &built).unwrap();
+        std::fs::copy(&exe, &tested).unwrap();
+
+        touch(&built, "2020-01-03 00:00:00");
+        touch(&tested, "2020-01-02 00:00:00");
+        assert!(
+            !release_is_newer_not_only_stripped(&built, &tested),
+            "identical bytes are not a warning"
+        );
+
+        std::fs::write(&built, b"not-the-release-binary").unwrap();
+        touch(&built, "2020-01-03 00:00:00");
+        touch(&tested, "2020-01-02 00:00:00");
+        assert!(
+            release_is_newer_not_only_stripped(&built, &tested),
+            "a newer release whose bytes are not a stripped copy warns"
+        );
+
+        touch(&tested, "2020-01-04 00:00:00");
+        assert!(
+            !release_is_newer_not_only_stripped(&built, &tested),
+            "a newer installed binary does not warn"
+        );
+
+        std::fs::copy(&exe, &built).unwrap();
+        std::fs::copy(&exe, &tested).unwrap();
+        let stripped = std::process::Command::new("strip")
+            .arg(&tested)
+            .status()
+            .expect("strip");
+        assert!(stripped.success(), "strip the stand-in binary");
+        let built_len = std::fs::metadata(&built).unwrap().len();
+        let tested_len = std::fs::metadata(&tested).unwrap().len();
+        assert!(
+            tested_len < built_len,
+            "shipping strip removes bytes: built {built_len}, tested {tested_len}"
+        );
+        touch(&built, "2020-01-03 00:00:00");
+        touch(&tested, "2020-01-02 00:00:00");
+        assert!(
+            !release_is_newer_not_only_stripped(&built, &tested),
+            "a newer build that differs only because it was stripped does not warn"
+        );
+
+        let missing = dir.join("missing");
+        assert!(!release_is_newer_not_only_stripped(&missing, &tested));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
 
 #[cfg(test)]
 mod nsh_test_source_warning_tests {

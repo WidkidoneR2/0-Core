@@ -17,8 +17,14 @@ pub struct Facts {
     pub ledger: String,
     pub cache: String,
     pub partial: bool,
-    /// The shell under test is not the file cargo last built (same version, other bytes).
+    /// target/release/nsh is newer than the tested binary, and the bytes differ
+    /// by more than the strip shipping applies.
     pub built_differs: bool,
+    pub built_path: String,
+    pub built_when: String,
+    pub built_bytes: String,
+    pub tested_when: String,
+    pub tested_bytes: String,
 }
 
 /// Colour switch. Off means every method returns the text unchanged.
@@ -100,6 +106,9 @@ home     {home}
 ledger   {ledger}
 cache    {cache}
 results  {results}
+categories  repl, tilde, pipes, vocabulary, heredoc, signals, regression, performance, hostile, leak
+built    {built_path}  {built_when}  {built_bytes}
+tested   {shell_path}  {tested_when}  {tested_bytes}
 ",
         version = facts.version,
         shell_version = facts.shell_version,
@@ -112,6 +121,11 @@ results  {results}
         source = facts.source,
         ledger = facts.ledger,
         cache = facts.cache,
+        built_path = facts.built_path,
+        built_when = facts.built_when,
+        built_bytes = facts.built_bytes,
+        tested_when = facts.tested_when,
+        tested_bytes = facts.tested_bytes,
     )
 }
 
@@ -142,10 +156,13 @@ pub fn render_header(facts: &Facts, paint: Paint) -> String {
     if facts.source.contains("MISMATCH") {
         problems.push((true, facts.source.clone()));
     }
+    // Shown only when target/release/nsh is newer than the tested binary.
+    // No warning when the installed binary is newer, or when the bytes differ
+    // only because shipping strips the binary.
     if facts.built_differs {
         problems.push((
             false,
-            "the shell tested is not the last cargo build (same version, other bytes): ship nsh, or set NSH_BIN".to_string(),
+            "you built a newer nsh than the one installed -- run: ship nsh".to_string(),
         ));
     }
     if !facts.account_home {
@@ -318,6 +335,11 @@ mod int385_banner_tests {
             cache: "/tmp/cache".into(),
             partial,
             built_differs: false,
+            built_path: "target/release/nsh".into(),
+            built_when: "unknown".into(),
+            built_bytes: "unknown".into(),
+            tested_when: "unknown".into(),
+            tested_bytes: "unknown".into(),
         }
     }
 
@@ -534,6 +556,11 @@ mod int387_header_tests {
             cache: "/tmp/cache".into(),
             partial: false,
             built_differs: false,
+            built_path: "target/release/nsh".into(),
+            built_when: "unknown".into(),
+            built_bytes: "unknown".into(),
+            tested_when: "unknown".into(),
+            tested_bytes: "unknown".into(),
         }
     }
 
@@ -574,7 +601,7 @@ mod int387_header_tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 6);
         assert!(lines[1].starts_with("\u{2502}  \u{26a0}\u{fe0f}  Cargo.toml 9.8.7 -- MISMATCH"));
-        assert!(lines[2].contains("not the last cargo build") && lines[2].contains("ship nsh"));
+        assert!(lines[2].contains("you built a newer nsh than the one installed -- run: ship nsh"));
         assert!(lines[3].contains("scratch home") && lines[3].contains("/tmp/h"));
         assert!(lines[4].contains("partial run") && lines[4].contains("not stored"));
         for gone in ["ledger", "cache", "workers", "state.db", "/tmp/nsh"] {
@@ -670,6 +697,11 @@ mod int388_banner_tests {
             cache: "/tmp/cache".into(),
             partial: false,
             built_differs: true,
+            built_path: "target/release/nsh".into(),
+            built_when: "unknown".into(),
+            built_bytes: "unknown".into(),
+            tested_when: "unknown".into(),
+            tested_bytes: "unknown".into(),
         }
     }
 
