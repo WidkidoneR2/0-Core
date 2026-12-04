@@ -8291,8 +8291,8 @@ mod int386_findings_close_tests {
         let repo = home.join("0-core");
         std::fs::create_dir_all(repo.join("zero/intents/open")).unwrap();
         std::fs::create_dir_all(repo.join("zero/intents/findings")).unwrap();
-        std::fs::create_dir_all(repo.join("zero/tools")).unwrap();
-        std::fs::create_dir_all(repo.join("zero/shell")).unwrap();
+        std::fs::create_dir_all(repo.join(zero_core::paths::TOOLS_PARENT)).unwrap();
+        std::fs::create_dir_all(repo.join(zero_core::paths::SHELL_PARENT)).unwrap();
         std::fs::create_dir_all(repo.join("zero/engine")).unwrap();
         std::fs::create_dir_all(repo.join("zero/registry")).unwrap();
         std::fs::write(
