@@ -4,6 +4,9 @@
 # INT-306. A message that carries Intent: INT-xxx needs Seal: of 16 lowercase
 # hex, unless it carries Release:. The note is not checked here: the commit
 # object does not exist yet. pre-push asks `core intent seals check`.
+# INT-386. That same message, with no Release:, is refused when its subject or
+# body names F-NNNN (F- and four digits, not a longer digit run) and neither
+# Fixes: nor Refs: names that id. The check is unmarked_mentions in trace.rs.
 # This hook does not run cargo. The same rules are commit_message_gate in
 # zero/engine/src/domains/intent/trace.rs.
 set -euo pipefail
@@ -80,6 +83,33 @@ if [[ -n "$release" ]]; then
     exit 0
 fi
 if [[ "$seal_ok" -eq 1 ]]; then
+    # INT-386. One pass over the tokens grep -o prints. A Fixes: or Refs: value
+    # for the same id is not a prose mention.
+    marked=$(
+        { printf '%s\n' "$trailers" | grep -E '^(Fixes|Refs):' || true; } \
+            | grep -oE '(^|[^[:alnum:]])F-[0-9]{4}([^0-9]|$)' || true
+    )
+    tokens=$(grep -oE '(^|[^[:alnum:]])F-[0-9]{4}([^0-9]|$)' "$msg_file" || true)
+    seen=""
+    hit=0
+    while IFS= read -r match || [[ -n "${match:-}" ]]; do
+        [[ -z "${match:-}" ]] && continue
+        id=$(printf '%s\n' "$match" | grep -oE 'F-[0-9]{4}' || true)
+        [[ -z "$id" ]] && continue
+        case "$seen" in
+            *$'\n'"$id"$'\n'*) continue ;;
+        esac
+        seen="${seen}"$'\n'"${id}"$'\n'
+        if printf '%s\n' "$marked" | grep -oE 'F-[0-9]{4}' | grep -qx "$id"; then
+            continue
+        fi
+        color 31 "refused: ${id}"
+        printf '%s\n' "Add --trailer 'Fixes: ${id}' or 'Refs: ${id}'." >&2
+        hit=1
+    done <<< "$tokens"
+    if [[ "$hit" -eq 1 ]]; then
+        exit 1
+    fi
     exit 0
 fi
 color 31 "refused: this message carries Intent: ${intent} and no Seal: of 16 lowercase hex."

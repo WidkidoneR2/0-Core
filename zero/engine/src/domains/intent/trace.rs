@@ -1039,6 +1039,8 @@ pub enum MessageGate {
     Exempt(String),
     /// Intent: and neither a 16-hex Seal: nor a Release:.
     Refused { intent: String },
+    /// Intent:, a real Seal:, and a finding token with no Fixes: or Refs: for that id.
+    Unmarked { ids: Vec<String> },
 }
 
 /// True when a trailer value is `INT-` and digits, the form the guard requires.
@@ -1123,10 +1125,15 @@ pub fn commit_message_gate(text: &str) -> Result<MessageGate, String> {
     if let Some(release) = release {
         return Ok(MessageGate::Exempt(release));
     }
-    if sealed {
-        return Ok(MessageGate::Sealed);
+    if !sealed {
+        return Ok(MessageGate::Refused { intent });
     }
-    Ok(MessageGate::Refused { intent })
+    // INT-386. The same tokens as the hook: unmarked_mentions, not a second copy.
+    let unmarked = unmarked_mentions(text);
+    if !unmarked.is_empty() {
+        return Ok(MessageGate::Unmarked { ids: unmarked });
+    }
+    Ok(MessageGate::Sealed)
 }
 
 /// One commit a range check looked at, because it carries Intent:.
