@@ -7,7 +7,9 @@ use std::os::unix::net::UnixStream;
 /// The health line status prints. Missing health is 0, the same as the
 /// line status printed before this function existed.
 fn health_line(fc: &serde_json::Value) -> String {
-    let health = fc["health"].as_u64().unwrap_or(0);
+    let Some(health) = fc["health"].as_u64() else {
+        return "  -> Health: not measured".to_string();
+    };
     let shown = if health == 100 {
         health.to_string().bright_green().to_string()
     } else {
