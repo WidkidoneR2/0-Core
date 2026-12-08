@@ -847,14 +847,11 @@ mod int391_snapshot_tests {
         .unwrap();
         std::env::set_var("HOME", &home);
         let db = Connection::open_in_memory().unwrap();
-        let sql = if scored {
+        db.execute_batch(
             "CREATE TABLE audit_scores (tool_name TEXT, score INTEGER, timestamp INTEGER);
-             INSERT INTO audit_scores (tool_name, score, timestamp) VALUES ('alpha', 80, 1);"
-        } else {
-            "CREATE TABLE audit_scores (tool_name TEXT, score INTEGER, timestamp INTEGER);
-             INSERT INTO audit_scores (tool_name, score, timestamp) VALUES ('alpha', 80, 1);"
-        };
-        db.execute_batch(sql).unwrap();
+             INSERT INTO audit_scores (tool_name, score, timestamp) VALUES ('alpha', 80, 1);",
+        )
+        .unwrap();
         scratch_ctx(db)
     }
 

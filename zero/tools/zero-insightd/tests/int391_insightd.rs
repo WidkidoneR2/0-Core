@@ -27,7 +27,7 @@ fn db_file(home: &std::path::Path, sql: &str) -> PathBuf {
         .arg(sql)
         .output()
         .expect("python sqlite");
-    assert!(out.status.success(), "{:?}", out);
+    assert!(out.status.success(), "{out:?}");
     path
 }
 

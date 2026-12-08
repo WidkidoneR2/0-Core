@@ -349,18 +349,16 @@ pub fn render_sections(sections: &Sections, today: &str) -> String {
         }
     }
     fixed.sort_by(|a, b| {
-        let da = match &a.state {
-            State::Fixed(h) => h.first().and_then(|hash| {
-                // day is carried on the row only through the hash; newest first by hash order is not a day.
-                Some(hash.clone())
-            }),
-            _ => None,
+        let day = |row: &ReportRow| match &row.state {
+            State::Fixed(h) => h
+                .iter()
+                .filter_map(|hash| sections.days.get(hash))
+                .min()
+                .cloned()
+                .unwrap_or_default(),
+            _ => String::new(),
         };
-        let db = match &b.state {
-            State::Fixed(h) => h.first().cloned(),
-            _ => None,
-        };
-        db.cmp(&da)
+        day(b).cmp(&day(a)).then_with(|| a.id.cmp(&b.id))
     });
     let count = |name: &str| {
         needs
@@ -3715,6 +3713,6 @@ mod int391_bug_report_tests {
     fn int391_f0196_output_is_plain_ascii() {
         let text = text_of(&[rec("F-0001", "high", "2026-12-01", "plain")]);
         assert!(text.contains("Findings report"), "{text}");
-        assert!(text.chars().all(|c| c.is_ascii()), "{text}");
+        assert!(text.is_ascii(), "{text}");
     }
 }
