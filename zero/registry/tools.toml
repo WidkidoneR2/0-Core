@@ -51,7 +51,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh"
-version = "6.2.7"
+version = "6.3.0"
 category = "shell"
 description = "NovaShell -- the structured shell of Project 0. Package: novashell."
 expected_usage = "high"
@@ -117,7 +117,7 @@ deployable = false
 retired = true
 [[tool]]
 name = "zero-gen"
-version = "1.0.1"
+version = "1.0.2"
 category = "security"
 description = "Password and secret generator suite — 12 types, colored output"
 expected_usage = "medium"
@@ -322,7 +322,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh-test"
-version = "2.4.0"
+version = "2.4.1"
 category = "development"
 description = "the NovaShell behaviour suite"
 expected_usage = "medium"
