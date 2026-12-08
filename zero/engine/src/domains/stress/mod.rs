@@ -462,29 +462,15 @@ pub fn scenario1(ctx: &AppContext) -> CoreResult<()> {
     separator();
     println!();
     println!(
-        "  {} Injecting synthetic health drop event...",
+        "  {} Adding a synthetic reading in memory (nothing is written)...",
         "→".bright_cyan()
     );
 
-    let now = chrono::Utc::now().timestamp();
-    // Inject a degraded health reading into events. INT-378: keep the id of the row, so the
-    // cleanup removes that row and no real doctor row.
-    let injected: Option<i64> = crate::domains::events::record(
-        &ctx.runtime.db,
-        "doctor",
-        "run",
-        r#"{"detail":{"health":72,"passed":17,"total":23}}"#,
-        now - 10,
-    )
-    .ok()
-    .map(|_| ctx.runtime.db.last_insert_rowid());
-
-    // Check if predict decline detects it
     let scores: Vec<i64> = {
         let mut stmt = ctx.runtime.db.prepare(
-            "SELECT payload FROM events WHERE domain='doctor' AND action='run' ORDER BY timestamp DESC LIMIT 5"
+            "SELECT payload FROM events WHERE domain='doctor' AND action='run' ORDER BY timestamp DESC LIMIT 4"
         )?;
-        let rows: Vec<i64> = stmt
+        let mut rows: Vec<i64> = stmt
             .query_map([], |r| {
                 let p: Option<String> = r.get(0)?;
                 let h = p
@@ -493,9 +479,9 @@ pub fn scenario1(ctx: &AppContext) -> CoreResult<()> {
                     .and_then(|v| v["detail"]["health"].as_i64());
                 Ok(h)
             })?
-            // INT-265: a reading without health is skipped, not counted as 100.
             .filter_map(|r| r.ok().flatten())
             .collect();
+        rows.insert(0, 72);
         rows
     };
 
@@ -527,15 +513,6 @@ pub fn scenario1(ctx: &AppContext) -> CoreResult<()> {
         );
     }
 
-    // Cleanup synthetic event
-    if let Some(id) = injected {
-        ctx.runtime
-            .db
-            .execute("DELETE FROM events WHERE id = ?1", rusqlite::params![id])
-            .ok();
-    }
-
-    println!("  {} Synthetic event cleaned up", "○".dimmed());
     println!();
     separator();
     Ok(())
