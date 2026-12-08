@@ -10463,7 +10463,7 @@ fn execute_plan(plan: &crate::spine::plan::ExecutionPlan, db: &StateDb) -> Comma
                         crate::error::FlowError::CommandNotFound(word)
                             .display_colored()
                             .into(),
-                        1,
+                        127,
                     )
                 }
                 Err(e) => CommandResult::Error(format!("  failed to execute: {}", e).into(), 1),
@@ -10507,7 +10507,7 @@ fn execute_plan(plan: &crate::spine::plan::ExecutionPlan, db: &StateDb) -> Comma
                         crate::error::FlowError::CommandNotFound(word)
                             .display_colored()
                             .into(),
-                        1,
+                        127,
                     )
                 }
                 Err(e) => CommandResult::Error(format!("  failed to execute: {}", e).into(), 1),
@@ -10554,7 +10554,7 @@ fn execute_plan(plan: &crate::spine::plan::ExecutionPlan, db: &StateDb) -> Comma
                         crate::error::FlowError::CommandNotFound(word)
                             .display_colored()
                             .into(),
-                        1,
+                        127,
                     )
                 }
                 Err(e) => CommandResult::Error(format!("  failed to execute: {}", e).into(), 1),
@@ -10650,7 +10650,7 @@ fn run_external(line: &str, db: &StateDb) -> CommandResult {
                 a.bright_cyan()
             ));
         }
-        return CommandResult::Error(msg.into(), 1);
+        return CommandResult::Error(msg.into(), 127);
     }
     // INT-185's stderr tee now lives in spawn_with_tee, shared with the spine's plan
     // executor. This path delegates the UNMODELLED line to sh; the spine path spawns argv
@@ -10777,7 +10777,7 @@ fn run_external(line: &str, db: &StateDb) -> CommandResult {
                             ));
                         }
                         record_failure(db, &command_word(line), code);
-                        return CommandResult::Error(msg.into(), 1);
+                        return CommandResult::Error(msg.into(), 127);
                     }
                 }
                 record_failure(db, &command_word(line), code);
