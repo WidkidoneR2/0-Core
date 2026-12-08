@@ -2629,7 +2629,7 @@ pub fn execute_and_record(
                 let _ = crate::cwd::chdir(cwd);
             }
         }
-        let _ = std::fs::remove_file(&yazi_cwd_file);
+        crate::yazi_cwd_clear(&yazi_cwd_file);
     }
     SegmentOutcome::Next
 }

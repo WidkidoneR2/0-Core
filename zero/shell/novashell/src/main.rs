@@ -2372,7 +2372,7 @@ pub(crate) fn run_input(
 fn yazi_cwd_file() -> std::path::PathBuf {
     use std::sync::OnceLock;
     static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
+    let file = DIR.get_or_init(|| {
         for n in 0..100 {
             let path = std::env::temp_dir().join(format!("nsh-yazi-{}-{n}", std::process::id()));
             let mut builder = std::fs::DirBuilder::new();
@@ -2394,7 +2394,37 @@ fn yazi_cwd_file() -> std::path::PathBuf {
         );
         std::path::PathBuf::new()
     })
-    .clone()
+    .clone();
+    if file.as_os_str().is_empty() {
+        return file;
+    }
+    // A finished yazi removes this directory. The next yazi in the same process
+    // needs it again, and create still refuses a directory that is already there.
+    if let Some(dir) = file.parent() {
+        if !dir.exists() {
+            let mut builder = std::fs::DirBuilder::new();
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+            if let Err(e) = builder.create(dir) {
+                eprintln!(
+                    "yazi cwd directory could not be created ({e}); continuing without --cwd-file"
+                );
+                return std::path::PathBuf::new();
+            }
+        }
+    }
+    file
+}
+
+/// Drop the cwd file and its private directory after yazi has been read.
+pub(crate) fn yazi_cwd_clear(path: &std::path::Path) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    let _ = std::fs::remove_file(path);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 /// One segment of run_input. Findings 6 to 14 and 23: it records nothing itself; the record
@@ -3197,12 +3227,18 @@ fn run_segment(
         .collect();
 
     // Phase 20b: inject --cwd-file for yazi before execute
-    let yazi_cwd_file = yazi_cwd_file();
     let is_yazi_cmd = {
         // INT-195: canonical command derivation. Lowercasing is intentionally
         // preserved until flip blocker 8 revisits normalization policy.
         let fc = commands::command_word(&base_cmd).to_lowercase();
         fc == "yazi"
+    };
+    // Only a yazi command creates the private directory. Every other command
+    // used to leave an empty one behind for the life of the session.
+    let yazi_cwd_file = if is_yazi_cmd {
+        yazi_cwd_file()
+    } else {
+        std::path::PathBuf::new()
     };
     let base_cmd = if is_yazi_cmd && yazi_cwd_file.parent().is_some_and(|p| p.exists()) {
         format!("{} --cwd-file {}", base_cmd, yazi_cwd_file.display())
@@ -3220,6 +3256,7 @@ fn run_segment(
         // most common pipeline form in the shell.
         if let Some(warning) = crate::guard_every_command(line) {
             if !safety_guard::challenge_gate(&warning) {
+                yazi_cwd_clear(&yazi_cwd_file);
                 engine.set_last_exit(Some(1));
                 return crate::engine::SegmentOutcome::Next;
             }
@@ -3230,6 +3267,7 @@ fn run_segment(
             // leaving the code untouched recreates the stale-state bug.
             Err(_) => Some(1),
         });
+        yazi_cwd_clear(&yazi_cwd_file);
         return crate::engine::SegmentOutcome::Next;
     }
     // BUG-298-1: expand tilde in base_cmd before dispatch.
@@ -6608,5 +6646,12 @@ mod int392_yazi_tests {
         assert_eq!(meta.uid(), unsafe { libc::getuid() });
         assert_eq!(meta.mode() & 0o077, 0, "mode {:o}", meta.mode());
         assert_eq!(super::yazi_cwd_file(), p);
+        super::yazi_cwd_clear(&p);
+        assert!(!parent.exists(), "the private directory is removed with the file");
+        let again = super::yazi_cwd_file();
+        assert_eq!(again, p);
+        let meta = std::fs::metadata(parent).unwrap();
+        assert_eq!(meta.mode() & 0o077, 0, "mode {:o}", meta.mode());
+        super::yazi_cwd_clear(&again);
     }
 }
