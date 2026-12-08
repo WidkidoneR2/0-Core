@@ -1583,7 +1583,10 @@ mod preexec_boundary_tests {
             std::fs::create_dir_all(&home).unwrap();
             std::os::unix::fs::symlink(repo, home.join("0-core")).unwrap();
             let module = module_path!();
-            let module = module.split_once("::").map(|(_, rest)| rest).unwrap_or(module);
+            let module = module
+                .split_once("::")
+                .map(|(_, rest)| rest)
+                .unwrap_or(module);
             let filter = format!("{module}::blocks_aliased_rm_on_repo_source");
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([&filter, "--exact", "--test-threads=1", "--nocapture"])

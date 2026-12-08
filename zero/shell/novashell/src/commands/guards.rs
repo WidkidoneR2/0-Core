@@ -70,7 +70,10 @@ fn checkout_child(mark: &str, filter: &str) {
     let home = base.join("home");
     std::fs::create_dir_all(&home).unwrap();
     std::os::unix::fs::symlink(repo, home.join("0-core")).unwrap();
-    let filter = filter.split_once("::").map(|(_, rest)| rest).unwrap_or(filter);
+    let filter = filter
+        .split_once("::")
+        .map(|(_, rest)| rest)
+        .unwrap_or(filter);
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([filter, "--exact", "--test-threads=1", "--nocapture"])
         .env_clear()
