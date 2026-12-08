@@ -294,14 +294,28 @@ fn main() {
                     std::process::exit(1);
                 }
             };
-            let event_count: i64 = conn
-                .query_row("SELECT COUNT(*) FROM zero_events", [], |r| r.get(0))
-                .unwrap_or(0);
-            let insight_count: i64 = conn
-                .query_row("SELECT COUNT(*) FROM insights WHERE shown = 0", [], |r| {
-                    r.get(0)
-                })
-                .unwrap_or(0);
+            let event_count = conn.query_row("SELECT COUNT(*) FROM zero_events", [], |r| {
+                r.get::<_, i64>(0)
+            });
+            let insight_count =
+                conn.query_row("SELECT COUNT(*) FROM insights WHERE shown = 0", [], |r| {
+                    r.get::<_, i64>(0)
+                });
+            let mut missing = false;
+            let event_text = match event_count {
+                Ok(n) => n.to_string(),
+                Err(_) => {
+                    missing = true;
+                    "not available (no zero_events table)".to_string()
+                }
+            };
+            let insight_text = match insight_count {
+                Ok(n) => n.to_string(),
+                Err(_) => {
+                    missing = true;
+                    "not available (no insights table)".to_string()
+                }
+            };
             println!(
                 "
   🧠 zero-insightd"
@@ -310,15 +324,18 @@ fn main() {
             println!(
                 "  {:<20} {}",
                 "events observed:".dimmed(),
-                event_count.to_string().bright_white()
+                event_text.bright_white()
             );
             println!(
                 "  {:<20} {}",
                 "pending insights:".dimmed(),
-                insight_count.to_string().bright_cyan()
+                insight_text.bright_cyan()
             );
             println!("  {:<20} {}", "db:".dimmed(), db_path().dimmed());
             println!();
+            if missing {
+                std::process::exit(1);
+            }
         }
         Cmd::Insights => {
             let conn = match open_db(false) {
