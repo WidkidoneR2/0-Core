@@ -177,8 +177,9 @@ fn int390_f0150_ls_missing_path_exits_2() {
         "stdout {:?} stderr {:?}",
         ran.stdout, ran.stderr
     );
+    let shown = format!("{}{}", ran.stdout, ran.stderr);
     assert!(
-        ran.stdout.contains("could not list /nonexistent_zz"),
+        shown.contains("could not list /nonexistent_zz"),
         "stdout {:?} stderr {:?}",
         ran.stdout,
         ran.stderr

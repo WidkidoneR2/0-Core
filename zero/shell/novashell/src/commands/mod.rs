@@ -7922,19 +7922,39 @@ fn sys_files(_core_root: &str, args: &[&str]) -> CommandResult {
                     }
                     // It is a file and its metadata is unreadable -- rare, and still not an
                     // empty directory.
-                    Err(e) => CommandResult::Value(Value::Unknown(zero_core::check::Skipped::new(
-                        format!("read {}", path.display()),
-                        e,
-                    ))),
+                    Err(e) => {
+                        use colored::Colorize;
+                        CommandResult::Error(
+                            format!(
+                                "  {} could not read {}: {}",
+                                "[??]".yellow(),
+                                path.display(),
+                                e
+                            )
+                            .into(),
+                            2,
+                        )
+                    }
                 };
             }
             // ⭐ THE REASON SURVIVES. This is the branch `.ok()` erased: permission denied, a
             // path that does not exist, a broken symlink. Each of them used to render as an
             // empty directory, which is a different fact entirely.
-            CommandResult::Value(Value::Unknown(zero_core::check::Skipped::new(
-                format!("list {}", path.display()),
-                e,
-            )))
+            // The words stay the refusal line. The status is 2, which is what ls
+            // reports for a path it cannot list.
+            {
+                use colored::Colorize;
+                CommandResult::Error(
+                    format!(
+                        "  {} could not list {}: {}",
+                        "[??]".yellow(),
+                        path.display(),
+                        e
+                    )
+                    .into(),
+                    2,
+                )
+            }
         }
     }
 }
