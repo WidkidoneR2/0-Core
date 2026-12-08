@@ -2368,9 +2368,34 @@ pub(crate) fn run_input(
     crate::engine::SegmentOutcome::Next
 }
 
-/// Where yazi writes the directory it left. The shared name under the temp directory.
+/// Where yazi writes the directory it left. One private directory per process.
 fn yazi_cwd_file() -> std::path::PathBuf {
-    std::env::temp_dir().join("nsh-cwd.tmp")
+    use std::sync::OnceLock;
+    static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let pid = std::process::id();
+        for n in 0..100 {
+            let path = std::env::temp_dir().join(format!("nsh-yazi-{pid}-{n}"));
+            let mut builder = std::fs::DirBuilder::new();
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+            match builder.create(&path) {
+                Ok(()) => return path.join("cwd"),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    eprintln!(
+                        "yazi cwd directory could not be created ({e}); continuing without --cwd-file"
+                    );
+                    return std::path::PathBuf::new();
+                }
+            }
+        }
+        eprintln!(
+            "yazi cwd directory could not be created; continuing without --cwd-file"
+        );
+        std::path::PathBuf::new()
+    })
+    .clone()
 }
 
 /// One segment of run_input. Findings 6 to 14 and 23: it records nothing itself; the record
@@ -3180,7 +3205,7 @@ fn run_segment(
         let fc = commands::command_word(&base_cmd).to_lowercase();
         fc == "yazi"
     };
-    let base_cmd = if is_yazi_cmd {
+    let base_cmd = if is_yazi_cmd && yazi_cwd_file.parent().is_some_and(|p| p.exists()) {
         format!("{} --cwd-file {}", base_cmd, yazi_cwd_file.display())
     } else {
         base_cmd
