@@ -159,15 +159,35 @@ pub(crate) fn docs_measurement(succeeded: bool, stderr: &str) -> Measurement {
             .unwrap_or("no error line on stderr");
         return Measurement::fail(format!("cargo doc failed: {why}"));
     }
-    let warns: u32 = stderr
-        .lines()
-        .find(|l| l.contains("generated") && l.contains("warning"))
-        .and_then(|l| l.split_whitespace().find_map(|w| w.parse::<u32>().ok()))
-        .unwrap_or(0);
-    if warns == 0 {
+    // A rustdoc summary names a crate and ends its crate part with "doc)".
+    // A manifest summary names "(manifest)". They are different counts.
+    let mut rustdoc: u32 = 0;
+    let mut manifest: u32 = 0;
+    for line in stderr.lines() {
+        let t = line.trim();
+        if !(t.starts_with("warning:") && t.contains("generated") && t.contains("warning")) {
+            continue;
+        }
+        let Some(n) = t.split_whitespace().find_map(|w| w.parse::<u32>().ok()) else {
+            continue;
+        };
+        if t.contains("(manifest)") {
+            manifest += n;
+        } else if t.contains("doc)") {
+            rustdoc += n;
+        }
+    }
+    if rustdoc == 0 && manifest == 0 {
         Measurement::pass("cargo doc clean, 0 warnings")
     } else {
-        Measurement::warn(format!("{} rustdoc warning(s)", warns))
+        let mut parts: Vec<String> = Vec::new();
+        if rustdoc > 0 {
+            parts.push(format!("{rustdoc} rustdoc warning(s)"));
+        }
+        if manifest > 0 {
+            parts.push(format!("{manifest} cargo manifest warning(s)"));
+        }
+        Measurement::warn(parts.join(", "))
     }
 }
 
