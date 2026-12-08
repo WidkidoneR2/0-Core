@@ -46,25 +46,35 @@ pub fn security_audit() -> Measurement {
     security_audit_at(&zero_core::paths::security_last_scan(), chrono::Utc::now())
 }
 
-/// Age of the scan file in whole days. None when the file is absent. A timestamp
-/// that is not RFC 3339 reads as 0, the same answer the audit used before.
+/// Age of the scan file in whole days. None when the file is absent, the
+/// timestamp cannot be read, or the time is after `now`.
+pub fn scan_age_days() -> Option<i64> {
+    scan_age_days_at(&zero_core::paths::security_last_scan(), chrono::Utc::now())
+}
+
 pub fn scan_age_days_at(path: &std::path::Path, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
     if !path.exists() {
         return None;
     }
-    let timestamp = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
-        .and_then(|j| {
-            j.get("timestamp")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "unknown".to_string());
-    let days = chrono::DateTime::parse_from_rfc3339(&timestamp)
-        .map(|dt| (now - dt.with_timezone(&chrono::Utc)).num_days())
-        .unwrap_or(0);
-    Some(days)
+    let raw = std::fs::read_to_string(path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let timestamp = json.get("timestamp").and_then(|v| v.as_str())?;
+    let then = if let Ok(naive) =
+        chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%d %H:%M:%S")
+    {
+        match naive.and_local_timezone(chrono::Local) {
+            chrono::LocalResult::Single(local) => local.with_timezone(&chrono::Utc),
+            _ => return None,
+        }
+    } else if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(timestamp) {
+        dt.with_timezone(&chrono::Utc)
+    } else {
+        return None;
+    };
+    if then > now {
+        return None;
+    }
+    Some((now - then).num_days())
 }
 
 pub fn security_audit_at(
@@ -120,7 +130,12 @@ pub fn security_audit_at(
     };
     let (critical, high, medium) = (sev("Critical"), sev("High"), sev("Medium"));
 
-    let days = scan_age_days_at(path, now).unwrap_or(0);
+    let timestamp = json["timestamp"].as_str().unwrap_or("unknown");
+    let Some(days) = scan_age_days_at(path, now) else {
+        return Measurement::warn(format!(
+            "scan date unreadable ({timestamp}) -- run: core security scan"
+        ));
+    };
     let age = match days {
         0 => "today".to_string(),
         1 => "1 day ago".to_string(),
