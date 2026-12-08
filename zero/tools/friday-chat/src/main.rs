@@ -537,7 +537,7 @@ fn friday_natural(db: &Connection, input: &str) -> String {
     }
 }
 
-/// FQL: friday where [field] [op] [value]
+/// FQL: friday where \[field\] \[op\] \[value\]
 fn friday_where(db: &Connection, condition: &str) -> String {
     if condition.is_empty() {
         return "Usage: where [field] [op] [value]\nFields: risk, domain, confidence, health, source\nOps: > < = !=\nExample: where confidence > 0.8".to_string();

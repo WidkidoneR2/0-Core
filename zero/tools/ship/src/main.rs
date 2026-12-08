@@ -101,8 +101,8 @@ use zero_core::differs;
 /// deploys in an afternoon then nothing for a month leaves either everything or
 /// nothing, depending which side of the window you land on. A count is deterministic.
 ///
-/// Backups are named tool@<mtime>. Older ones from before that change are named
-/// tool@<version>, and a plain string sort would rank core@3.2.10 beside a ten-digit
+/// Backups are named tool@`<mtime>`. Older ones from before that change are named
+/// tool@`<version>`, and a plain string sort would rank core@3.2.10 beside a ten-digit
 /// epoch and keep it forever. Anything whose suffix is not all digits is treated as
 /// oldest, so the legacy names age out first.
 ///
