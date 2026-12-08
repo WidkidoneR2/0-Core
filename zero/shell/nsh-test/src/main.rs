@@ -9932,10 +9932,15 @@ mod int388_info_write_tests {
 
     fn bin_next_to_the_tests(name: &str) -> std::path::PathBuf {
         let exe = std::env::current_exe().expect("test binary");
-        let dir = exe.parent().and_then(|p| p.parent()).expect("target dir");
-        let path = dir.join(name);
-        assert!(path.exists(), "missing {name} at {}", path.display());
-        path
+        let mut dir = exe.parent();
+        while let Some(here) = dir {
+            let path = here.join(name);
+            if path.is_file() {
+                return path;
+            }
+            dir = here.parent();
+        }
+        panic!("missing {name}; build novashell first (cargo build -p novashell)");
     }
 
     fn ask_info(root: &Path) {
