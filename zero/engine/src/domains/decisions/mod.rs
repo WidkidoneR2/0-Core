@@ -44,9 +44,12 @@ pub struct DecisionContext {
     pub health_score: Option<u8>,
     pub active_intent_count: u8,
     pub git_churn_level: u8,
-    pub recent_error_count: u8,
-    pub update_recency_days: u8,
-    pub security_scan_age_days: u8,
+    #[serde(default)]
+    pub recent_error_count: Option<u8>,
+    #[serde(default)]
+    pub update_recency_days: Option<u8>,
+    #[serde(default)]
+    pub security_scan_age_days: Option<i64>,
 }
 
 impl DecisionContext {
@@ -63,9 +66,9 @@ impl DecisionContext {
             health_score,
             active_intent_count,
             git_churn_level,
-            recent_error_count: 0,
-            update_recency_days: 7,
-            security_scan_age_days: 1,
+            recent_error_count: None,
+            update_recency_days: None,
+            security_scan_age_days: zero_doctor::probes::security::scan_age_days(),
         }
     }
 
@@ -107,10 +110,18 @@ impl DecisionContext {
         if self.git_churn_level > 2 {
             risk += 0.15;
         }
-        if self.security_scan_age_days > 7 {
+        if self.scan_overdue() {
             risk += 0.1;
         }
         risk.min(1.0)
+    }
+
+    /// A scan that was never read, or one older than 7 days.
+    pub fn scan_overdue(&self) -> bool {
+        match self.security_scan_age_days {
+            None => true,
+            Some(days) => days > 7,
+        }
     }
 
     pub fn health_label(&self) -> String {
@@ -220,8 +231,13 @@ pub fn decide(ctx: &AppContext, description: &str, intent_id: Option<&str>) -> C
     if context.git_churn_level > 1 {
         signals.push("elevated git churn");
     }
-    if context.security_scan_age_days > 7 {
-        signals.push("security scan outdated");
+    if context.scan_overdue() {
+        let line = if context.security_scan_age_days.is_none() {
+            "security scan never run"
+        } else {
+            "security scan outdated"
+        };
+        signals.push(line);
     }
 
     if signals.is_empty() {
@@ -230,6 +246,13 @@ pub fn decide(ctx: &AppContext, description: &str, intent_id: Option<&str>) -> C
         for signal in &signals {
             println!("  {} {}", "⚠".yellow(), signal.yellow());
         }
+    }
+    if context.scan_overdue() {
+        println!(
+            "  {} Run security scan: {}",
+            "→".dimmed(),
+            "core security scan".bright_cyan()
+        );
     }
 
     let risk_color = match risk_label {
@@ -931,8 +954,13 @@ pub fn advise(ctx: &AppContext, planned_decision: Option<&str>) -> CoreResult<()
     if context.git_churn_level > 2 {
         signals.push(("⚠", "high git churn — risky time for large changes"));
     }
-    if context.security_scan_age_days > 7 {
-        signals.push(("⚠", "security scan outdated — run core security scan"));
+    if context.scan_overdue() {
+        let line = if context.security_scan_age_days.is_none() {
+            "security scan never run"
+        } else {
+            "security scan outdated — run core security scan"
+        };
+        signals.push(("⚠", line));
     }
 
     // Audit signal — check stale tools from audit_scores
@@ -2031,9 +2059,9 @@ mod int391_decision_tests {
             health_score: Some(91),
             active_intent_count: 0,
             git_churn_level: 0,
-            recent_error_count: 0,
-            update_recency_days: 7,
-            security_scan_age_days: 1,
+            recent_error_count: None,
+            update_recency_days: None,
+            security_scan_age_days: Some(1),
         };
         assert_eq!(context.fingerprint(), "CTX-5CAE");
     }

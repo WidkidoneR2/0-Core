@@ -63,8 +63,13 @@ pub fn scenario(ctx: &AppContext, description: &str) -> CoreResult<()> {
     if context.git_churn_level > 2 {
         signals.push("high git churn");
     }
-    if context.security_scan_age_days > 7 {
-        signals.push("security scan outdated");
+    if context.scan_overdue() {
+        let line = if context.security_scan_age_days.is_none() {
+            "security scan never run"
+        } else {
+            "security scan outdated"
+        };
+        signals.push(line);
     }
 
     println!("  {}", "Risk Signals:".bright_white().bold());
@@ -191,7 +196,7 @@ pub fn scenario(ctx: &AppContext, description: &str) -> CoreResult<()> {
             "d".bright_cyan()
         );
     }
-    if context.security_scan_age_days > 7 {
+    if context.scan_overdue() {
         println!(
             "    {} Run security scan: {}",
             "→".dimmed(),
