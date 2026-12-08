@@ -19,9 +19,5 @@ git2 = "0.18"
 anyhow = "1.0"
 thiserror = "1.0"
 
-# NEW: For risk/graph storage
-serde_json = "1.0"
-chrono = "0.4"
-
 # NEW: Shared Project 0 infrastructure
 
