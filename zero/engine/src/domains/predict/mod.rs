@@ -345,12 +345,7 @@ pub fn health(ctx: &AppContext) -> CoreResult<()> {
     let scores: Vec<(i64, i64)> = runs
         .iter()
         .filter_map(|(payload, ts)| {
-            let h = payload
-                .as_deref()
-                .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-                .and_then(|v| v["detail"]["health"].as_i64())
-                .unwrap_or(95);
-            Some((*ts, h))
+            crate::domains::events::run_health(payload.as_deref()).map(|h| (*ts, h))
         })
         .collect();
 
@@ -395,7 +390,10 @@ pub fn health(ctx: &AppContext) -> CoreResult<()> {
     let sum_x2: f64 = (0..scores.len()).map(|i| (i as f64).powi(2)).sum();
     let slope = (n * sum_xy - sum_x * sum_y) / (n * sum_x2 - sum_x.powi(2));
 
-    let current = scores.last().map(|(_, h)| *h).unwrap_or(95);
+    let Some(current) = scores.last().map(|(_, h)| *h) else {
+        println!("  {} not enough data", "○".dimmed());
+        return Ok(());
+    };
     let predicted_3 = (current as f64 + slope * 3.0).clamp(0.0, 100.0) as i64;
     let predicted_7 = (current as f64 + slope * 7.0).clamp(0.0, 100.0) as i64;
 
@@ -462,14 +460,9 @@ pub fn decline(ctx: &AppContext) -> CoreResult<()> {
     let scores: Vec<i64> = stmt
         .query_map([], |r| {
             let p: Option<String> = r.get(0)?;
-            let h = p
-                .as_deref()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-                .and_then(|v| v["detail"]["health"].as_i64())
-                .unwrap_or(95);
-            Ok(h)
+            Ok(crate::domains::events::run_health(p.as_deref()))
         })?
-        .filter_map(|r| r.ok())
+        .filter_map(|r| r.ok().flatten())
         .collect();
 
     if scores.len() < 3 {
@@ -478,7 +471,7 @@ pub fn decline(ctx: &AppContext) -> CoreResult<()> {
     }
 
     let recent_avg = scores.iter().sum::<i64>() / scores.len() as i64;
-    let min_score = *scores.iter().min().unwrap_or(&95);
+    let min_score = *scores.iter().min().expect("measured readings remain");
     let dropping = scores.windows(2).all(|w| w[0] <= w[1]); // reversed: latest first
 
     println!("  {} Last {} doctor runs", "▶".bright_cyan(), scores.len());
