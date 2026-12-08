@@ -8362,7 +8362,8 @@ fn main() {
     // Validation is before run_cases(all_tests()). A category run passes only that subset.
 
     // The cache home is set once, before any shell starts, so the caret file stays in this run.
-    {
+    // --info only reads. Creating the directory here would be a write, so a query skips it.
+    if !show_info {
         let cache = format!("{}/cache", repl::case_db_dir());
         let _ = std::fs::create_dir_all(&cache);
         std::env::set_var("XDG_CACHE_HOME", &cache);
@@ -8383,18 +8384,45 @@ fn main() {
         all_tests()
     };
 
-    let ident = std::process::Command::new(repl::fsh_bin())
-        .env_remove("NSH_VERSION")
-        .env_remove("NSH_BUILD")
-        .arg("-c")
-        .arg("echo $NSH_VERSION $NSH_BUILD")
+    // A normal run asks the shell with -c, which opens state.db. --info uses
+    // --version, which returns before that open, so the query writes nothing.
+    // NSH_BUILD is that process's own path, so it matches the path below and
+    // the banner adds no separate build token.
+    let shell_path = repl::fsh_bin();
+    let mut ask = std::process::Command::new(&shell_path);
+    ask.env_remove("NSH_VERSION").env_remove("NSH_BUILD");
+    if show_info {
+        ask.arg("--version").env_remove("NSH_OBSERVE_FILE");
+    } else {
+        ask.arg("-c").arg("echo $NSH_VERSION $NSH_BUILD");
+    }
+    let ident = ask
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|_| String::new());
     let mut words = ident.split_whitespace();
-    let shell_version = words.next().filter(|w| !w.is_empty()).unwrap_or("unknown");
-    let shell_build = words.next().filter(|w| !w.is_empty()).unwrap_or("unknown");
-    let shell_path = repl::fsh_bin();
+    let (shell_version, shell_build) = if show_info {
+        let first = words.next().unwrap_or("unknown");
+        let version = if first.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            first.to_string()
+        } else {
+            words.next().unwrap_or("unknown").to_string()
+        };
+        (version, shell_path.clone())
+    } else {
+        (
+            words
+                .next()
+                .filter(|w| !w.is_empty())
+                .unwrap_or("unknown")
+                .to_string(),
+            words
+                .next()
+                .filter(|w| !w.is_empty())
+                .unwrap_or("unknown")
+                .to_string(),
+        )
+    };
 
     let manifest_path = nsh_test_manifest_rel();
     let source = match std::fs::read_to_string(&manifest_path) {
@@ -9841,5 +9869,138 @@ mod int388_info_tests {
             count_line.contains("10 categories"),
             "the cases line does not say 10 categories: {count_line}"
         );
+        let column = |label: &str| {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with(label))
+                .unwrap_or_else(|| panic!("missing {label}"));
+            let after = line.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+            let spaces = after.len() - after.trim_start().len();
+            (line.len() - after.len()) + spaces
+        };
+        let built_at = column("built");
+        assert_eq!(column("tested"), built_at, "tested value column");
+        assert_eq!(column("shell"), built_at, "shell value column");
+        assert_eq!(column("compare"), built_at, "compare value column");
+    }
+}
+
+#[cfg(test)]
+mod int388_info_write_tests {
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn scratch() -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("nsh-info-{}-{}", std::process::id(), nanos));
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(&root).expect("scratch root");
+        for name in ["home", "state", "cache", "xdg"] {
+            builder.create(root.join(name)).expect("scratch part");
+        }
+        root
+    }
+
+    fn directories(root: &Path) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for ent in std::fs::read_dir(&dir).expect("read dir") {
+                let ent = ent.expect("entry");
+                if ent.file_type().expect("file type").is_dir() {
+                    let path = ent.path();
+                    names.push(
+                        path.strip_prefix(root)
+                            .expect("under scratch")
+                            .display()
+                            .to_string(),
+                    );
+                    pending.push(path);
+                }
+            }
+        }
+        names.sort();
+        names
+    }
+
+    fn bin_next_to_the_tests(name: &str) -> std::path::PathBuf {
+        let exe = std::env::current_exe().expect("test binary");
+        let dir = exe.parent().and_then(|p| p.parent()).expect("target dir");
+        let path = dir.join(name);
+        assert!(path.exists(), "missing {name} at {}", path.display());
+        path
+    }
+
+    fn ask_info(root: &Path) {
+        let nsh = bin_next_to_the_tests("nsh");
+        let home = root.join("home");
+        let state = root.join("state");
+        let db = state.join("state.db");
+        let status = Command::new(bin_next_to_the_tests("nsh-test"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("XDG_STATE_HOME", root.join("xdg"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("ZERO_STATE_DIR", &state)
+            .env("ZERO_STATE_DB", &db)
+            .env("PATH", "/usr/bin:/bin")
+            .env("NSH_BIN", &nsh)
+            .env("NO_COLOR", "1")
+            .env("TERM", "dumb")
+            .arg("--info")
+            .status()
+            .expect("nsh-test --info");
+        assert!(status.success(), "--info exited {status}");
+    }
+
+    #[test]
+    fn int388_info_creates_nothing_and_leaves_a_ledger_alone() {
+        let root = scratch();
+        let db = root.join("state").join("state.db");
+        let before_dirs = directories(&root);
+        ask_info(&root);
+        assert!(!db.exists(), "--info created the state database");
+        assert_eq!(
+            directories(&root),
+            before_dirs,
+            "--info created a directory"
+        );
+
+        std::fs::write(&db, b"ledger-bytes").expect("plant the ledger");
+        let touch = Command::new("touch")
+            .args(["-d", "2020-01-02 03:04:05"])
+            .arg(&db)
+            .status()
+            .expect("touch");
+        assert!(touch.success());
+        let planted = std::fs::read(&db).expect("read planted ledger");
+        let planted_mtime = std::fs::metadata(&db)
+            .expect("mtime")
+            .modified()
+            .expect("time");
+        let before_dirs = directories(&root);
+        ask_info(&root);
+        assert_eq!(std::fs::read(&db).expect("read ledger"), planted);
+        assert_eq!(
+            std::fs::metadata(&db)
+                .expect("mtime")
+                .modified()
+                .expect("time"),
+            planted_mtime,
+            "--info changed the ledger mtime"
+        );
+        assert_eq!(
+            directories(&root),
+            before_dirs,
+            "--info created a directory"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

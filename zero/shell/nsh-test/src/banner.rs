@@ -113,7 +113,7 @@ results  {results}
 categories  {category_names}
 built    {built_path}  {built_when}  {built_bytes}
 tested   {shell_path}  {tested_when}  {tested_bytes}
-compare   {build_compare}
+compare  {build_compare}
 ",
         version = facts.version,
         shell_version = facts.shell_version,
