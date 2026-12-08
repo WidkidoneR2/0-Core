@@ -33,7 +33,7 @@ pub fn scenario(ctx: &AppContext, description: &str) -> CoreResult<()> {
     println!("  {}", "Current State:".bright_white().bold());
     println!(
         "    Health:         {}",
-        format!("{}%", context.health_score).bright_green()
+        context.health_label().bright_green()
     );
     println!(
         "    Active intents: {}",
@@ -48,10 +48,10 @@ pub fn scenario(ctx: &AppContext, description: &str) -> CoreResult<()> {
 
     // Risk signals
     let mut signals: Vec<&str> = vec![];
-    if context.health_score < 95 {
+    if context.health_score.is_some_and(|h| h < 95) {
         signals.push("health below 95%");
     }
-    if context.health_score < 90 {
+    if context.health_score.is_some_and(|h| h < 90) {
         signals.push("health significantly degraded");
     }
     if context.active_intent_count > 2 {
@@ -184,7 +184,7 @@ pub fn scenario(ctx: &AppContext, description: &str) -> CoreResult<()> {
             "cpc pre-scenario".bright_cyan()
         );
     }
-    if context.health_score < 95 {
+    if context.health_score.is_some_and(|h| h < 95) {
         println!(
             "    {} Improve health first: {}",
             "→".dimmed(),

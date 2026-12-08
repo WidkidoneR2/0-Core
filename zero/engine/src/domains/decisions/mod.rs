@@ -41,7 +41,7 @@ pub fn ensure_schema(ctx: &AppContext) -> CoreResult<()> {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DecisionContext {
-    pub health_score: u8,
+    pub health_score: Option<u8>,
     pub active_intent_count: u8,
     pub git_churn_level: u8,
     pub recent_error_count: u8,
@@ -51,12 +51,7 @@ pub struct DecisionContext {
 
 impl DecisionContext {
     pub fn capture(ctx: &AppContext) -> Self {
-        // Read health from cache
-        let health_score =
-            std::fs::read_to_string(zero_core::paths::cache_dir().join("health_score"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u8>().ok())
-                .unwrap_or(95);
+        let health_score = zero_core::paths::read_health();
 
         // Count active intents from ledger
         let active_intent_count = count_active_intents(ctx);
@@ -77,11 +72,15 @@ impl DecisionContext {
     /// Generate a 4-char hex context fingerprint
     /// Similar system states produce similar hashes
     pub fn fingerprint(&self) -> String {
+        let health_bucket = match self.health_score {
+            Some(h) => ((h / 10) * 10).to_string(),
+            None => "x".to_string(),
+        };
         let normalized = format!(
             "h{}i{}c{}",
-            (self.health_score / 10) * 10,   // round to 10s
-            self.active_intent_count.min(5), // cap at 5
-            self.git_churn_level.min(3),     // low/med/high/critical
+            health_bucket,
+            self.active_intent_count.min(5),
+            self.git_churn_level.min(3),
         );
         let hash = simple_hash(&normalized);
         format!("CTX-{:04X}", hash & 0xFFFF)
@@ -90,10 +89,10 @@ impl DecisionContext {
     /// Calculate risk score 0.0-1.0
     pub fn risk_score(&self) -> f64 {
         let mut risk = 0.0f64;
-        if self.health_score < 95 {
+        if self.health_score.is_some_and(|h| h < 95) {
             risk += 0.2;
         }
-        if self.health_score < 90 {
+        if self.health_score.is_some_and(|h| h < 90) {
             risk += 0.2;
         }
         if self.active_intent_count > 2 {
@@ -112,6 +111,13 @@ impl DecisionContext {
             risk += 0.1;
         }
         risk.min(1.0)
+    }
+
+    pub fn health_label(&self) -> String {
+        match self.health_score {
+            Some(h) => format!("{h}%"),
+            None => "not measured".to_string(),
+        }
     }
 
     pub fn risk_label(&self) -> &'static str {
@@ -189,7 +195,7 @@ pub fn decide(ctx: &AppContext, description: &str, intent_id: Option<&str>) -> C
     println!(
         "  {} {}",
         "Health:".dimmed(),
-        format!("{}%", context.health_score).bright_green()
+        context.health_label().bright_green()
     );
     println!(
         "  {} {}",
@@ -205,7 +211,7 @@ pub fn decide(ctx: &AppContext, description: &str, intent_id: Option<&str>) -> C
 
     // Risk signals
     let mut signals: Vec<&str> = vec![];
-    if context.health_score < 95 {
+    if context.health_score.is_some_and(|h| h < 95) {
         signals.push("health below 95%");
     }
     if context.active_intent_count > 2 {
@@ -880,7 +886,7 @@ pub fn advise(ctx: &AppContext, planned_decision: Option<&str>) -> CoreResult<()
     println!("  {}", "Current State:".bright_white().bold());
     println!(
         "    Health:          {}",
-        format!("{}%", context.health_score).bright_green()
+        context.health_label().bright_green()
     );
     println!(
         "    Active intents:  {}",
@@ -904,10 +910,10 @@ pub fn advise(ctx: &AppContext, planned_decision: Option<&str>) -> CoreResult<()
     // Risk signals
     println!();
     let mut signals: Vec<(&str, &str)> = vec![];
-    if context.health_score < 95 {
+    if context.health_score.is_some_and(|h| h < 95) {
         signals.push(("⚠", "health below 95% — consider running doctor first"));
     }
-    if context.health_score < 90 {
+    if context.health_score.is_some_and(|h| h < 90) {
         signals.push(("⚠", "health significantly degraded — high regression risk"));
     }
     if context.active_intent_count > 2 {
@@ -1038,7 +1044,7 @@ pub fn advise(ctx: &AppContext, planned_decision: Option<&str>) -> CoreResult<()
     println!("    {}", risk_color);
 
     // Specific suggestions based on signals
-    if context.health_score < 95 {
+    if context.health_score.is_some_and(|h| h < 95) {
         println!(
             "    {} Run {} before proceeding",
             "→".dimmed(),
@@ -2022,7 +2028,7 @@ mod int391_decision_tests {
     #[test]
     fn int391_f0077_known_health_fingerprints_as_before() {
         let context = DecisionContext {
-            health_score: 91,
+            health_score: Some(91),
             active_intent_count: 0,
             git_churn_level: 0,
             recent_error_count: 0,
