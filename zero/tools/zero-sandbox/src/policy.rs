@@ -65,6 +65,9 @@ pub struct SandboxPolicy {
     /// session report and the emitted event rather than scrolling past on stderr.
     #[serde(default)]
     pub require: Vec<String>,
+    /// When set, --allow-degraded is refused and the run does not start.
+    #[serde(default)]
+    pub never_degrade: bool,
     #[serde(default = "default_memory")]
     pub max_memory_mb: u64,
     #[serde(default = "default_true")]

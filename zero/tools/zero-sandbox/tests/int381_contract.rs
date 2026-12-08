@@ -453,7 +453,9 @@ fn int381_allow_degraded_runs_when_net_is_missing() {
         ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", combined(&out));
+    let text = combined(&out);
+    assert_eq!(out.status.code(), Some(3), "{text}");
+    assert!(text.contains("never runs degraded"), "{text}");
 }
 
 /// Red on main: with HOME unset the default watch invents /home/christian.

@@ -81,3 +81,4 @@ allow_net = false
 allow_fs_write = true
 allow_env = ["PATH", "TERM"]
 require = ["seccomp", "net"]
+never_degrade = true

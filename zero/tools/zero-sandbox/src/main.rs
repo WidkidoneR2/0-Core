@@ -49,7 +49,8 @@ enum Commands {
         ///
         /// Without this, a sandbox that cannot deliver what it promised refuses rather than
         /// running the command anyway and reporting success. With it, the run proceeds and the
-        /// degradation is named in the report and the event.
+        /// degradation is named in the report and the event. A policy marked never_degrade
+        /// refuses this flag.
         #[arg(long)]
         allow_degraded: bool,
 
@@ -601,6 +602,17 @@ fn main() -> Result<()> {
             } else {
                 None
             };
+            if allow_degraded {
+                if let Some(p) = active_policy.as_ref() {
+                    if p.never_degrade {
+                        println!(
+                            "  REFUSED -- policy {} never runs degraded; --allow-degraded is not accepted",
+                            p.name
+                        );
+                        std::process::exit(3);
+                    }
+                }
+            }
 
             println!("   Session: {}", session_id.dimmed());
             println!("   Command: {}", command_str.bright_white());
