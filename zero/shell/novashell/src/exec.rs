@@ -1582,7 +1582,9 @@ mod preexec_boundary_tests {
             let home = base.join("home");
             std::fs::create_dir_all(&home).unwrap();
             std::os::unix::fs::symlink(repo, home.join("0-core")).unwrap();
-            let filter = format!("{}::blocks_aliased_rm_on_repo_source", module_path!());
+            let module = module_path!();
+            let module = module.split_once("::").map(|(_, rest)| rest).unwrap_or(module);
+            let filter = format!("{module}::blocks_aliased_rm_on_repo_source");
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([&filter, "--exact", "--test-threads=1", "--nocapture"])
                 .env_clear()
@@ -1594,7 +1596,12 @@ mod preexec_boundary_tests {
             let _ = std::fs::remove_dir_all(&base);
             let text = String::from_utf8_lossy(&out.stdout).to_string()
                 + &String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "{text}");
+            assert!(
+                out.status.success()
+                    && text.contains("running 1 test")
+                    && text.contains("1 passed"),
+                "child did not run the one test ({filter}): {text}"
+            );
             return;
         }
         let intents = zero_core::paths::intents_dir()

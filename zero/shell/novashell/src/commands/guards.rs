@@ -70,6 +70,7 @@ fn checkout_child(mark: &str, filter: &str) {
     let home = base.join("home");
     std::fs::create_dir_all(&home).unwrap();
     std::os::unix::fs::symlink(repo, home.join("0-core")).unwrap();
+    let filter = filter.split_once("::").map(|(_, rest)| rest).unwrap_or(filter);
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([filter, "--exact", "--test-threads=1", "--nocapture"])
         .env_clear()
@@ -81,7 +82,10 @@ fn checkout_child(mark: &str, filter: &str) {
     let _ = std::fs::remove_dir_all(&base);
     let text =
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{text}");
+    assert!(
+        out.status.success() && text.contains("running 1 test") && text.contains("1 passed"),
+        "child did not run the one test ({filter}): {text}"
+    );
 }
 
 #[cfg(test)]

@@ -2522,10 +2522,9 @@ mod tests {
             let home = base.join("home");
             std::fs::create_dir_all(&home).unwrap();
             std::os::unix::fs::symlink(repo, home.join("0-core")).unwrap();
-            let filter = format!(
-                "{}::every_live_row_of_the_real_registry_is_compared",
-                module_path!()
-            );
+            let module = module_path!();
+            let module = module.split_once("::").map(|(_, rest)| rest).unwrap_or(module);
+            let filter = format!("{module}::every_live_row_of_the_real_registry_is_compared");
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([&filter, "--exact", "--test-threads=1", "--nocapture"])
                 .env_clear()
@@ -2537,7 +2536,12 @@ mod tests {
             let _ = std::fs::remove_dir_all(&base);
             let text = String::from_utf8_lossy(&out.stdout).to_string()
                 + &String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "{text}");
+            assert!(
+                out.status.success()
+                    && text.contains("running 1 test")
+                    && text.contains("1 passed"),
+                "child did not run the one test ({filter}): {text}"
+            );
             return;
         }
         let root = zero_core::paths::core_dir();
