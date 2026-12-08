@@ -263,6 +263,47 @@ mod tests {
     }
 
     #[test]
+    fn int390_f0191_manifest_warnings_are_not_rustdoc_warnings() {
+        let m = docs_measurement(
+            true,
+            "warning: workspace (manifest) generated 18 warnings\n",
+        );
+        assert_eq!(m.status, Status::Warn);
+        assert!(
+            m.message.contains("18 cargo manifest warning(s)"),
+            "{}",
+            m.message
+        );
+        assert!(!m.message.contains("rustdoc warning"), "{}", m.message);
+        let clean = docs_measurement(true, "");
+        assert_eq!(clean.status, Status::Pass);
+        assert_eq!(clean.message, "cargo doc clean, 0 warnings");
+    }
+
+    #[test]
+    fn int390_f0191_rustdoc_summaries_are_summed() {
+        let stderr = "\
+warning: `friday-chat` (bin \"friday-chat\" doc) generated 5 warnings
+warning: `ship` (bin \"ship\" doc) generated 2 warnings
+";
+        let m = docs_measurement(true, stderr);
+        assert_eq!(m.status, Status::Warn);
+        assert!(m.message.contains("7 rustdoc warning(s)"), "{}", m.message);
+        let mixed = format!("{stderr}warning: workspace (manifest) generated 18 warnings\n");
+        let both = docs_measurement(true, &mixed);
+        assert!(
+            both.message.contains("7 rustdoc warning(s)"),
+            "{}",
+            both.message
+        );
+        assert!(
+            both.message.contains("18 cargo manifest warning(s)"),
+            "{}",
+            both.message
+        );
+    }
+
+    #[test]
     fn intent_ledger_says_unknown_when_it_cannot_ask() {
         let m = intent_ledger();
         assert!(!m.message.is_empty());

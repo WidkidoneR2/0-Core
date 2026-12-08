@@ -7982,6 +7982,90 @@ print('CLASS-DONE')"##;
             }
         },
     ));
+    results.push(test(
+        "repl_390_f0094_multiline_quote_expands_alias",
+        Category::Repl,
+        || {
+            let out = repl::run_repl_lines(&["alias zzd='echo ALIASED'", "zzd ; echo \"a\n/ b\""])?;
+            let text = out.join("\n");
+            let echoed = text.contains("\na") || text.lines().any(|l| l.trim() == "a");
+            if text.contains("ALIASED")
+                && echoed
+                && text.contains("/ b")
+                && !text.contains("not found")
+            {
+                Ok(())
+            } else {
+                Err(format!("multi-line alias did not run: {out:?}"))
+            }
+        },
+    ));
+    results.push(test(
+        "repl_390_f0039_typed_ahead_del_deletes",
+        Category::Repl,
+        || {
+            let del = "\u{7f}";
+            let lead = repl::run_repl_lines(&[&format!("\u{1}{del}echo hi\n")])?;
+            let mid = repl::run_repl_lines(&[&format!("\u{1}ech{del}{del}{del}echo ok\n")])?;
+            let lead_text = lead.join("\n");
+            let mid_text = mid.join("\n");
+            if lead_text.contains("hi")
+                && !lead_text.contains("not found")
+                && mid_text.contains("ok")
+                && !mid_text.contains("not found")
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "DEL did not edit the line: lead {lead:?} mid {mid:?}"
+                ))
+            }
+        },
+    ));
+    results.push(test(
+        "repl_390_f0040_recalled_long_line_plus_append_runs_both",
+        Category::Repl,
+        || {
+            let body = "A".repeat(1500);
+            let first = format!("echo {body}");
+            let recall = format!("\u{1}\u{1b}[A ZZMARK\n");
+            let out = repl::run_repl_lines(&[&first, &recall])?;
+            let text = out.join("\n");
+            if !text.contains("ZZMARK") {
+                return Err(format!("recalled output did not end with the mark: {text}"));
+            }
+            let dir = repl::case_db_dir();
+            let mut found = false;
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for ent in rd.flatten() {
+                    let path = ent.path();
+                    let Ok(conn) = rusqlite::Connection::open(&path) else {
+                        continue;
+                    };
+                    let Ok(mut stmt) =
+                        conn.prepare("SELECT command FROM shell_history ORDER BY id")
+                    else {
+                        continue;
+                    };
+                    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+                        continue;
+                    };
+                    for row in rows.flatten() {
+                        if row.ends_with("ZZMARK") {
+                            found = true;
+                        }
+                    }
+                }
+            }
+            if found {
+                Ok(())
+            } else {
+                Err(format!(
+                    "no shell_history row ends with ZZMARK; output {text}"
+                ))
+            }
+        },
+    ));
     apply_wait_groups(&mut results);
     results
 }

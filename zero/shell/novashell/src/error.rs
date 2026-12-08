@@ -67,6 +67,44 @@ mod flow_error_tests {
         let e = FlowError::CommandNotFound("frobnicate".to_string());
         assert_eq!(e.to_string(), "command not found: frobnicate");
     }
+
+    fn plain(s: &str) -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == 0x1b && i + 1 < b.len() && b[i + 1] == b'[' {
+                i += 2;
+                while i < b.len() && !b[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                if i < b.len() {
+                    i += 1;
+                }
+                continue;
+            }
+            out.push(b[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn int390_f0037_control_byte_in_not_found_word_is_shown() {
+        let e = FlowError::CommandNotFound("\u{7f}d".to_string());
+        let shown = e.to_string();
+        let colored = plain(&e.display_colored());
+        for text in [shown, colored] {
+            assert!(
+                text.contains("\\x7f"),
+                "a control byte must be written as hex, got {text:?}"
+            );
+            assert!(
+                !text.contains('\u{7f}'),
+                "the raw control byte is still in {text:?}"
+            );
+        }
+    }
 }
 
 /// A structured shell error — code, message, suggestion, context
