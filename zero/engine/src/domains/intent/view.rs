@@ -247,7 +247,12 @@ pub fn order(mut rows: Vec<FindingRow>) -> Vec<FindingRow> {
 
 /// Substring on every column, then the key. `Open` keeps state open. `High`
 /// keeps severity high. `All` keeps every row the substring left.
-pub fn apply_filter(rows: &[FindingRow], query: &str, key: KeyFilter) -> Vec<FindingRow> {
+pub fn apply_filter(
+    rows: &[FindingRow],
+    query: &str,
+    key: KeyFilter,
+    cutoff: &str,
+) -> Vec<FindingRow> {
     let q = query.to_lowercase();
     rows.iter()
         .filter(|row| {
@@ -261,7 +266,7 @@ pub fn apply_filter(rows: &[FindingRow], query: &str, key: KeyFilter) -> Vec<Fin
                 KeyFilter::Open => row.state == "open",
                 KeyFilter::High => row.severity == "high",
                 KeyFilter::Fixed => row.state == "solved",
-                KeyFilter::New => row.found.len() == 10,
+                KeyFilter::New => row.found.len() == 10 && row.found.as_str() >= cutoff,
             };
             typed && keyed
         })
@@ -515,16 +520,16 @@ mod g7_findings_view_tests {
     #[test]
     fn g7_substring_filter() {
         let rows = rows();
-        let hit = apply_filter(&rows, "0003", KeyFilter::All);
+        let hit = apply_filter(&rows, "0003", KeyFilter::All, "");
         assert_eq!(ids(&hit), vec!["F-0003"]);
-        let lows = apply_filter(&rows, "low", KeyFilter::All);
+        let lows = apply_filter(&rows, "low", KeyFilter::All, "");
         assert_eq!(ids(&lows), vec!["F-0003", "F-0005"]);
     }
 
     #[test]
     fn g7_key_o_is_open_only() {
         let rows = rows();
-        let open = apply_filter(&rows, "", KeyFilter::Open);
+        let open = apply_filter(&rows, "", KeyFilter::Open, "");
         assert!(open.iter().all(|r| r.state == "open"));
         assert_eq!(
             ids(&open),
@@ -535,7 +540,7 @@ mod g7_findings_view_tests {
     #[test]
     fn g7_key_h_is_high_only() {
         let rows = rows();
-        let high = apply_filter(&rows, "", KeyFilter::High);
+        let high = apply_filter(&rows, "", KeyFilter::High, "");
         assert!(high.iter().all(|r| r.severity == "high"));
         assert_eq!(ids(&high), vec!["F-0001", "F-0006"]);
     }
@@ -543,7 +548,7 @@ mod g7_findings_view_tests {
     #[test]
     fn g7_key_a_shows_all() {
         let rows = rows();
-        let all = apply_filter(&rows, "", KeyFilter::All);
+        let all = apply_filter(&rows, "", KeyFilter::All, "");
         assert_eq!(all.len(), rows.len());
         assert_eq!(ids(&all), ids(&rows));
     }

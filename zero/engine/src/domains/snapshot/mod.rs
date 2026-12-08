@@ -8,8 +8,8 @@ use crate::app::context::AppContext;
 use crate::capabilities::Capability;
 use crate::errors::CoreResult;
 use crate::runtime::json_text;
-use rusqlite::OptionalExtension;
 use colored::*;
+use rusqlite::OptionalExtension;
 
 pub fn narrative(ctx: &AppContext, json: bool, save: bool) -> CoreResult<()> {
     ctx.capabilities

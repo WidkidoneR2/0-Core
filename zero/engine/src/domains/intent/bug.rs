@@ -304,7 +304,9 @@ fn is_day(s: &str) -> bool {
     s.len() == 10
         && s.as_bytes()[4] == b'-'
         && s.as_bytes()[7] == b'-'
-        && s.bytes().enumerate().all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+        && s.bytes()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
 }
 
 fn day_minus(day: &str, n: i64) -> String {
@@ -360,7 +362,12 @@ pub fn render_sections(sections: &Sections, today: &str) -> String {
         };
         db.cmp(&da)
     });
-    let count = |name: &str| needs.iter().filter(|r| severity_bucket(&r.severity) == name).count();
+    let count = |name: &str| {
+        needs
+            .iter()
+            .filter(|r| severity_bucket(&r.severity) == name)
+            .count()
+    };
     let high = count("high");
     let medium = count("medium");
     let low = count("low");
@@ -375,12 +382,20 @@ pub fn render_sections(sections: &Sections, today: &str) -> String {
         fresh.len()
     ));
     out.push_str(&format!("STILL NEEDS FIXING ({})\n", needs.len()));
-    for (name, n) in [("high", high), ("medium", medium), ("low", low), ("unrated", unrated)] {
+    for (name, n) in [
+        ("high", high),
+        ("medium", medium),
+        ("low", low),
+        ("unrated", unrated),
+    ] {
         if n == 0 {
             continue;
         }
         out.push_str(&format!("  {name} ({n})\n"));
-        for row in needs.iter().filter(|r| severity_bucket(&r.severity) == name) {
+        for row in needs
+            .iter()
+            .filter(|r| severity_bucket(&r.severity) == name)
+        {
             out.push_str(&format!("    {}  {}\n", row.id, row.what));
             out.push_str(&format!("        where: {}\n", row.at));
             match &row.state {
@@ -442,7 +457,11 @@ pub fn render_sections(sections: &Sections, today: &str) -> String {
         out.push_str(&format!("  {}  {reason}\n", row.id));
     }
     let read = sections.rows.len();
-    let agree = if sections.on_disk == read { "agree" } else { "disagree" };
+    let agree = if sections.on_disk == read {
+        "agree"
+    } else {
+        "disagree"
+    };
     out.push_str(&format!(
         "recount: {} finding files on disk, {read} records read -- they {agree}\n",
         sections.on_disk
@@ -461,7 +480,18 @@ pub fn report_answer(ctx: &AppContext, since_flag: Option<&str>) -> Result<i32, 
             crate::domains::intent::trace::last_release_day(&ctx.core_root).unwrap_or(None),
         ),
     };
-    let built = sections(&records, &fixes, &refs, &std::collections::HashMap::new(), &since);
+    let mut days = std::collections::HashMap::new();
+    if let Ok(named) = &fixes {
+        for (_, hash) in named {
+            if days.contains_key(hash) {
+                continue;
+            }
+            if let Ok(day) = fix_day(&ctx.core_root, std::slice::from_ref(hash)) {
+                days.insert(hash.clone(), day);
+            }
+        }
+    }
+    let built = sections(&records, &fixes, &refs, &days, &since);
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     print!("{}", render_sections(&built, &today));
     let code = if fixes.is_err() || refs.is_err() {
@@ -3534,10 +3564,139 @@ mod int391_bug_report_tests {
 
     #[test]
     fn int391_f0196_scratch_repo_end_to_end() {
-        let text = text_of(&[rec("F-0196", "low", "2026-12-08", "the report")]);
-        assert!(text.contains("STILL NEEDS FIXING"), "{text}");
-        assert!(text.contains("FIXED"), "{text}");
-        assert!(text.contains("NEW"), "{text}");
+        let dir = std::env::temp_dir().join(format!("core-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("zero/intents/findings")).unwrap();
+        let record = |id: &str, day: &str, what: &str| {
+            std::fs::write(
+                dir.join("zero/intents/findings").join(format!("{id}.md")),
+                format!(
+                    "---\nid: {id}\nwhat: {what}\nat: a.rs:1\nfound_by: INT-1\nfound_on: {day}\nclosed_without_fix: no\nseverity: low\n---\n"
+                ),
+            )
+            .unwrap();
+        };
+        record("F-0001", "2026-11-01", "still open");
+        record("F-0002", "2026-12-08", "now solved");
+        let git = |args: &[&str], when: &str| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .env("GIT_COMMITTER_DATE", when)
+                .env("GIT_AUTHOR_DATE", when)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"], "2026-12-01T12:00:00+0000");
+        git(&["add", "zero"], "2026-12-01T12:00:00+0000");
+        git(
+            &["commit", "-q", "-m", "add the records"],
+            "2026-12-01T12:00:00+0000",
+        );
+        git(
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "solve it",
+                "-m",
+                "Fixes: F-0002",
+            ],
+            "2026-12-02T12:00:00+0000",
+        );
+        git(
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "note it",
+                "-m",
+                "Refs: F-0001",
+            ],
+            "2026-12-03T12:00:00+0000",
+        );
+        git(
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "ship",
+                "-m",
+                "Release: 1.0.0",
+            ],
+            "2026-12-08T12:00:00+0000",
+        );
+        let root = dir.to_string_lossy().to_string();
+        let ctx = crate::app::context::AppContext {
+            runtime: crate::runtime::Runtime {
+                root: dir.clone(),
+                logs: dir.join("logs"),
+                cache: dir.join("cache"),
+                snapshots: dir.join("snapshots"),
+                locks: dir.join("locks"),
+                db: rusqlite::Connection::open_in_memory().unwrap(),
+            },
+            capabilities: crate::capabilities::CapabilityContext::granting(&[
+                crate::capabilities::Capability::FilesystemReadConfig,
+                crate::capabilities::Capability::SpawnProcess,
+            ]),
+            home: root.clone(),
+            core_root: root,
+            source_root: dir.join("zero").to_string_lossy().to_string(),
+        };
+        let code = report_answer(&ctx, None).unwrap_or(3);
+        assert_eq!(code, 0);
+        let fixes = crate::domains::intent::trace::fixes(&ctx.core_root).unwrap();
+        let refs = crate::domains::intent::trace::refs(&ctx.core_root).unwrap();
+        let release = crate::domains::intent::trace::last_release_day(&ctx.core_root)
+            .unwrap()
+            .unwrap();
+        assert_eq!(release, "2026-12-08");
+        let records =
+            crate::domains::intent::findings::read_records(&dir.join("zero/intents/findings"))
+                .unwrap();
+        let mut days = HashMap::new();
+        for (_, hash) in &fixes {
+            if let Ok(day) = super::fix_day(&ctx.core_root, std::slice::from_ref(hash)) {
+                days.insert(hash.clone(), day);
+            }
+        }
+        let text = render_sections(
+            &sections(
+                &records,
+                &Ok(fixes),
+                &Ok(refs),
+                &days,
+                &Since::Release(Some(release)),
+            ),
+            "2026-12-08",
+        );
+        let needs = text.find("STILL NEEDS FIXING").unwrap_or(0);
+        let fixed_at = text.find("FIXED").unwrap_or(0);
+        let new_at = text.find("\nNEW ").unwrap_or(0);
+        assert!(text[needs..fixed_at].contains("F-0001"), "{text}");
+        assert!(text[needs..fixed_at].contains("refs:"), "{text}");
+        assert!(text[fixed_at..new_at].contains("F-0002"), "{text}");
+        assert!(text[fixed_at..new_at].contains("2026-12-02"), "{text}");
+        assert!(text[new_at..].contains("F-0002"), "{text}");
+        assert!(!text[new_at..].contains("F-0001"), "{text}");
+        assert!(text.contains("since 2026-12-08"), "{text}");
     }
 
     #[test]

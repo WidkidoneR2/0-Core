@@ -61,6 +61,7 @@ fn tone_style(tone: Tone, color: bool, bold: bool) -> Style {
 /// the terminal. NO_COLOR keeps the screen and drops the color.
 pub fn run(ctx: &AppContext) -> CoreResult<()> {
     let cards = load_cards(ctx).map_err(CoreError::Runtime)?;
+    let cutoff = new_cutoff(&ctx.core_root);
     let color = colors_enabled(
         std::env::var_os("NO_COLOR").is_some(),
         io::stdout().is_terminal(),
@@ -85,7 +86,7 @@ pub fn run(ctx: &AppContext) -> CoreResult<()> {
         }
     };
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_loop(&mut terminal, &cards, color);
+        run_loop(&mut terminal, &cards, color, &cutoff);
     }));
     drop(terminal);
     guard.restore();
@@ -95,7 +96,23 @@ pub fn run(ctx: &AppContext) -> CoreResult<()> {
     Ok(())
 }
 
-fn run_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, cards: &[Card], color: bool) {
+fn new_cutoff(core_root: &str) -> String {
+    if let Ok(Some(day)) = super::trace::last_release_day(core_root) {
+        return day;
+    }
+    chrono::Local::now()
+        .date_naive()
+        .checked_sub_signed(chrono::Duration::days(7))
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+fn run_loop(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    cards: &[Card],
+    color: bool,
+    cutoff: &str,
+) {
     let mut key = KeyFilter::All;
     let mut search = String::new();
     let mut searching = false;
@@ -105,7 +122,7 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, cards: &[Card
     let mut scroll: u16 = 0;
     loop {
         let rows: Vec<_> = cards.iter().map(|c| c.row.clone()).collect();
-        let shown = apply_filter(&rows, &search, key);
+        let shown = apply_filter(&rows, &search, key, cutoff);
         let _ = terminal.draw(|f| {
             draw(
                 f,
@@ -118,6 +135,7 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, cards: &[Card
                 detail,
                 scroll,
                 color,
+                cutoff,
             );
         });
         let Ok(Event::Key(KeyEvent {
@@ -213,6 +231,7 @@ fn draw(
     detail: bool,
     scroll: u16,
     color: bool,
+    cutoff: &str,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -234,7 +253,10 @@ fn draw(
         .filter(|c| c.row.state == "open" || c.row.state == "unknown")
         .count();
     let fixed_n = cards.iter().filter(|c| c.row.state == "solved").count();
-    let new_n = cards.iter().filter(|c| c.row.found != "\u{2014}").count();
+    let new_n = cards
+        .iter()
+        .filter(|c| c.row.found.len() == 10 && c.row.found.as_str() >= cutoff)
+        .count();
     let query = if searching {
         format!("/{search}_")
     } else if search.is_empty() {
