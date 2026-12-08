@@ -56,6 +56,18 @@ pub fn fixes(core_root: &str) -> Result<Vec<(String, String)>, String> {
     trailers(core_root).map(|t| t.named)
 }
 
+/// Every finding id a Refs: trailer names, with the short hash of that commit.
+/// Empty until the report reader is built. Err when git could not be read.
+pub fn refs(_core_root: &str) -> Result<Vec<(String, String)>, String> {
+    Ok(Vec::new())
+}
+
+/// The committer day of the newest commit on HEAD that carries a Release: trailer.
+/// None when no such commit exists. Empty until the report reader is built.
+pub fn last_release_day(_core_root: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
 /// Every Fixes: value on the current branch, named or not, read once. Err when git could not be
 /// read.
 pub fn trailers(core_root: &str) -> Result<Trailers, String> {

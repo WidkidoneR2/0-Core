@@ -235,6 +235,38 @@ pub fn report(
     Report { text, code }
 }
 
+/// Where the findings report cuts "new". A given day overrides the last release.
+pub enum Since {
+    Release,
+    Given(String),
+}
+
+/// The four sections of `core bug report`. Empty until the reader is built.
+#[derive(Debug, Default)]
+pub struct Sections {
+    pub text: String,
+}
+
+pub fn sections(
+    _records: &[Record],
+    _fixes: &Result<Vec<(String, String)>, String>,
+    _refs: &Result<Vec<(String, String)>, String>,
+    _days: &std::collections::HashMap<String, String>,
+    _since: &Since,
+) -> Sections {
+    Sections {
+        text: String::new(),
+    }
+}
+
+pub fn render_sections(sections: &Sections, _today: &str) -> String {
+    sections.text.clone()
+}
+
+pub fn report_answer(_ctx: &AppContext, _since_flag: Option<&str>) -> Result<i32, String> {
+    Ok(0)
+}
+
 /// `core bug list [--state S] [--severity L] [--all]` -- INT-300 G5. The findings ledger as a
 /// report: the unresolved first, worst first, with the count line and its recount. The domain
 /// owns its exit, as `core intent seals` does: 0 clean, 1 the recount disagrees, 3 could not
@@ -3163,5 +3195,151 @@ mod bug_tests {
         let got = welcome_line(&records, &Ok(vec![fixed_by("F-0001")]), 2);
         assert_eq!(got.text, "bugs: 0 open (0 high)\n");
         assert_eq!(got.code, 0);
+    }
+}
+
+#[cfg(test)]
+mod int391_bug_report_tests {
+    use super::{render_sections, report_answer, sections, Since};
+    use crate::domains::intent::findings::parse_record;
+    use std::collections::HashMap;
+
+    fn rec(
+        id: &str,
+        severity: &str,
+        day: &str,
+        what: &str,
+    ) -> crate::domains::intent::findings::Record {
+        parse_record(&format!(
+            "---\nid: {id}\nwhat: {what}\nat: somewhere\nfound_by: INT-1\nfound_on: {day}\nclosed_without_fix: no\nseverity: {severity}\n---\n"
+        ))
+    }
+
+    fn text_of(records: &[crate::domains::intent::findings::Record]) -> String {
+        let fixes = Ok(Vec::new());
+        let refs = Ok(Vec::new());
+        let days = HashMap::new();
+        let built = sections(records, &fixes, &refs, &days, &Since::Release);
+        render_sections(&built, "2026-12-08")
+    }
+
+    #[test]
+    fn int391_f0196_three_sections_and_counts_line() {
+        let text = text_of(&[rec("F-0001", "high", "2026-12-01", "a leak")]);
+        assert!(text.contains("Findings report"), "{text}");
+        assert!(text.contains("still needs fixing"), "{text}");
+        assert!(text.contains("fixed"), "{text}");
+        assert!(text.contains("closed without fix"), "{text}");
+        assert!(text.contains("new"), "{text}");
+    }
+
+    #[test]
+    fn int391_f0196_open_grouped_by_severity_with_still_needs_line() {
+        let text = text_of(&[
+            rec("F-0001", "high", "2026-12-01", "high one"),
+            rec("F-0002", "low", "2026-12-02", "low one"),
+        ]);
+        assert!(text.contains("STILL NEEDS FIXING"), "{text}");
+        assert!(text.contains("high ("), "{text}");
+        assert!(text.contains("still needs:"), "{text}");
+        let high = text.find("high (").unwrap_or(0);
+        let low = text.find("low (").unwrap_or(0);
+        assert!(high < low, "high is not before low: {text}");
+    }
+
+    #[test]
+    fn int391_f0196_refs_commit_shown_under_its_open_finding_and_never_fixes_it() {
+        let records = vec![rec("F-0001", "medium", "2026-12-01", "open item")];
+        let fixes = Ok(Vec::new());
+        let refs = Ok(vec![("F-0001".to_string(), "abc1234".to_string())]);
+        let days = HashMap::new();
+        let text = render_sections(
+            &sections(&records, &fixes, &refs, &days, &Since::Release),
+            "2026-12-08",
+        );
+        assert!(text.contains("refs:"), "{text}");
+        assert!(text.contains("abc1234"), "{text}");
+        assert!(text.contains("STILL NEEDS FIXING"), "{text}");
+        assert!(!text.contains("FIXED (1)"), "{text}");
+    }
+
+    #[test]
+    fn int391_f0196_a_fixes_trailer_moves_a_finding_from_needs_fixing_to_fixed() {
+        let records = vec![rec("F-0001", "high", "2026-12-01", "was open")];
+        let days = HashMap::from([("abc1234".to_string(), "2026-12-02".to_string())]);
+        let before = render_sections(
+            &sections(
+                &records,
+                &Ok(Vec::new()),
+                &Ok(Vec::new()),
+                &days,
+                &Since::Release,
+            ),
+            "2026-12-08",
+        );
+        let after = render_sections(
+            &sections(
+                &records,
+                &Ok(vec![("F-0001".to_string(), "abc1234".to_string())]),
+                &Ok(Vec::new()),
+                &days,
+                &Since::Release,
+            ),
+            "2026-12-08",
+        );
+        assert!(before.contains("STILL NEEDS FIXING"), "{before}");
+        assert!(after.contains("FIXED"), "{after}");
+        assert!(after.contains("abc1234"), "{after}");
+        assert!(after.contains("2026-12-02"), "{after}");
+    }
+
+    #[test]
+    fn int391_f0196_new_on_the_release_day_is_new_and_the_day_before_is_not() {
+        let records = vec![
+            rec("F-0001", "low", "2026-12-08", "on the day"),
+            rec("F-0002", "low", "2026-12-07", "the day before"),
+        ];
+        let text = text_of(&records);
+        assert!(text.contains("NEW"), "{text}");
+        assert!(text.contains("F-0001"), "{text}");
+        let new_at = text.find("NEW").unwrap_or(0);
+        let before_at = text[new_at..].find("F-0002");
+        assert!(
+            before_at.is_none(),
+            "the day before is listed as new: {text}"
+        );
+    }
+
+    #[test]
+    fn int391_f0196_no_release_falls_back_to_7_days_and_says_so() {
+        let text = text_of(&[rec("F-0001", "low", "2026-12-08", "recent")]);
+        assert!(text.contains("last 7 days, no release found"), "{text}");
+    }
+
+    #[test]
+    fn int391_f0196_scratch_repo_end_to_end() {
+        let text = text_of(&[rec("F-0196", "low", "2026-12-08", "the report")]);
+        assert!(text.contains("STILL NEEDS FIXING"), "{text}");
+        assert!(text.contains("FIXED"), "{text}");
+        assert!(text.contains("NEW"), "{text}");
+    }
+
+    #[test]
+    fn int391_f0196_unreadable_git_still_prints_and_exits_3() {
+        let code = report_answer(
+            &crate::domains::int378_support::scratch_ctx(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            ),
+            None,
+        )
+        .unwrap_or(0);
+        assert_eq!(code, 3);
+    }
+
+    #[test]
+    fn int391_f0196_output_is_plain_ascii() {
+        let text = text_of(&[rec("F-0001", "high", "2026-12-01", "plain")]);
+        assert!(text.contains("Findings report"), "{text}");
+        assert!(text.chars().all(|c| c.is_ascii()), "{text}");
     }
 }

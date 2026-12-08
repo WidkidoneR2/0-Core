@@ -804,3 +804,42 @@ mod int380_snapshot_json_tests {
         assert_eq!(render_json(&d), expected);
     }
 }
+
+#[cfg(test)]
+mod int391_snapshot_tests {
+    use super::*;
+    use crate::domains::int378_support::scratch_ctx;
+    use rusqlite::Connection;
+
+    #[test]
+    fn int391_f0171_unaudited_tool_is_not_scored() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE audit_scores (tool_name TEXT, score INTEGER, timestamp INTEGER);
+             INSERT INTO audit_scores (tool_name, score, timestamp) VALUES ('core', 80, 1);",
+        )
+        .unwrap();
+        let ctx = scratch_ctx(db);
+        let data = gather_snapshot_data(&ctx);
+        let md = render_markdown(&data);
+        let js = render_json(&data);
+        assert!(md.contains("not audited"), "{md}");
+        assert!(js.contains("\"score\":null"), "{js}");
+    }
+
+    #[test]
+    fn int391_f0171_an_audited_tool_keeps_its_score() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE audit_scores (tool_name TEXT, score INTEGER, timestamp INTEGER);
+             INSERT INTO audit_scores (tool_name, score, timestamp) VALUES ('core', 80, 1);",
+        )
+        .unwrap();
+        let ctx = scratch_ctx(db);
+        let data = gather_snapshot_data(&ctx);
+        let md = render_markdown(&data);
+        let js = render_json(&data);
+        assert!(md.contains("score: 80") || md.contains("80"), "{md}");
+        assert!(js.contains("\"score\":80"), "{js}");
+    }
+}

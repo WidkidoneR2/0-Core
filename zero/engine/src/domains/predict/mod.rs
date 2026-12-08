@@ -1504,3 +1504,62 @@ pub fn memory_decay(ctx: &AppContext, apply: bool) -> CoreResult<()> {
     println!();
     Ok(())
 }
+
+#[cfg(test)]
+mod int391_predict_tests {
+    use super::*;
+    use crate::domains::int378_support::{events_table, scratch_ctx};
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    fn rows(payloads: &[&str]) -> crate::app::context::AppContext {
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        let now = chrono::Local::now().timestamp();
+        for (i, payload) in payloads.iter().enumerate() {
+            db.execute(
+                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, ?2)",
+                rusqlite::params![payload, now - (i as i64) * 60],
+            )
+            .unwrap();
+        }
+        scratch_ctx(db)
+    }
+
+    const WITH_GAP: &[&str] = &[
+        r#"{"detail":{"health":80}}"#,
+        r#"{"detail":{"passed":3}}"#,
+        r#"{"detail":{"health":60}}"#,
+    ];
+
+    #[test]
+    fn int391_f0075_health_skips_a_run_without_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int391_f0075_health_skips_a_run_without_health",
+            );
+            assert!(text.contains("80%") && text.contains("60%"), "{text}");
+            assert!(!text.contains("95"), "{text}");
+            return;
+        }
+        health(&rows(WITH_GAP)).unwrap();
+    }
+
+    #[test]
+    fn int391_f0075_decline_skips_a_run_without_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int391_f0075_decline_skips_a_run_without_health",
+            );
+            assert!(
+                text.contains("Not enough data yet for early warning"),
+                "{text}"
+            );
+            assert!(!text.contains("95"), "{text}");
+            return;
+        }
+        decline(&rows(WITH_GAP)).unwrap();
+    }
+}

@@ -17812,3 +17812,91 @@ mod int380_cut_tests {
         assert!(!out.contains(&"w".repeat(58)));
     }
 }
+
+#[cfg(test)]
+mod int391_checkpoint_tests {
+    use super::*;
+
+    fn db_with(payloads: &[&str]) -> StateDb {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        db.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    domain TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    payload TEXT,
+                    timestamp INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+        let now = chrono::Local::now().timestamp();
+        for (i, payload) in payloads.iter().enumerate() {
+            db.conn
+                .execute(
+                    "INSERT INTO events (domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, ?2)",
+                    rusqlite::params![payload, now - 1000 + (i as i64) * 10],
+                )
+                .unwrap();
+        }
+        db
+    }
+
+    #[test]
+    fn int391_f0080_checkpoint_without_health_is_not_0() {
+        let db = StateDb::open_in_memory().expect("in-memory state db");
+        db.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    domain TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    payload TEXT,
+                    timestamp INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('checkpoint', 'save', ?1, 10)",
+                rusqlite::params![r#"{"detail":{"name":"plain"}}"#],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('checkpoint', 'save', ?1, 20)",
+                rusqlite::params![r#"{"detail":{"name":"marked","health":91}}"#],
+            )
+            .unwrap();
+        let text = match checkpoints_table(&db) {
+            CommandResult::Value(v) => v.render(),
+            CommandResult::Output(s) => s,
+            CommandResult::Error(d, code) => panic!("checkpoint list errored {code}: {d}"),
+            CommandResult::Empty { .. } => panic!("checkpoint list was empty"),
+            CommandResult::Exit(code) => panic!("checkpoint list exited {code:?}"),
+            CommandResult::NotBuiltin => panic!("checkpoint list was not a builtin"),
+        };
+        assert!(text.contains("not measured"), "{text}");
+        assert!(text.contains("91"), "{text}");
+    }
+
+    #[test]
+    fn int391_f0080_since_skips_a_run_without_health() {
+        let db = db_with(&[
+            r#"{"detail":{"health":80}}"#,
+            r#"{"detail":{"passed":3}}"#,
+            r#"{"detail":{"health":90}}"#,
+        ]);
+        let text = match since_cmd(&db, ".", &["30d"]) {
+            CommandResult::Output(s) => s,
+            CommandResult::Value(v) => v.render(),
+            CommandResult::Error(d, code) => panic!("since errored {code}: {d}"),
+            CommandResult::Empty { .. } => panic!("since was empty"),
+            CommandResult::Exit(code) => panic!("since exited {code:?}"),
+            CommandResult::NotBuiltin => panic!("since was not a builtin"),
+        };
+        assert!(text.contains("80%") && text.contains("90%"), "{text}");
+        assert!(text.contains("2 checks") || text.contains("(2"), "{text}");
+        assert!(!text.contains("95"), "{text}");
+    }
+}

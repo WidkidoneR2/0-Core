@@ -2457,3 +2457,141 @@ mod int379_events_tests {
         trace_last(&same_second(true)).unwrap();
     }
 }
+
+#[cfg(test)]
+mod int391_events_tests {
+    use super::*;
+    use crate::domains::int378_support::{events_table, scratch_ctx};
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    fn doctor_rows(payloads: &[&str]) -> crate::app::context::AppContext {
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        let now = chrono::Local::now().timestamp();
+        for (i, payload) in payloads.iter().enumerate() {
+            db.execute(
+                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, ?2)",
+                rusqlite::params![payload, now - 300 + (i as i64) * 10],
+            )
+            .unwrap();
+        }
+        scratch_ctx(db)
+    }
+
+    const MEASURED: &[&str] = &[r#"{"detail":{"health":80}}"#, r#"{"detail":{"health":60}}"#];
+    const WITH_GAP: &[&str] = &[
+        r#"{"detail":{"health":80}}"#,
+        r#"{"detail":{"passed":3}}"#,
+        r#"{"detail":{"health":60}}"#,
+    ];
+
+    #[test]
+    fn int391_f0074_why_health_row_without_health_is_not_0() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int391_f0074_why_health_row_without_health_is_not_0",
+            );
+            assert!(text.contains("not measured"), "{text}");
+            assert!(!text.contains("0%"), "{text}");
+            assert!(!text.contains("drop"), "{text}");
+            return;
+        }
+        why_health(&doctor_rows(WITH_GAP)).unwrap();
+    }
+
+    #[test]
+    fn int391_f0074_why_health_since_skips_a_run_without_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int391_f0074_why_health_since_skips_a_run_without_health",
+            );
+            assert!(text.contains("2 doctor runs"), "{text}");
+            assert!(!text.contains("95"), "{text}");
+            return;
+        }
+        why_health_since(&doctor_rows(WITH_GAP), "30d").unwrap();
+    }
+
+    #[test]
+    fn int391_f0074_why_causal_skips_a_run_without_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int391_f0074_why_causal_skips_a_run_without_health",
+            );
+            assert!(!text.contains("95"), "{text}");
+            return;
+        }
+        why_causal(&doctor_rows(WITH_GAP), "git").unwrap();
+    }
+
+    #[test]
+    fn int391_f0074_why_chain_skips_a_run_without_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int391_f0074_why_chain_skips_a_run_without_health",
+            );
+            assert!(!text.contains("95"), "{text}");
+            return;
+        }
+        why_chain(&doctor_rows(WITH_GAP)).unwrap();
+    }
+
+    #[test]
+    fn int391_f0074_why_suggest_trend_skips_a_run_without_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int391_f0074_why_suggest_trend_skips_a_run_without_health",
+            );
+            assert!(!text.contains("/3"), "{text}");
+            assert!(!text.contains("avg: 78"), "{text}");
+            return;
+        }
+        why_suggest(&doctor_rows(WITH_GAP)).unwrap();
+    }
+
+    #[test]
+    fn int391_f0074_why_workspace_correlation_skips_a_run_without_health() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int391_f0074_why_workspace_correlation_skips_a_run_without_health",
+            );
+            assert!(!text.contains("health drops"), "{text}");
+            return;
+        }
+        let ctx = doctor_rows(WITH_GAP);
+        let now = chrono::Local::now().timestamp();
+        ctx.runtime
+            .db
+            .execute(
+                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('compositor', 'window.focus', '{}', ?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        ctx.runtime
+            .db
+            .execute(
+                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('compositor', 'workspace.switch', '{}', ?1)",
+                rusqlite::params![now - 290],
+            )
+            .unwrap();
+        why_workspace(&ctx).unwrap();
+    }
+
+    #[test]
+    fn int391_f0074_a_measured_run_still_counts() {
+        if !s::in_child() {
+            let text = s::run_child(module_path!(), "int391_f0074_a_measured_run_still_counts");
+            assert!(text.contains("80%") && text.contains("60%"), "{text}");
+            assert!(!text.contains("not measured"), "{text}");
+            return;
+        }
+        why_health(&doctor_rows(MEASURED)).unwrap();
+    }
+}

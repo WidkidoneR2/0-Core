@@ -879,3 +879,43 @@ mod int378_stress_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod int391_stress_tests {
+    use super::*;
+    use crate::domains::int378_support::{events_table, scratch_ctx};
+    use rusqlite::Connection;
+
+    #[test]
+    fn int391_f0173_scenario1_inserts_no_row() {
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        db.execute_batch(
+            "CREATE TABLE ins (n INTEGER);
+             CREATE TRIGGER t AFTER INSERT ON events BEGIN INSERT INTO ins VALUES (NEW.id); END;",
+        )
+        .unwrap();
+        let ctx = scratch_ctx(db);
+        let before: i64 = ctx
+            .runtime
+            .db
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        scenario1(&ctx).unwrap();
+        let ins: i64 = ctx
+            .runtime
+            .db
+            .query_row("SELECT COUNT(*) FROM ins", [], |r| r.get(0))
+            .unwrap();
+        let after: i64 = ctx
+            .runtime
+            .db
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ins, 0, "a row was inserted into the real events table");
+        assert_eq!(
+            after, before,
+            "events changed: before {before} after {after}"
+        );
+    }
+}

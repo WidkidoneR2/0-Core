@@ -1452,3 +1452,37 @@ mod int379_gate_tests {
         assert!(rule_allowed(None, Some(80)));
     }
 }
+
+#[cfg(test)]
+mod int391_reaction_tests {
+    use super::*;
+    use crate::domains::int378_support::{events_table, scratch_ctx};
+    use rusqlite::Connection;
+
+    #[test]
+    fn int391_f0076_advisory_skips_a_run_without_health() {
+        let db = Connection::open_in_memory().unwrap();
+        events_table(&db);
+        let payloads = [
+            r#"{"detail":{"health":90}}"#,
+            r#"{"detail":{"health":90}}"#,
+            r#"{"detail":{"passed":1}}"#,
+            r#"{"detail":{"passed":2}}"#,
+            r#"{"detail":{"passed":3}}"#,
+        ];
+        for payload in payloads {
+            db.execute(
+                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, 1)",
+                rusqlite::params![payload],
+            )
+            .unwrap();
+        }
+        let ctx = scratch_ctx(db);
+        let got = eval_health_advisory(&ctx);
+        assert!(
+            got.is_none(),
+            "unread runs were counted: {}",
+            got.unwrap().message
+        );
+    }
+}

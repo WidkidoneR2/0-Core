@@ -1936,3 +1936,109 @@ mod int379_tests {
         assert_eq!(v["detail"]["description"], "pick \"A\" over \\ B");
     }
 }
+
+#[cfg(test)]
+mod int391_decision_tests {
+    use super::*;
+    use crate::domains::int378_support::scratch_ctx;
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    fn ctx_with(rows: &[(&str, &str, &str)]) -> AppContext {
+        let db = Connection::open_in_memory().unwrap();
+        let ctx = scratch_ctx(db);
+        ensure_schema(&ctx).unwrap();
+        for (i, (hash, outcome, desc)) in rows.iter().enumerate() {
+            ctx.runtime
+                .db
+                .execute(
+                    "INSERT INTO decisions (dec_id, timestamp, context_hash, description, outcome, risk_score)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0.2)",
+                    params![format!("D-{i}"), 1_700_000_000 + i as i64, hash, desc, outcome],
+                )
+                .unwrap();
+        }
+        ctx
+    }
+
+    #[test]
+    fn int391_f0158_hash_of_percent_signs_matches_nothing() {
+        let ctx = ctx_with(&[
+            ("CTX-AAAA", "success", "a"),
+            ("CTX-AAAB", "failure", "b"),
+            ("it's-1", "success", "c"),
+        ]);
+        let got = find_similar_context(&ctx, "%%%%%%", 5);
+        assert!(got.is_empty(), "percent signs matched rows: {got:?}");
+    }
+
+    #[test]
+    fn int391_f0158_hash_with_a_quote_is_found() {
+        let ctx = ctx_with(&[
+            ("CTX-AAAA", "success", "a"),
+            ("CTX-AAAB", "failure", "b"),
+            ("it's-1", "success", "quoted"),
+        ]);
+        let got = find_similar_context(&ctx, "it's-1", 5);
+        assert!(
+            got.iter().any(|row| row.1 == "quoted"),
+            "the quoted hash was not found: {got:?}"
+        );
+    }
+
+    #[test]
+    fn int391_f0158_hash_with_a_wide_letter_does_not_panic() {
+        let ctx = ctx_with(&[("CTX-AAAA", "success", "a")]);
+        let got = find_similar_context(&ctx, "a\u{e9}\u{e9}\u{e9}\u{e9}", 5);
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn int391_f0158_plain_hash_still_finds_its_decisions() {
+        let ctx = ctx_with(&[
+            ("CTX-AAAA", "success", "a"),
+            ("CTX-AAAB", "failure", "b"),
+            ("it's-1", "success", "c"),
+        ]);
+        let got = find_similar_context(&ctx, "CTX-AAAA", 5);
+        let names: Vec<&str> = got.iter().map(|row| row.1.as_str()).collect();
+        assert!(names.contains(&"a") && names.contains(&"b"), "{got:?}");
+        assert!(!names.contains(&"c"), "{got:?}");
+    }
+
+    #[test]
+    fn int391_f0197_short_hash_does_not_panic() {
+        if !s::in_child() {
+            let text = s::run_child(module_path!(), "int391_f0197_short_hash_does_not_panic");
+            assert!(text.contains("Decision Detail"), "{text}");
+            return;
+        }
+        let ctx = ctx_with(&[("ab", "success", "short")]);
+        show(&ctx, "D-0").unwrap();
+    }
+
+    #[test]
+    fn int391_f0077_unknown_health_is_not_95() {
+        if !s::in_child() {
+            let text = s::run_child(module_path!(), "int391_f0077_unknown_health_is_not_95");
+            assert!(text.contains("not measured"), "{text}");
+            assert!(!text.contains("95%"), "{text}");
+            return;
+        }
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        decide(&ctx, "a note", None).unwrap();
+    }
+
+    #[test]
+    fn int391_f0077_known_health_fingerprints_as_before() {
+        let context = DecisionContext {
+            health_score: 91,
+            active_intent_count: 0,
+            git_churn_level: 0,
+            recent_error_count: 0,
+            update_recency_days: 7,
+            security_scan_age_days: 1,
+        };
+        assert_eq!(context.fingerprint(), "CTX-5CAE");
+    }
+}

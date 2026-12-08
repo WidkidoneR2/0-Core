@@ -608,3 +608,45 @@ mod g7_findings_view_tests {
         assert!(text.contains("intact"), "{text}");
     }
 }
+
+#[cfg(test)]
+mod int391_screen_tests {
+    use super::*;
+
+    fn sample() -> FindingRow {
+        FindingRow {
+            id: "F-0001".to_string(),
+            description: "a leak".to_string(),
+            found: "2026-01-01".to_string(),
+            fixed: String::new(),
+            severity: "low".to_string(),
+            state: "open".to_string(),
+            tone: Tone::Open,
+            high_marker: false,
+        }
+    }
+
+    #[test]
+    fn int391_f0196_screen_list_and_header_are_unchanged() {
+        assert_eq!(LIST_HEADER, ["ID", "Description"]);
+        assert_eq!(list_line_header(), "ID  Description");
+        let row = sample();
+        assert_eq!(row.list_line(), "F-0001  a leak");
+        let plain = paint(&row, false);
+        assert!(!plain.ansi);
+        assert_eq!(plain.text, "F-0001  a leak");
+    }
+
+    #[test]
+    fn int391_f0196_screen_counts_line_and_the_f_and_n_filters() {
+        let src = include_str!("findings_tui.rs");
+        assert!(
+            src.contains("still needs"),
+            "the header does not show the counts line"
+        );
+        assert!(
+            src.contains("KeyFilter::Fixed") && src.contains("KeyFilter::New"),
+            "f and n are not bound"
+        );
+    }
+}

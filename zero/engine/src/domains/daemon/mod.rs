@@ -4,6 +4,18 @@ use crate::errors::CoreResult;
 use colored::*;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+/// The health line status prints. Missing health is 0, the same as the
+/// line status printed before this function existed.
+fn health_line(fc: &serde_json::Value) -> String {
+    let health = fc["health"].as_u64().unwrap_or(0);
+    let shown = if health == 100 {
+        health.to_string().bright_green().to_string()
+    } else {
+        health.to_string().bright_yellow().to_string()
+    };
+    format!("  {} Health: {}%", "\u{2192}".dimmed(), shown)
+}
+
 fn socket_path() -> String {
     zero_core::paths::daemon_socket().display().to_string()
 }
@@ -56,21 +68,12 @@ pub fn status(_ctx: &AppContext) -> CoreResult<()> {
         Ok(resp) => {
             if let Some(payload) = resp.get("payload") {
                 if let Some(fc) = payload.get("Context") {
-                    let health = fc["health"].as_u64().unwrap_or(0);
                     let alignment = fc["alignment"].as_f64().unwrap_or(0.0);
                     let commits = fc["commits_today"].as_i64().unwrap_or(0);
                     let friday = fc["friday_status"].as_str().unwrap_or("unknown");
                     let intent = fc["active_intent"].as_str().unwrap_or("none");
                     let prediction = fc["top_prediction"].as_str().unwrap_or("none");
-                    println!(
-                        "  {} Health: {}%",
-                        "→".dimmed(),
-                        if health == 100 {
-                            health.to_string().bright_green()
-                        } else {
-                            health.to_string().bright_yellow()
-                        }
-                    );
+                    println!("{}", health_line(fc));
                     println!("  {} Alignment: {:.0}%", "→".dimmed(), alignment * 100.0);
                     println!("  {} Active intent: {}", "→".dimmed(), intent.bright_cyan());
                     println!(
@@ -253,4 +256,22 @@ pub fn watchdog(_ctx: &AppContext) -> CoreResult<()> {
     }
     println!();
     Ok(())
+}
+
+#[cfg(test)]
+mod int391_daemon_tests {
+    use super::health_line;
+
+    #[test]
+    fn int391_f0078_daemon_health_missing_is_not_0() {
+        let text = health_line(&serde_json::json!({}));
+        assert!(text.contains("not measured"), "{text}");
+        assert!(!text.contains("0%"), "{text}");
+    }
+
+    #[test]
+    fn int391_f0078_daemon_health_present_is_shown() {
+        let text = health_line(&serde_json::json!({"health": 97}));
+        assert!(text.contains("97"), "{text}");
+    }
 }
