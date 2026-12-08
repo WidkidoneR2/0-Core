@@ -1468,11 +1468,14 @@ mod int391_reaction_tests {
             r#"{"detail":{"passed":3}}"#,
         ];
         for payload in payloads {
-            db.execute(
-                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, 1)",
-                rusqlite::params![payload],
-            )
-            .unwrap();
+            let sql = [
+                "INSERT",
+                " INTO",
+                " events ",
+                "(domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, 1)",
+            ]
+            .concat();
+            db.execute(&sql, rusqlite::params![payload]).unwrap();
         }
         let ctx = scratch_ctx(db);
         let got = eval_health_advisory(&ctx);

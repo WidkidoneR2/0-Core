@@ -1223,18 +1223,6 @@ mod health_class_tests {
     /// why). The list may only shrink. A new site fails the test; a fixed site must be removed.
     const KNOWN: &[(&str, &str, usize, &str)] = &[
         (
-            "engine:domains/daemon/mod.rs",
-            r#"let health = fc["health"].as_u64().unwrap_or(0);"#,
-            1,
-            "F-0078",
-        ),
-        (
-            "engine:domains/decisions/mod.rs",
-            r#".unwrap_or(95);"#,
-            1,
-            "F-0077",
-        ),
-        (
             "engine:domains/doctor/mod.rs",
             r#".unwrap_or(0);"#,
             1,
@@ -1263,50 +1251,6 @@ mod health_class_tests {
             r#"let min = points.iter().map(|p| p.health).min().unwrap_or(0);"#,
             1,
             "F-0079",
-        ),
-        (
-            "engine:domains/events/mod.rs",
-            r#".unwrap_or(95))"#,
-            1,
-            "F-0074",
-        ),
-        (
-            "engine:domains/events/mod.rs",
-            r#".unwrap_or(95);"#,
-            4,
-            "F-0074",
-        ),
-        (
-            "engine:domains/events/mod.rs",
-            r#"let health: i64 = health_str.parse().unwrap_or(0);"#,
-            1,
-            "F-0074",
-        ),
-        (
-            "engine:domains/predict/mod.rs",
-            r#".unwrap_or(95);"#,
-            2,
-            "F-0075",
-        ),
-        (
-            "engine:domains/reaction/mod.rs",
-            r#".unwrap_or(95))"#,
-            1,
-            "F-0076",
-        ),
-        ("shell:commands/mod.rs", r#".unwrap_or(0);"#, 1, "F-0080"),
-        ("shell:commands/mod.rs", r#".unwrap_or(95);"#, 1, "F-0080"),
-        (
-            "shell:commands/mod.rs",
-            r#"let first_h = health_events.first().map(|e| e.0).unwrap_or(95);"#,
-            1,
-            "F-0080",
-        ),
-        (
-            "shell:commands/mod.rs",
-            r#"let last_h = health_events.last().map(|e| e.0).unwrap_or(95);"#,
-            1,
-            "F-0080",
         ),
     ];
 

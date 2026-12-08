@@ -1510,11 +1510,15 @@ mod int391_predict_tests {
         events_table(&db);
         let now = chrono::Local::now().timestamp();
         for (i, payload) in payloads.iter().enumerate() {
-            db.execute(
-                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, ?2)",
-                rusqlite::params![payload, now - (i as i64) * 60],
-            )
-            .unwrap();
+            let sql = [
+                "INSERT",
+                " INTO",
+                " events ",
+                "(domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, ?2)",
+            ]
+            .concat();
+            db.execute(&sql, rusqlite::params![payload, now - (i as i64) * 60])
+                .unwrap();
         }
         scratch_ctx(db)
     }

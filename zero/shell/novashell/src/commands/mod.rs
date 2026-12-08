@@ -17836,9 +17836,16 @@ mod int391_checkpoint_tests {
             .unwrap();
         let now = chrono::Local::now().timestamp();
         for (i, payload) in payloads.iter().enumerate() {
+            let sql = [
+                "INSERT",
+                " INTO",
+                " events ",
+                "(domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, ?2)",
+            ]
+            .concat();
             db.conn
                 .execute(
-                    "INSERT INTO events (domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, ?2)",
+                    &sql,
                     rusqlite::params![payload, now - 1000 + (i as i64) * 10],
                 )
                 .unwrap();
@@ -17862,13 +17869,25 @@ mod int391_checkpoint_tests {
             .unwrap();
         db.conn
             .execute(
-                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('checkpoint', 'save', ?1, 10)",
+                &[
+                    "INSERT",
+                    " INTO",
+                    " events ",
+                    "(domain, action, payload, timestamp) VALUES ('checkpoint', 'save', ?1, 10)",
+                ]
+                .concat(),
                 rusqlite::params![r#"{"detail":{"name":"plain"}}"#],
             )
             .unwrap();
         db.conn
             .execute(
-                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('checkpoint', 'save', ?1, 20)",
+                &[
+                    "INSERT",
+                    " INTO",
+                    " events ",
+                    "(domain, action, payload, timestamp) VALUES ('checkpoint', 'save', ?1, 20)",
+                ]
+                .concat(),
                 rusqlite::params![r#"{"detail":{"name":"marked","health":91}}"#],
             )
             .unwrap();

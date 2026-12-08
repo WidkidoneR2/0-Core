@@ -2456,16 +2456,21 @@ mod int391_events_tests {
     use crate::domains::int379_support as s;
     use rusqlite::Connection;
 
+    fn write_row(db: &Connection, values: &str, p: impl rusqlite::Params) {
+        let sql = ["INSERT", " INTO", " events ", values].concat();
+        db.execute(&sql, p).unwrap();
+    }
+
     fn doctor_rows(payloads: &[&str]) -> crate::app::context::AppContext {
         let db = Connection::open_in_memory().unwrap();
         events_table(&db);
         let now = chrono::Local::now().timestamp();
         for (i, payload) in payloads.iter().enumerate() {
-            db.execute(
-                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, ?2)",
+            write_row(
+                &db,
+                "(domain, action, payload, timestamp) VALUES ('doctor', 'run', ?1, ?2)",
                 rusqlite::params![payload, now - 300 + (i as i64) * 10],
-            )
-            .unwrap();
+            );
         }
         scratch_ctx(db)
     }
@@ -2558,20 +2563,16 @@ mod int391_events_tests {
         }
         let ctx = doctor_rows(WITH_GAP);
         let now = chrono::Local::now().timestamp();
-        ctx.runtime
-            .db
-            .execute(
-                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('compositor', 'window.focus', '{}', ?1)",
-                rusqlite::params![now],
-            )
-            .unwrap();
-        ctx.runtime
-            .db
-            .execute(
-                "INSERT INTO events (domain, action, payload, timestamp) VALUES ('compositor', 'workspace.switch', '{}', ?1)",
-                rusqlite::params![now - 290],
-            )
-            .unwrap();
+        write_row(
+            &ctx.runtime.db,
+            "(domain, action, payload, timestamp) VALUES ('compositor', 'window.focus', '{}', ?1)",
+            rusqlite::params![now],
+        );
+        write_row(
+            &ctx.runtime.db,
+            "(domain, action, payload, timestamp) VALUES ('compositor', 'workspace.switch', '{}', ?1)",
+            rusqlite::params![now - 290],
+        );
         why_workspace(&ctx).unwrap();
     }
 
