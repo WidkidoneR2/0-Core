@@ -3,10 +3,10 @@ id: 388
 date: 2026-12-03
 type: fix
 title: "the welcome banner tells the truth when git cannot answer, the digest counts tools not rows, session mode uses the same health, a skipped chain step is marked skipped, nsh-test --info names all ten categories, and the build warning only appears when a newer nsh was built"
-status: planned
+status: in-progress
 tags: [banner, nsh-test, novashell, findings, build, openssl]
 depends_on: [386]
-fixes: [F-0136, F-0137, F-0138, F-0186, F-0187, F-0188, F-0189, F-0190]
+fixes: [F-0136, F-0137, F-0138, F-0186, F-0187, F-0188, F-0189, F-0190, F-0192, F-0193]
 format: 3
 ---
 
@@ -238,64 +238,64 @@ the scope to Cargo.lock and the root Cargo.toml.
   ticked gate with empty evidence does not complete.
 
 ## Success Criteria
-- [ ] G1 nsh-test --info names all ten categories, and the build
+- [x] G1 nsh-test --info names all ten categories, and the build
       warning appears only when the built binary is newer and its
       bytes differ, with the agreed text, and the comparison detail
       and result are in --info. No strip, no temp copy, --info writes
       nothing. Red first.
-      ruling:
-      evidence:
+      ruling: confirmed on int-388 1b1210bb, ed1cfa74, ff4c6b59 and 6ed4c6b4, red first in a3b5534f
+      evidence: Laptop 2026-12-08 on f4fabfdc, cargo 1.100.1: nsh-test --info shows 326 cases in 10 categories with all ten names and the source, home, ledger, built, tested and compare lines (compare: built binary is newer and differs). The J7 test that --info creates nothing and leaves a ledger alone passes after the J8a fix, nsh-test 61 of 61. Box J10: red first, the compare cases follow the rule (warning only when the built nsh is newer and its bytes differ), no strip or temp copy is left.
       ask: --info is true, and the warning is only actionable
 
-- [ ] G2 the banner and digest tell the truth (F-0136, F-0137, F-0138).
+- [x] G2 the banner and digest tell the truth (F-0136, F-0137, F-0138).
       git unknown when git cannot answer; the digest counts distinct
       tools from the newest run; session mode uses the same health
       as the banner. Red first.
-      ruling:
-      evidence:
+      ruling: confirmed on int-388 484ddc7d and ed1cfa74, red first in 22ef4aff
+      evidence: Laptop 2026-12-08 on f4fabfdc: the banner started with GIT_DIR pointing at a missing folder shows git unknown, not clean and pushed. novashell 419 of 419 pass, among them the J3 red tests for the digest count and session health, now green. Box J10: red on J3, green on J4 and J6a.
       ask: no healthy default when the measurement failed
 
-- [ ] G3 a skipped && step is marked skipped, in a chain of two parts
+- [x] G3 a skipped && step is marked skipped, in a chain of two parts
       too: false && echo hi prints [2/2] skipped; a single command and
       a 2-part chain that runs print what they print today (F-0187).
       Red first.
-      ruling:
-      evidence:
+      ruling: confirmed on int-388 484ddc7d and ed1cfa74, red first in 22ef4aff and ba6f273b
+      evidence: Laptop 2026-12-08 on f4fabfdc: nsh -c false and echo hi prints [2/2] skipped. A 4-part chain that fails at step 2 prints [3/4] skipped and [4/4] skipped. int388_chain_marks 5 of 5 pass. Box J10: the 2-part test was red on 8c1c2c0d and green on ed1cfa74, and a 2-part chain that runs and a single command print what they printed before.
       ask: a failed step does not look like the later ones ran
 
-- [ ] G4 the build works on OpenSSL 4 and cargo prints no manifest
+- [x] G4 the build works on OpenSSL 4 and cargo prints no manifest
       warning (F-0189, F-0190): Cargo.lock differs from main in the
       openssl-sys entry only, the root Cargo.toml keeps only the three
       used workspace dependencies, and on the laptop doors passes 4 of
       4 and d no longer shows 18 rustdoc warnings. Proof is the laptop.
-      ruling:
-      evidence:
+      ruling: confirmed on int-388 94f098d2, 8c1c2c0d, 6aa75833 and f4fabfdc. 6aa75833 also removed crossterm from zero-gen, beyond the 17 entries of amendment 2, accepted at close as a dependency proven unused (Close record)
+      evidence: Laptop 2026-12-08 on f4fabfdc, OpenSSL 4, cargo 1.100.1: cargo build --locked --workspace --all-targets is clean with 0 warnings, doors 4 passed 0 failed, d Rust Docs clean with 0 warnings. Cargo.lock moves openssl-sys to 0.9.118 (94f098d2) and drops only the lock entries of the removed unused dependencies (6aa75833). The root Cargo.toml keeps libc, serde and toml (8c1c2c0d). zero-gen holds the secret in Zeroizing (f4fabfdc).
       ask: the laptop builds with its own OpenSSL, with no warning
 
-- [ ] G5 the tests tell the truth: the six renamed tests, the session
+- [x] G5 the tests tell the truth: the six renamed tests, the session
       tests independent of the real health file, behavioural tests
       instead of source-text ones, the digest error not read as zero.
-      ruling:
-      evidence:
+      ruling: confirmed on int-388 ed1cfa74 and 6ed4c6b4
+      evidence: Box J10 on ed1cfa74: the six not-yet tests are renamed, the session tests take health as a parameter, behavioural git_stdout and compare tests replace source-text ones, and a digest query error prints audit scores unknown. Laptop 2026-12-08 on f4fabfdc: core 541, novashell 419, int388_chain_marks 5, nsh-test 61 and zero-gen 1 all pass.
       ask: a green test means the behaviour, on any machine
 
-- [ ] G10 box proof, no commit: env -i, scratch HOME and ledger;
+- [x] G10 box proof, no commit: env -i, scratch HOME and ledger;
       the red tests then green; a chain that stops still marks the
       later steps skipped, 2-part chains included; --info prints 10
       categories and writes nothing; no strip or temp copy remains;
       the full nsh-test failure list equals origin/main's on the same
       box; clippy and rustfmt not above main. No live state.db. No push.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on f4fabfdc, no commit
+      evidence: Box 2026-12-08, env -i, scratch HOME and ledger, no live state.db, no push. J10 on ed1cfa74 with cargo 1.88: red then green, chain marks, --info 10 categories, no strip or temp copy, full nsh-test failure list equal to main (20 and 20), clippy 267 on each, no new rustfmt diff. The --info cache write J10 found was removed in ff4c6b59. Recheck on f4fabfdc with cargo 1.100.1: build 0 warnings, novashell 419, int388_chain_marks 5, nsh-test 61, zero-gen 1, all pass.
       ask: nothing a user can see changed except the lines named
 
-- [ ] G11 laptop: plain cargo (never cargo +toolchain); doors on
+- [x] G11 laptop: plain cargo (never cargo +toolchain); doors on
       OpenSSL 4; nsh-test --info; the warning case; false && echo hi
       and a four-part && chain that fails at step 2; the banner after
       a failed git; and d with Rust Docs clean. Then this intent
       closes with no trailer refusal.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on f4fabfdc
+      evidence: Laptop 2026-12-08 on f4fabfdc, plain cargo 1.100.1, OpenSSL 4: Block 1 tests-ok (build 0 warnings, core 541, novashell 419, int388_chain_marks 5, nsh-test 61, zero-gen 1 pass, git diff clean). doors 4 of 4. nsh-test --info 10 categories. false and echo hi gives [2/2] skipped, the 4-part chain gives [3/4] skipped and [4/4] skipped. The banner with a missing GIT_DIR shows git unknown. d HEALTHY 27 of 27, 0 warnings, 0 failed, Rust Docs 0 warnings, Intent Ledger all 77 valid.
       ask: the laptop agrees
 
 ## Job order
@@ -351,3 +351,13 @@ a patch for the wipe; crates whose only change is a removed unused
 manifest line are not bumped, their binaries behave the same. Agents
 push branch int-388 only. Eric reviews. Christian merges, seals, ships
 and runs doors and d on the laptop.
+
+## Close record
+Written at close on 2026-12-08 by Block C, which Christian runs.
+Seals. Three sealed plans govern INT-388 and none replaces another. Each commit carries the Seal trailer of the plan it was made under, and at close that plan text is kept under refs/notes/seals on that commit, so core intent seals re-checks every one:
+- first plan 0acbda46e905253e on 0cb0d4e6, a3b5534f, 22ef4aff, 1b1210bb, 484ddc7d (jobs I and J1 to J4);
+- amendment 1 e605887c7eab6ef9 on 4bad4285, 94f098d2, 8c1c2c0d, ba6f273b, ed1cfa74, ff4c6b59 (J5 to J7);
+- amendment 2 c0dd0304d46c155e on dd762f83, 6ed4c6b4, 6aa75833, f4fabfdc (J8) and on this record commit. The release commit carries Release: instead of Seal: and keeps the same note.
+Out-of-plan change, accepted at close: 6aa75833 also removed crossterm from zero-gen, beyond the 17 entries amendment 2 names, and the comment line above clap in teach. zero-gen never used crossterm (no use in its source on main or on the branch) and cargo 1.100 named it unused once ratatui was gone. Behaviour does not change.
+Front matter: fixes gains F-0192 and F-0193. Amendment 2 scoped both and their Fixes trailers are on 6aa75833 and f4fabfdc, but dd762f83 did not add them to fixes.
+Versions at close (amendment 2): nsh minor 6.2.7 to 6.3.0, nsh-test patch 2.4.0 to 2.4.1, zero-gen patch 1.0.1 to 1.0.2. core, db-browse, friday-chat, teach, zero-ade, zero-context, zero-deadwood, zero-docs and zero-insightd lost only unused manifest lines and are recorded as skip.
