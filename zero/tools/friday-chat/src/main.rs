@@ -678,7 +678,7 @@ fn friday_where(db: &Connection, condition: &str) -> String {
     }
 }
 
-/// FQL: friday show [data]
+/// FQL: friday show \[data\]
 fn friday_show(db: &Connection, subject: &str) -> String {
     let lower = subject.to_lowercase();
     if lower.contains("pattern") || lower.contains("patterns") {
@@ -737,7 +737,7 @@ fn friday_show(db: &Connection, subject: &str) -> String {
     )
 }
 
-/// FQL: friday explain [subject]
+/// FQL: friday explain \[subject\]
 fn friday_explain(db: &Connection, subject: &str) -> String {
     if subject.is_empty() {
         return "Usage: explain [subject]\nExample: explain drift, explain health, explain patterns".to_string();
