@@ -8195,8 +8195,87 @@ print('CLASS-DONE')"##;
             }
         },
     ));
+    results.push(test(
+        "repl_392_cat_after_a_pipe_stays_cat",
+        Category::Repl,
+        || {
+            let dir = std::env::temp_dir().join(format!("nsh-392-catpipe-{}", std::process::id()));
+            let script = batbox_stand_in(&dir)?;
+            let alias = format!("alias cat='{}'", script.display());
+            let out = repl::run_repl_lines(&[&alias, "echo \"zzq > zzmark\" | cat"]);
+            let _ = std::fs::remove_dir_all(&dir);
+            let text = out?.join("\n");
+            if text.contains("zzq > zzmark") && !text.contains("BATBOX") {
+                Ok(())
+            } else {
+                Err(format!("cat after a pipe was expanded: {text}"))
+            }
+        },
+    ));
+    results.push(test(
+        "repl_392_cat_in_a_group_after_a_pipe_stays_cat",
+        Category::Repl,
+        || {
+            let dir = std::env::temp_dir().join(format!("nsh-392-catgroup-{}", std::process::id()));
+            let script = batbox_stand_in(&dir)?;
+            let alias = format!("alias cat='{}'", script.display());
+            let out = repl::run_repl_lines(&[&alias, "(echo pipe-in | cat; echo pipe-after)"]);
+            let _ = std::fs::remove_dir_all(&dir);
+            let text = out?.join("\n");
+            if text.contains("pipe-in") && text.contains("pipe-after") && !text.contains("BATBOX") {
+                Ok(())
+            } else {
+                Err(format!("cat in a group was expanded: {text}"))
+            }
+        },
+    ));
+    results.push(test(
+        "repl_392_cat_as_the_first_word_still_expands",
+        Category::Repl,
+        || {
+            let dir = std::env::temp_dir().join(format!("nsh-392-catfirst-{}", std::process::id()));
+            let script = batbox_stand_in(&dir)?;
+            let body = dir.join("body.txt");
+            std::fs::write(&body, "FILEBODY\n").map_err(|e| format!("cannot write body: {e}"))?;
+            let alias = format!("alias cat='{}'", script.display());
+            let line = format!("cat {}", body.display());
+            let out = repl::run_repl_lines(&[&alias, &line]);
+            let _ = std::fs::remove_dir_all(&dir);
+            let text = out?.join("\n");
+            if text.contains("BATBOX") && text.contains("FILEBODY") {
+                Ok(())
+            } else {
+                Err(format!("cat as the first word did not expand: {text}"))
+            }
+        },
+    ));
+    results.push(test(
+        "repl_392_another_alias_after_a_pipe_still_expands",
+        Category::Repl,
+        || {
+            let out =
+                repl::run_repl_lines(&["alias zzalias='echo ALIASED'", "echo y | zzalias tail"])?;
+            let text = out.join("\n");
+            if text.contains("ALIASED tail") && !text.contains("No such file") {
+                Ok(())
+            } else {
+                Err(format!("alias after a pipe did not expand: {text}"))
+            }
+        },
+    ));
     apply_wait_groups(&mut results);
     results
+}
+
+fn batbox_stand_in(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    let path = dir.join("batbox");
+    std::fs::write(&path, "#!/bin/sh\nprintf 'BATBOX\\n'\nexec cat \"$@\"\n")
+        .map_err(|e| format!("cannot write batbox: {e}"))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("cannot chmod batbox: {e}"))?;
+    Ok(path)
 }
 
 fn store_results(results: &[TestResult]) {
@@ -9276,8 +9355,8 @@ mod int374_g1_tests {
         );
         assert_eq!(
             got.len(),
-            334,
-            "expected 334 registered cases, got {}",
+            338,
+            "expected 338 registered cases, got {}",
             got.len()
         );
         assert_eq!(got, locked);

@@ -2086,42 +2086,11 @@ impl Engine {
     /// the variable and glob expansions for a different reason: an alias BODY was previously never
     /// expanded at all, so `alias t='echo [$HOME]'` printed the text literally.
     pub fn expand_aliases(&self, line: &str) -> String {
-        let first_word = crate::commands::command_word(line).to_lowercase();
-        // BUG-298-4: bypass bat alias for cat when redirect OR bat-unsupported flags
-        // Flags bat doesn't support: -A (show-all), -v, -e, -t, -n, -b
-        //
-        // INT-196 SITE 5: A KNOWN EXCEPTION, AND THE SCAN HERE IS THE PART THAT WORKS.
-        // Probed on gen 488: plain cat takes the alias and renders through bat; a quoted flag
-        // appearing only in a FILE BODY does not trip the scan; and a real flag DOES trip it, so
-        // the line is correctly returned unexpanded.
-        //
-        // ⚠️ THE DEFECT IS DOWNSTREAM, NOT HERE. After this correctly declines to expand, dispatch
-        // hands cat to the fsh BUILTIN, which reads args.first() as a filename with no flag
-        // handling -- so `cat -n file` reports that -n does not exist. The absolute path numbers
-        // the lines correctly, which is what discriminates the two. The bypass reaches the right
-        // decision and something after it defeats the purpose.
-        //
-        // ⏭ Its own intent: the builtin must decline a flag it does not implement, the way the
-        // prefer-the-real-command rule at commands/mod.rs:8618 already declines under a redirect.
-        let cat_with_redirect = first_word == "cat" && {
-            let has_redirect = line.contains(" > ") || line.contains(" >> ");
-            // INT-217: ANY FLAG, NOT A LIST OF SIX. The allowlist held exactly -A -v -e -t -n -b,
-            // so `cat -E` and `cat -T` expanded to bat, which rejects them with a clap error naming
-            // bat -- a shell reporting a tool the user never invoked. Real cat implements all eight
-            // GNU options, including the compound forms where -A is -vET, and a list here is a
-            // second place to update when GNU adds one.
-            //
-            // ★ A FLAG MEANS THE USER WANTS CAT SEMANTICS, which is the rule this bypass already
-            // states; the list was an incomplete expression of it. The builtin below defers any
-            // flagged cat to the real binary, so the two halves now agree.
-            let bat_unsupported = line.split_whitespace().any(|w| w.starts_with("-"));
-            has_redirect || bat_unsupported
-        };
-        if cat_with_redirect {
-            line.to_string()
-        } else {
-            crate::commands::expand_simple_commands(line, self.db())
-        }
+        // BUG-298-4 is decided per simple command inside expand_simple_commands.
+        // A cat with a redirect, a flag, or that reads from a pipe keeps the name
+        // cat. A plain cat that leads its pipeline still expands. Any other alias
+        // still expands in every position.
+        crate::commands::expand_simple_commands(line, self.db())
     }
 
     /// Say that legacy routing does not implement a construct, and set a failing status.
@@ -3003,5 +2972,36 @@ mod int364_guard_tests {
             &marker,
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod int392_cat_bypass_tests {
+    use super::Engine;
+    use crate::db::StateDb;
+
+    fn engine() -> Engine {
+        let db = StateDb::open_in_memory().expect("in-memory db");
+        db.add_alias("cat", "bat");
+        db.add_alias("zzalias", "echo ALIASED");
+        Engine::new(db, "/tmp".to_string(), Vec::new())
+    }
+
+    #[test]
+    fn int392_cat_after_a_pipe_is_not_expanded() {
+        let e = engine();
+        assert_eq!(e.expand_aliases("echo x | cat"), "echo x | cat");
+        assert_eq!(
+            e.expand_aliases("(echo a | cat; echo b)"),
+            "(echo a | cat; echo b)"
+        );
+        assert_eq!(e.expand_aliases("cat file"), "bat file");
+        assert_eq!(e.expand_aliases("cat -n file"), "cat -n file");
+        assert_eq!(
+            e.expand_aliases("echo y | zzalias"),
+            "echo y | echo ALIASED"
+        );
+        assert_eq!(e.expand_aliases("true || cat file"), "true || bat file");
+        assert_eq!(e.expand_aliases("cat file > out"), "cat file > out");
     }
 }

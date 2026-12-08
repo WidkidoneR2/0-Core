@@ -576,35 +576,72 @@ pub fn expand_aliases(line: &str, db: &StateDb) -> String {
     current
 }
 
+/// One command word, the simple command it leads, and whether that command
+/// reads from a pipe (it is not the first stage of a pipeline).
+struct CommandAt {
+    start: usize,
+    end: usize,
+    part_start: usize,
+    part_end: usize,
+    reads_pipe: bool,
+}
+
 /// Expand the command word of every simple command in `line`. Each word is
 /// expanded by the same function the first word uses. The rest of that command
-/// is left as written.
+/// is left as written. A `cat` that has a redirect, a flag, or that reads from
+/// a pipe keeps the name cat (BUG-298-4, per command).
 pub fn expand_simple_commands(line: &str, db: &StateDb) -> String {
     let spans = command_word_spans(line);
     let mut out = line.to_string();
-    for (start, end) in spans.into_iter().rev() {
-        if end > out.len() || start > end {
+    for span in spans.into_iter().rev() {
+        if span.end > out.len() || span.start > span.end {
             continue;
         }
-        let word = out[start..end].to_string();
+        let word = out[span.start..span.end].to_string();
+        let part = out[span.part_start..span.part_end].to_string();
+        if cat_keeps_its_name(&word, &part, span.reads_pipe) {
+            continue;
+        }
         let expanded = expand_aliases(&word, db);
         if expanded != word {
-            out.replace_range(start..end, &expanded);
+            out.replace_range(span.start..span.end, &expanded);
         }
     }
     out
 }
 
-fn command_word_spans(line: &str) -> Vec<(usize, usize)> {
+/// BUG-298-4. `cat` stays `cat` when this simple command has a redirect or any
+/// flag, or when it reads from a pipe. A plain `cat` that leads its pipeline
+/// is expanded like any other alias.
+fn cat_keeps_its_name(word: &str, part: &str, reads_pipe: bool) -> bool {
+    if !word.eq_ignore_ascii_case("cat") {
+        return false;
+    }
+    if reads_pipe {
+        return true;
+    }
+    let has_redirect = part.contains(" > ") || part.contains(" >> ");
+    let has_flag = part.split_whitespace().any(|w| w.starts_with('-'));
+    has_redirect || has_flag
+}
+
+fn command_word_spans(line: &str) -> Vec<CommandAt> {
     let bytes = line.as_bytes();
     let mut spans = Vec::new();
     let mut i = 0usize;
     let mut in_quote = false;
     let mut quote = b' ';
     let mut part_start = 0usize;
-    let take = |start: usize, end: usize, spans: &mut Vec<(usize, usize)>| {
+    let mut reads_pipe = false;
+    let take = |start: usize, end: usize, reads_pipe: bool, spans: &mut Vec<CommandAt>| {
         if let Some(span) = first_command_span(&line[start..end]) {
-            spans.push((start + span.0, start + span.1));
+            spans.push(CommandAt {
+                start: start + span.0,
+                end: start + span.1,
+                part_start: start,
+                part_end: end,
+                reads_pipe,
+            });
         }
     };
     while i < bytes.len() {
@@ -627,15 +664,32 @@ fn command_word_spans(line: &str) -> Vec<(usize, usize)> {
             i += 1;
             continue;
         }
-        if !in_quote && matches!(ch, b';' | b'&' | b'|' | b'(' | b')' | b'\n') {
-            take(part_start, i, &mut spans);
+        if !in_quote && ch == b'|' {
+            let next = bytes.get(i + 1).copied();
+            take(part_start, i, reads_pipe, &mut spans);
+            if next == Some(b'|') {
+                i += 2;
+                reads_pipe = false;
+            } else if next == Some(b'&') {
+                i += 2;
+                reads_pipe = true;
+            } else {
+                i += 1;
+                reads_pipe = true;
+            }
+            part_start = i;
+            continue;
+        }
+        if !in_quote && matches!(ch, b';' | b'&' | b'(' | b')' | b'\n') {
+            take(part_start, i, reads_pipe, &mut spans);
             i += 1;
             part_start = i;
+            reads_pipe = false;
             continue;
         }
         i += 1;
     }
-    take(part_start, bytes.len(), &mut spans);
+    take(part_start, bytes.len(), reads_pipe, &mut spans);
     spans
 }
 
