@@ -2539,7 +2539,7 @@ mod tests {
             assert!(
                 out.status.success()
                     && text.contains("running 1 test")
-                    && text.contains("1 passed"),
+                    && text.contains("test result: ok. 1 passed;"),
                 "child did not run the one test ({filter}): {text}"
             );
             return;

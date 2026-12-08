@@ -86,7 +86,9 @@ fn checkout_child(mark: &str, filter: &str) {
     let text =
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && text.contains("running 1 test") && text.contains("1 passed"),
+        out.status.success()
+            && text.contains("running 1 test")
+            && text.contains("test result: ok. 1 passed;"),
         "child did not run the one test ({filter}): {text}"
     );
 }
