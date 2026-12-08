@@ -3219,6 +3219,12 @@ fn run_segment(
         // io::Result<ExitStatus>; the call site used to discard it with `let _ =`,
         // leaving `last_exit_code` carrying the PREVIOUS command's result on the
         // most common pipeline form in the shell.
+        if let Some(warning) = crate::guard_every_command(line) {
+            if !safety_guard::challenge_gate(&warning) {
+                engine.set_last_exit(Some(1));
+                return crate::engine::SegmentOutcome::Next;
+            }
+        }
         engine.set_last_exit(match crate::db::spawn_sh_with_leak_check(line) {
             Ok(status) => Some(crate::exit_status_code(&status)),
             // sh could not be launched. Same reasoning as the pipeline arms below:

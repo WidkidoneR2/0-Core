@@ -576,6 +576,111 @@ pub fn expand_aliases(line: &str, db: &StateDb) -> String {
     current
 }
 
+/// Expand the command word of every simple command in `line`. Each word is
+/// expanded by the same function the first word uses. The rest of that command
+/// is left as written.
+pub fn expand_simple_commands(line: &str, db: &StateDb) -> String {
+    let spans = command_word_spans(line);
+    let mut out = line.to_string();
+    for (start, end) in spans.into_iter().rev() {
+        if end > out.len() || start > end {
+            continue;
+        }
+        let word = out[start..end].to_string();
+        let expanded = expand_aliases(&word, db);
+        if expanded != word {
+            out.replace_range(start..end, &expanded);
+        }
+    }
+    out
+}
+
+fn command_word_spans(line: &str) -> Vec<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    let mut in_quote = false;
+    let mut quote = b' ';
+    let mut part_start = 0usize;
+    let take = |start: usize, end: usize, spans: &mut Vec<(usize, usize)>| {
+        if let Some(span) = first_command_span(&line[start..end]) {
+            spans.push((start + span.0, start + span.1));
+        }
+    };
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if ch == b'\\' && !(in_quote && quote == b'\'') {
+            i += 1;
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        if !in_quote && (ch == b'"' || ch == b'\'') {
+            in_quote = true;
+            quote = ch;
+            i += 1;
+            continue;
+        }
+        if in_quote && ch == quote {
+            in_quote = false;
+            i += 1;
+            continue;
+        }
+        if !in_quote && matches!(ch, b';' | b'&' | b'|' | b'(' | b')' | b'\n') {
+            take(part_start, i, &mut spans);
+            i += 1;
+            part_start = i;
+            continue;
+        }
+        i += 1;
+    }
+    take(part_start, bytes.len(), &mut spans);
+    spans
+}
+
+fn first_command_span(part: &str) -> Option<(usize, usize)> {
+    const SKIP: &[&str] = &[
+        "time", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}",
+        "esac",
+    ];
+    const NO_COMMAND: &[&str] = &["for", "case", "select"];
+    let mut offset = part.len() - part.trim_start().len();
+    let mut rest = part.trim_start();
+    loop {
+        if rest.is_empty() {
+            return None;
+        }
+        let tok = tokenize(rest).into_iter().next()?;
+        if !rest.starts_with(&tok) {
+            return None;
+        }
+        let assignment = tok
+            .split_once('=')
+            .map(|(n, _)| {
+                !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+            .unwrap_or(false);
+        if SKIP.contains(&tok.as_str()) || assignment {
+            let after = &rest[tok.len()..];
+            let trimmed = after.trim_start();
+            offset += tok.len() + (after.len() - trimmed.len());
+            rest = trimmed;
+            continue;
+        }
+        if NO_COMMAND.contains(&tok.as_str()) {
+            return None;
+        }
+        let redirect_only = tok
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .starts_with(['<', '>']);
+        if redirect_only {
+            return None;
+        }
+        return Some((offset, offset + tok.len()));
+    }
+}
+
 /// The single quote-aware tokenizer for the whole shell (INT-171 gate 1).
 /// Splits on spaces, respecting single and double quotes. Both the command
 /// dispatcher (execute_impl) and the ExecContext builder (exec.rs) call THIS --

@@ -1951,6 +1951,10 @@ impl Engine {
         if shell_construct {
             // INT-364: sh gets this text whole, so nsh's segmenter and the guard behind it
             // never see the commands inside. Judge every one of them here, before sh runs.
+            // Alias words are expanded first, by command position, so the guard and sh
+            // see the command that will run.
+            let expanded = crate::commands::expand_simple_commands(line, self.db());
+            let line = expanded.as_str();
             if let Some(warning) = crate::guard_every_command(line) {
                 if !crate::safety_guard::challenge_gate(&warning) {
                     self.set_last_exit(Some(1));
@@ -2116,7 +2120,7 @@ impl Engine {
         if cat_with_redirect {
             line.to_string()
         } else {
-            crate::commands::expand_aliases(line, self.db())
+            crate::commands::expand_simple_commands(line, self.db())
         }
     }
 
