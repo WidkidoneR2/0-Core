@@ -8858,7 +8858,7 @@ mod nsh_test_source_warning_tests {
 mod int374_g1_tests {
     // INT-374 G1: lock the registered case names and refuse a /tmp path
     // used by more than one named case. These tests read the source; they
-    // do not run the 326-case binary.
+    // do not run the 329-case binary.
 
     const SOURCE: &str = include_str!("main.rs");
     const LOCKED_NAMES: &str = include_str!("case-names.txt");
@@ -9147,8 +9147,8 @@ mod int374_g1_tests {
         );
         assert_eq!(
             got.len(),
-            326,
-            "expected 326 registered cases, got {}",
+            329,
+            "expected 329 registered cases, got {}",
             got.len()
         );
         assert_eq!(got, locked);
