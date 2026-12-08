@@ -9311,8 +9311,9 @@ fn spawn_with_tee(
     cmd: std::process::Command,
     db: &StateDb,
     sink: Option<std::fs::File>,
+    leave_stderr: bool,
 ) -> std::io::Result<std::process::ExitStatus> {
-    spawn_with_tee_jc(cmd, db, sink, &mut None)
+    spawn_with_tee_jc(cmd, db, sink, leave_stderr, &mut None)
 }
 
 /// As spawn_with_tee, but REPORTS A SUSPENSION to the caller.
@@ -9324,6 +9325,7 @@ fn spawn_with_tee_jc(
     mut cmd: std::process::Command,
     db: &StateDb,
     sink: Option<std::fs::File>,
+    leave_stderr: bool,
     out_suspended: &mut Option<Suspension>,
 ) -> std::io::Result<std::process::ExitStatus> {
     // ★ `sink` IS WHERE THE TEE WRITES. `None` is the terminal, which every caller wanted until
@@ -9335,7 +9337,11 @@ fn spawn_with_tee_jc(
     // silently clobbered. Only stderr belongs to this function -- the tee is its whole purpose.
     // Captured now because spawn() consumes what it names. Display only.
     let cmd_label = cmd.get_program().to_string_lossy().to_string();
-    cmd.stderr(std::process::Stdio::piped());
+    // DupStdout already pointed stderr at a copy of stdout. Replacing it
+    // with a pipe would send that stream back to the terminal.
+    if !leave_stderr {
+        cmd.stderr(std::process::Stdio::piped());
+    }
 
     // INT-188 STEP 4: THE FOREGROUND COMMAND GETS ITS OWN PROCESS GROUP.
     //
@@ -9722,6 +9728,16 @@ pub fn background_pipeline(
         _ => "  pipeline: could not start".to_string(),
     })
 }
+/// Where a stage's stdout is read from by the next stage.
+///
+/// A normal stage hands over the child's stdout pipe. A stage whose stderr
+/// follows that same stdout (`2>&1` with no file) uses one pipe for both
+/// streams, and the reader of that pipe is what the next stage inherits.
+enum StageOut {
+    Child(std::process::ChildStdout),
+    Pipe(std::io::PipeReader),
+}
+
 /// Spawn every stage of a pipeline and hand back the running children, in stage order.
 ///
 /// ★ SPLIT OUT SO BACKGROUNDING CAN REUSE IT. execute_pipeline always waited on the chain it built,
@@ -9762,7 +9778,7 @@ fn spawn_pipeline(
     //                 fix to this line. Do not make one path reuse the other's idiom for
     //                 uniformity; fish makes the same split for the same reason.
     let mut first_pid: Option<u32> = None;
-    let mut prev_stdout: Option<std::process::ChildStdout> = None;
+    let mut prev_stdout: Option<StageOut> = None;
     // INT-205: text produced by a builtin stage that execute_pipeline already ran and peeled off.
     // It arrives as a String because a builtin returns a value, not a file descriptor.
     let mut pending_input = initial_stdin;
@@ -9841,7 +9857,10 @@ fn spawn_pipeline(
                 }
             },
             (None, Some(prev)) => {
-                cmd.stdin(std::process::Stdio::from(prev));
+                cmd.stdin(match prev {
+                    StageOut::Child(p) => std::process::Stdio::from(p),
+                    StageOut::Pipe(p) => std::process::Stdio::from(p),
+                });
             }
             (None, None) if pending_input.is_some() => {
                 // INT-205: the first stage was a builtin. Its output is text we hold, so this stage
@@ -9867,66 +9886,101 @@ fn spawn_pipeline(
         // a second open -- two opens give two write offsets and the streams overwrite each other.
         // That rule already lives in open_stderr_sink; keeping the file here is what lets this stage
         // ask it the same question the single-command path asks.
-        let mut stdout_file: Option<std::fs::File> = None;
-        match own_stdout {
-            Some((path, append)) => {
-                let opened = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .append(append)
-                    .truncate(!append)
-                    .open(&path);
-                match opened {
-                    Ok(f) => {
-                        let for_child = match f.try_clone() {
-                            Ok(c) => c,
-                            Err(e) => {
-                                return Err(CommandResult::Error(
-                                    format!("  cannot open {}: {e}", path.display()).into(),
-                                    1,
-                                ))
-                            }
-                        };
-                        cmd.stdout(std::process::Stdio::from(for_child));
-                        stdout_file = Some(f);
-                    }
-                    Err(e) => {
-                        return Err(CommandResult::Error(
-                            format!("  cannot write {}: {e}", path.display()).into(),
-                            1,
-                        ))
-                    }
-                }
-            }
-            None if is_last => {
-                cmd.stdout(std::process::Stdio::inherit());
-            }
-            None => {
-                cmd.stdout(std::process::Stdio::piped());
-            }
-        }
-
-        // INT-220: STDERR IS ASKED FOR, NOT ASSUMED. This was an unconditional inherit, so a `2>`
-        // on any stage was parsed, lowered into the plan, and then discarded here -- while `1>` on
-        // the same stage worked, because stdout WAS read from the plan twenty lines above.
         let own_stderr = match &plan.io {
             IoPlan::Files { stderr, .. } => stderr.clone(),
             _ => crate::spine::plan::StderrTarget::Inherit,
         };
-        match open_stderr_sink(&own_stderr, &stdout_file) {
-            Ok(Some(f)) => {
-                cmd.stderr(std::process::Stdio::from(f));
+        // A stage that is not last, with `2>&1` and no stdout file, must put
+        // BOTH streams on the pipe the next stage reads. Two pipes would leave
+        // stderr on the terminal while stdout went onward.
+        let share_pipe = !is_last
+            && !redirected
+            && matches!(own_stderr, crate::spine::plan::StderrTarget::DupStdout);
+        let mut stdout_file: Option<std::fs::File> = None;
+        let mut shared_reader: Option<std::io::PipeReader> = None;
+        if share_pipe {
+            let (reader, writer) = match std::io::pipe() {
+                Ok(pair) => pair,
+                Err(e) => {
+                    return Err(CommandResult::Error(
+                        format!("  cannot open a pipe: {e}").into(),
+                        1,
+                    ))
+                }
+            };
+            let for_stdout = match writer.try_clone() {
+                Ok(w) => w,
+                Err(e) => {
+                    return Err(CommandResult::Error(
+                        format!("  cannot copy the pipe: {e}").into(),
+                        1,
+                    ))
+                }
+            };
+            cmd.stdout(std::process::Stdio::from(for_stdout));
+            cmd.stderr(std::process::Stdio::from(writer));
+            shared_reader = Some(reader);
+        } else {
+            match own_stdout {
+                Some((path, append)) => {
+                    let opened = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .append(append)
+                        .truncate(!append)
+                        .open(&path);
+                    match opened {
+                        Ok(f) => {
+                            let for_child = match f.try_clone() {
+                                Ok(c) => c,
+                                Err(e) => {
+                                    return Err(CommandResult::Error(
+                                        format!("  cannot open {}: {e}", path.display()).into(),
+                                        1,
+                                    ))
+                                }
+                            };
+                            cmd.stdout(std::process::Stdio::from(for_child));
+                            stdout_file = Some(f);
+                        }
+                        Err(e) => {
+                            return Err(CommandResult::Error(
+                                format!("  cannot write {}: {e}", path.display()).into(),
+                                1,
+                            ))
+                        }
+                    }
+                }
+                None if is_last => {
+                    cmd.stdout(std::process::Stdio::inherit());
+                }
+                None => {
+                    cmd.stdout(std::process::Stdio::piped());
+                }
             }
-            Ok(None) => {
-                cmd.stderr(std::process::Stdio::inherit());
+
+            // INT-220: STDERR IS ASKED FOR, NOT ASSUMED. This was an unconditional inherit, so a `2>`
+            // on any stage was parsed, lowered into the plan, and then discarded here -- while `1>` on
+            // the same stage worked, because stdout WAS read from the plan twenty lines above.
+            match open_stderr_sink(&own_stderr, &stdout_file) {
+                Ok(Some(f)) => {
+                    cmd.stderr(std::process::Stdio::from(f));
+                }
+                Ok(None) => {
+                    cmd.stderr(std::process::Stdio::inherit());
+                }
+                Err(e) => return Err(CommandResult::Error(e.into(), 1)),
             }
-            Err(e) => return Err(CommandResult::Error(e.into(), 1)),
         }
 
         match cmd.spawn() {
             Ok(mut child) => {
-                if !is_last && !redirected {
-                    prev_stdout = child.stdout.take();
+                if let Some(reader) = shared_reader.take() {
+                    prev_stdout = Some(StageOut::Pipe(reader));
+                } else if !is_last && !redirected {
+                    if let Some(out) = child.stdout.take() {
+                        prev_stdout = Some(StageOut::Child(out));
+                    }
                 }
                 // ⚠️ WRITE THE BUILTIN'S TEXT AFTER THE LOOP, NEVER HERE. Writing inline would block
                 // as soon as this stage filled its own stdout pipe, because the stage that drains it
@@ -10212,13 +10266,15 @@ pub fn background_command(
             stdout,
             stderr: stderr_target,
         } => {
-            let sink = configure_file_io(&mut cmd, stdin, stdout, stderr_target)?;
-            match sink {
-                Some(f) => {
-                    cmd.stderr(std::process::Stdio::from(f));
-                }
-                None => {
-                    cmd.stderr(std::process::Stdio::inherit());
+            let (sink, leave_stderr) = configure_file_io(&mut cmd, stdin, stdout, stderr_target)?;
+            if !leave_stderr {
+                match sink {
+                    Some(f) => {
+                        cmd.stderr(std::process::Stdio::from(f));
+                    }
+                    None => {
+                        cmd.stderr(std::process::Stdio::inherit());
+                    }
                 }
             }
         }
@@ -10244,7 +10300,7 @@ fn configure_file_io(
     stdin: &Option<std::path::PathBuf>,
     stdout: &Option<(std::path::PathBuf, bool)>,
     stderr_target: &crate::spine::plan::StderrTarget,
-) -> Result<Option<std::fs::File>, String> {
+) -> Result<(Option<std::fs::File>, bool), String> {
     match stdin {
         Some(path) => match std::fs::File::open(path) {
             Ok(f) => {
@@ -10288,7 +10344,16 @@ fn configure_file_io(
     //
     // ⚠️ Reopening the path here would look right and produce jumbled output only when both streams
     // are busy. Silent, and only under load.
-    open_stderr_sink(stderr_target, &stdout_file)
+    if matches!(stderr_target, crate::spine::plan::StderrTarget::DupStdout) {
+        use std::os::unix::io::AsFd;
+        let fd = std::io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|e| format!("  cannot copy stdout: {e}"))?;
+        cmd.stderr(std::process::Stdio::from(fd));
+        return Ok((None, true));
+    }
+    Ok((open_stderr_sink(stderr_target, &stdout_file)?, false))
 }
 
 /// INT-220: THE ONE OWNER OF "where does this stage stderr go".
@@ -10324,6 +10389,14 @@ fn open_stderr_sink(
             // unreachable -- but inheriting is the honest answer if it ever is not.
             None => None,
         },
+        crate::spine::plan::StderrTarget::DupStdout => {
+            use std::os::unix::io::AsFd;
+            let fd = std::io::stdout()
+                .as_fd()
+                .try_clone_to_owned()
+                .map_err(|e| format!("  cannot copy stdout: {e}"))?;
+            Some(std::fs::File::from(fd))
+        }
     })
 }
 
@@ -10404,7 +10477,7 @@ fn execute_plan(plan: &crate::spine::plan::ExecutionPlan, db: &StateDb) -> Comma
             // for the suspension back. The redirected site and the sh fallback keep the plain
             // wrapper -- they are step 6.
             let mut suspended: Option<Suspension> = None;
-            match spawn_with_tee_jc(cmd, db, None, &mut suspended) {
+            match spawn_with_tee_jc(cmd, db, None, false, &mut suspended) {
                 // A suspended job succeeded at nothing and failed at nothing; it is paused.
                 // The fact rides out on Empty and the engine turns it into a job.
                 Ok(_) if suspended.is_some() => CommandResult::Empty {
@@ -10454,11 +10527,12 @@ fn execute_plan(plan: &crate::spine::plan::ExecutionPlan, db: &StateDb) -> Comma
             stdout,
             stderr: stderr_target,
         } => {
-            let stderr_sink = match configure_file_io(&mut cmd, stdin, stdout, stderr_target) {
-                Ok(sink) => sink,
-                Err(e) => return CommandResult::Error(e.into(), 1),
-            };
-            match spawn_with_tee(cmd, db, stderr_sink) {
+            let (stderr_sink, leave_stderr) =
+                match configure_file_io(&mut cmd, stdin, stdout, stderr_target) {
+                    Ok(pair) => pair,
+                    Err(e) => return CommandResult::Error(e.into(), 1),
+                };
+            match spawn_with_tee(cmd, db, stderr_sink, leave_stderr) {
                 Ok(s) if s.success() => CommandResult::Empty { suspension: None },
                 Ok(s) => {
                     let code = crate::exit_status_code(&s);
@@ -10622,7 +10696,7 @@ fn run_external(line: &str, db: &StateDb) -> CommandResult {
     cmd.stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit());
     // sh inherits stderr; only a spine plan can redirect it.
-    let status = spawn_with_tee(cmd, db, None);
+    let status = spawn_with_tee(cmd, db, None, false);
     match status {
         Ok(s) => {
             if s.success() {

@@ -87,6 +87,11 @@ pub enum StderrTarget {
     File(std::path::PathBuf, bool),
     /// Share stdout's destination. The executor must DUP, never re-open.
     Stdout,
+    /// A copy of the shell's stdout, taken at spawn. `2>&1` with no stdout
+    /// file means stderr follows wherever that stdout points, including a
+    /// capture or the pipe into the next stage. A later `> file` does not
+    /// move this copy: it stays the stdout that existed when `2>&1` was read.
+    DupStdout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -676,10 +681,11 @@ fn lower_command(
                     stderr = if stdout_path.is_some() {
                         StderrTarget::Stdout
                     } else {
-                        // stdout is still the terminal HERE, so stderr stays there too --
-                        // even if a later `> out` moves stdout. This is the case bash users
-                        // trip over, and getting it wrong is silent.
-                        StderrTarget::Inherit
+                        // stdout is still the terminal HERE, so stderr keeps that
+                        // destination even if a later `> out` moves stdout. DupStdout
+                        // is a copy of the shell stdout at spawn, not a second inherit
+                        // of stderr, so a captured or piped stdout takes stderr with it.
+                        StderrTarget::DupStdout
                     };
                 } else {
                     return Err(LowerError::UnsupportedConstruct {
