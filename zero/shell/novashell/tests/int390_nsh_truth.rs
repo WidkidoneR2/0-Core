@@ -18,6 +18,10 @@ fn scratch_root() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
+    scratch_root_at(nanos)
+}
+
+fn scratch_root_at(nanos: u128) -> PathBuf {
     let root = std::env::temp_dir().join(format!("nsh-390-{}-{}", std::process::id(), nanos));
     let mut builder = DirBuilder::new();
     builder.mode(0o700);
@@ -207,4 +211,14 @@ fn int390_f0060_brace_group_with_if_fi_runs() {
         piped.stdout,
         piped.stderr
     );
+}
+
+#[test]
+fn int392_f0202_same_clock_twice_gives_two_roots() {
+    let a = scratch_root_at(7);
+    let b = scratch_root_at(7);
+    assert_ne!(a, b);
+    assert!(a.exists() && b.exists());
+    let _ = std::fs::remove_dir_all(&a);
+    let _ = std::fs::remove_dir_all(&b);
 }

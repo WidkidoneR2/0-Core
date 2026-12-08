@@ -2368,6 +2368,11 @@ pub(crate) fn run_input(
     crate::engine::SegmentOutcome::Next
 }
 
+/// Where yazi writes the directory it left. The shared name under the temp directory.
+fn yazi_cwd_file() -> std::path::PathBuf {
+    std::env::temp_dir().join("nsh-cwd.tmp")
+}
+
 /// One segment of run_input. Findings 6 to 14 and 23: it records nothing itself; the record
 /// owner (record.rs) wraps it. Every early return is `Next` (the old loop `continue`) or
 /// `ExitShell`.
@@ -3168,7 +3173,7 @@ fn run_segment(
         .collect();
 
     // Phase 20b: inject --cwd-file for yazi before execute
-    let yazi_cwd_file = std::env::temp_dir().join("nsh-cwd.tmp");
+    let yazi_cwd_file = yazi_cwd_file();
     let is_yazi_cmd = {
         // INT-195: canonical command derivation. Lowercasing is intentionally
         // preserved until flip blocker 8 revisits normalization policy.
@@ -6556,5 +6561,22 @@ mod int388_welcome_tests {
         let got = super::git_stdout(dir.to_str().unwrap(), &["status", "--porcelain"]);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(got, Some(String::new()));
+    }
+}
+
+#[cfg(test)]
+mod int392_yazi_tests {
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn int392_f0027_the_cwd_file_is_private_to_this_session() {
+        let p = super::yazi_cwd_file();
+        assert_ne!(p, std::env::temp_dir().join("nsh-cwd.tmp"));
+        let parent = p.parent().expect("a parent");
+        assert!(parent.exists(), "{}", parent.display());
+        let meta = std::fs::metadata(parent).unwrap();
+        assert_eq!(meta.uid(), unsafe { libc::getuid() });
+        assert_eq!(meta.mode() & 0o077, 0, "mode {:o}", meta.mode());
+        assert_eq!(super::yazi_cwd_file(), p);
     }
 }

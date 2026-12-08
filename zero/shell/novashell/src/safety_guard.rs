@@ -596,14 +596,18 @@ fn recursive_delete_is_risky(cmd: &str, first_word: &str) -> bool {
 /// Same shape as Status::Unknown in the doctor and Verdict::Unknown in zero-gate: a thing that
 /// could not be measured is its own outcome, never a clean one.
 fn guard_list_contains(kind: &str, word: &str) -> Option<bool> {
+    guard_list_contains_at(
+        std::path::Path::new(&zero_core::paths::state_db()),
+        kind,
+        word,
+    )
+}
+
+fn guard_list_contains_at(db: &std::path::Path, kind: &str, word: &str) -> Option<bool> {
     if word.is_empty() {
         return Some(false);
     }
-    let db_path = zero_core::paths::state_db();
-    let conn = match zero_core::state_db::open_at(
-        std::path::Path::new(&db_path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-    ) {
+    let conn = match zero_core::state_db::open_at(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) {
         Ok(c) => c,
         Err(_) => return None,
     };
@@ -1053,5 +1057,78 @@ mod int372 {
         });
         let _ = std::fs::remove_dir_all(&base);
         out
+    }
+}
+
+#[cfg(test)]
+mod int392_guard_tests {
+    use super::guard_list_contains_at;
+
+    fn scratch_db(sql: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "nsh-guard-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(sql).unwrap();
+        drop(conn);
+        path
+    }
+
+    fn tables(path: &std::path::Path) -> Vec<String> {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    #[test]
+    fn int392_f0149_a_check_creates_no_table() {
+        let path = scratch_db("CREATE TABLE shell_history (id INTEGER PRIMARY KEY, command TEXT);");
+        let got = guard_list_contains_at(&path, "deny", "zzx");
+        let names = tables(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(got, Some(false));
+        assert!(!names.iter().any(|n| n == "nsh_guard_list"), "{names:?}");
+    }
+
+    #[test]
+    fn int392_f0149_no_list_table_is_an_empty_list() {
+        let path = scratch_db("CREATE TABLE shell_history (id INTEGER PRIMARY KEY, command TEXT);");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let got = guard_list_contains_at(&path, "deny", "zzx");
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(got, Some(false));
+    }
+
+    #[test]
+    fn int392_f0149_a_denied_word_is_still_found() {
+        let path = scratch_db(
+            "CREATE TABLE shell_history (id INTEGER PRIMARY KEY, command TEXT);
+             CREATE TABLE nsh_guard_list (word TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY (word, kind));
+             INSERT INTO nsh_guard_list (word, kind) VALUES ('zzdeny', 'deny');",
+        );
+        assert_eq!(guard_list_contains_at(&path, "deny", "zzdeny"), Some(true));
+        assert_eq!(
+            guard_list_contains_at(&path, "deny", "zzother"),
+            Some(false)
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn int392_f0149_missing_database_is_unknown() {
+        let path = std::env::temp_dir().join(format!("nsh-guard-missing-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(guard_list_contains_at(&path, "deny", "zzx"), None);
+        assert!(!path.exists());
     }
 }

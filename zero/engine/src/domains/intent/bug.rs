@@ -1982,6 +1982,78 @@ mod bug_tests {
         );
     }
 
+    fn record_file(id: &str) -> String {
+        format!(
+            "---\nid: {id}\nwhat: a record\nat: a.rs:1\nfound_by: INT-1\nfound_on: 2026-10-30\nclosed_without_fix: no\nseverity: low\n---\n"
+        )
+    }
+
+    fn recount_of(dir: &std::path::Path) -> super::Report {
+        let records = read_records(dir).unwrap();
+        let on_disk = files_on_disk(dir).unwrap();
+        report(
+            &records,
+            &Ok(Vec::new()),
+            &filter_from(None, None, true).unwrap(),
+            on_disk,
+        )
+    }
+
+    #[test]
+    fn int392_f0203_a_record_with_no_frontmatter_makes_the_recount_disagree() {
+        let dir = temp("norecord");
+        std::fs::write(dir.join("F-0001.md"), record_file("F-0001")).unwrap();
+        std::fs::write(dir.join("F-0002.md"), "junk").unwrap();
+        let got = recount_of(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            got.text
+                .contains("2 finding files on disk, 1 records read -- they disagree"),
+            "{}",
+            got.text
+        );
+        assert!(
+            got.text
+                .contains("not a record: F-0002.md (no frontmatter)"),
+            "{}",
+            got.text
+        );
+        assert_eq!(got.code, 1, "{}", got.text);
+    }
+
+    #[test]
+    fn int392_f0203_a_record_whose_id_names_another_finding_makes_the_recount_disagree() {
+        let dir = temp("wrongid");
+        std::fs::write(dir.join("F-0003.md"), record_file("F-0001")).unwrap();
+        let got = recount_of(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(got.text.contains("they disagree"), "{}", got.text);
+        assert!(
+            got.text
+                .contains("not a record: F-0003.md (its id says F-0001)"),
+            "{}",
+            got.text
+        );
+        assert_eq!(got.code, 1, "{}", got.text);
+    }
+
+    #[test]
+    fn int392_f0203_good_records_still_agree() {
+        let dir = temp("goodrec");
+        for id in ["F-0001", "F-0002", "F-0003"] {
+            std::fs::write(dir.join(format!("{id}.md")), record_file(id)).unwrap();
+        }
+        let got = recount_of(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            got.text
+                .contains("3 finding files on disk, 3 records read -- they agree"),
+            "{}",
+            got.text
+        );
+        assert_eq!(got.code, 0, "{}", got.text);
+    }
+
     /// INT-300 G7: git that cannot be read is said, the open finding reads unknown in its row,
     /// and the report ends 3, could not answer, never 0.
     #[test]

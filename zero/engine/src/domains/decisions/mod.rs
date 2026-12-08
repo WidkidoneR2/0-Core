@@ -2038,3 +2038,74 @@ mod int391_decision_tests {
         assert_eq!(context.fingerprint(), "CTX-5CAE");
     }
 }
+
+#[cfg(test)]
+mod int392_decision_tests {
+    use super::*;
+    use crate::domains::int378_support::scratch_ctx;
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    fn write_scan(days_before_now: i64) {
+        let path = zero_core::paths::security_last_scan();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let then = chrono::Local::now() - chrono::Duration::days(days_before_now);
+        let ts = then.format("%Y-%m-%d %H:%M:%S");
+        std::fs::write(
+            &path,
+            format!("{{\"timestamp\":\"{ts}\",\"findings\":[],\"skipped\":[]}}"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn int392_f0198_a_scan_ten_days_old_is_a_risk_signal() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int392_f0198_a_scan_ten_days_old_is_a_risk_signal",
+            );
+            assert!(text.contains("security scan outdated"), "{text}");
+            return;
+        }
+        write_scan(10);
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        decide(&ctx, "t", None).unwrap();
+    }
+
+    #[test]
+    fn int392_f0198_no_scan_at_all_is_a_risk_signal() {
+        if !s::in_child() {
+            let text = s::run_child(
+                module_path!(),
+                "int392_f0198_no_scan_at_all_is_a_risk_signal",
+            );
+            assert!(text.contains("security scan never run"), "{text}");
+            return;
+        }
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        decide(&ctx, "t", None).unwrap();
+    }
+
+    #[test]
+    fn int392_f0198_unmeasured_fields_are_null() {
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        let v = serde_json::to_value(DecisionContext::capture(&ctx)).unwrap();
+        assert!(v["recent_error_count"].is_null(), "{v}");
+        assert!(v["update_recency_days"].is_null(), "{v}");
+    }
+
+    #[test]
+    fn int392_f0198_a_fresh_scan_adds_no_signal() {
+        if !s::in_child() {
+            let text = s::run_child(module_path!(), "int392_f0198_a_fresh_scan_adds_no_signal");
+            assert!(!text.to_lowercase().contains("security scan"), "{text}");
+            return;
+        }
+        write_scan(0);
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        decide(&ctx, "t", None).unwrap();
+    }
+}

@@ -8066,6 +8066,128 @@ print('CLASS-DONE')"##;
             }
         },
     ));
+    results.push(test(
+        "repl_392_f0204_alias_after_a_pipe_runs",
+        Category::Repl,
+        || {
+            let out = repl::run_repl_lines(&["alias zzd='echo ALIASED'", "echo x | zzd p1"])?;
+            let text = out.join("\n");
+            if text.contains("ALIASED p1") && !text.contains("No such file") {
+                Ok(())
+            } else {
+                Err(format!("alias after a pipe did not run: {out:?}"))
+            }
+        },
+    ));
+    results.push(test(
+        "repl_392_f0204_alias_inside_if_runs",
+        Category::Repl,
+        || {
+            let out =
+                repl::run_repl_lines(&["alias zzd='echo ALIASED'", "if true; then zzd iff; fi"])?;
+            let text = out.join("\n");
+            if text.contains("ALIASED iff") && !text.contains("not found") {
+                Ok(())
+            } else {
+                Err(format!("alias inside if did not run: {out:?}"))
+            }
+        },
+    ));
+    results.push(test(
+        "repl_392_f0204_alias_after_and_still_runs",
+        Category::Repl,
+        || {
+            let out = repl::run_repl_lines(&["alias zzd='echo ALIASED'", "true && zzd two"])?;
+            let text = out.join("\n");
+            if text.contains("ALIASED two") {
+                Ok(())
+            } else {
+                Err(format!("alias after && did not run: {out:?}"))
+            }
+        },
+    ));
+    results.push(test(
+        "repl_392_f0204_guard_judges_an_alias_after_a_pipe",
+        Category::Repl,
+        || {
+            let dir = std::env::temp_dir().join(format!("nsh-392-guard-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot make {}: {}", dir.display(), e))?;
+            let marker = dir.join("marker");
+            let sudo = dir.join("sudo");
+            std::fs::write(&sudo, "#!/bin/sh\nexec \"$@\"\n")
+                .map_err(|e| format!("cannot write sudo: {e}"))?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| format!("cannot chmod sudo: {e}"))?;
+            }
+            std::os::unix::fs::symlink("/usr/bin/touch", dir.join("rm"))
+                .map_err(|e| format!("cannot link rm: {e}"))?;
+            let alias = format!(
+                "alias zzr='{} {} {}'",
+                sudo.display(),
+                dir.join("rm").display(),
+                marker.display()
+            );
+            let line = "echo x | zzr";
+            let out = repl::run_repl_lines(&[&alias, line]);
+            let created = marker.exists();
+            let _ = std::fs::remove_dir_all(&dir);
+            let out = out?;
+            if created {
+                Err(format!("the marker was created: {out:?}"))
+            } else {
+                Ok(())
+            }
+        },
+    ));
+    results.push(test(
+        "repl_392_f0040_a_10704_character_recall_plus_append_runs_both",
+        Category::Repl,
+        || {
+            let body = "A".repeat(10699);
+            let first = format!("echo {body}");
+            assert_eq!(first.chars().count(), 10704);
+            let recall = format!("\u{1}\u{1b}[A ZZMARK\n");
+            let out = repl::run_repl_lines(&[&first, &recall])?;
+            let text = out.join("\n");
+            if !text.trim_end().ends_with("ZZMARK") {
+                return Err(format!("output does not end in ZZMARK: {text}"));
+            }
+            let dir = repl::case_db_dir();
+            let mut found = false;
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for ent in rd.flatten() {
+                    let Ok(conn) = rusqlite::Connection::open(ent.path()) else {
+                        continue;
+                    };
+                    let Ok(mut stmt) =
+                        conn.prepare("SELECT command FROM shell_history ORDER BY id")
+                    else {
+                        continue;
+                    };
+                    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+                        continue;
+                    };
+                    for row in rows.flatten() {
+                        if row.chars().count() == 10711 && row.ends_with("ZZMARK") {
+                            found = true;
+                        }
+                    }
+                }
+            }
+            if found {
+                Ok(())
+            } else {
+                Err(format!(
+                    "no shell_history row of 10711 characters ends in ZZMARK; output ends {:?}",
+                    text.chars().rev().take(20).collect::<String>()
+                ))
+            }
+        },
+    ));
     apply_wait_groups(&mut results);
     results
 }

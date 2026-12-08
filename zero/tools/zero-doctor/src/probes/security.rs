@@ -43,7 +43,34 @@ pub fn sandbox() -> Measurement {
 /// run found nothing. The answer is PARTIAL, not absent, and the message says which part is
 /// missing instead of leaving the reader to guess.
 pub fn security_audit() -> Measurement {
-    let path = zero_core::paths::security_last_scan();
+    security_audit_at(&zero_core::paths::security_last_scan(), chrono::Utc::now())
+}
+
+/// Age of the scan file in whole days. None when the file is absent. A timestamp
+/// that is not RFC 3339 reads as 0, the same answer the audit used before.
+pub fn scan_age_days_at(path: &std::path::Path, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+    if !path.exists() {
+        return None;
+    }
+    let timestamp = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
+        .and_then(|j| {
+            j.get("timestamp")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    let days = chrono::DateTime::parse_from_rfc3339(&timestamp)
+        .map(|dt| (now - dt.with_timezone(&chrono::Utc)).num_days())
+        .unwrap_or(0);
+    Some(days)
+}
+
+pub fn security_audit_at(
+    path: &std::path::Path,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Measurement {
     if !path.exists() {
         return Measurement::warn("no scan found -- run: core security scan");
     }
@@ -60,7 +87,6 @@ pub fn security_audit() -> Measurement {
         }
     };
 
-    let timestamp = json["timestamp"].as_str().unwrap_or("unknown");
     let all: Vec<serde_json::Value> = json["findings"].as_array().cloned().unwrap_or_default();
     let findings = all.len();
 
@@ -94,9 +120,7 @@ pub fn security_audit() -> Measurement {
     };
     let (critical, high, medium) = (sev("Critical"), sev("High"), sev("Medium"));
 
-    let days = chrono::DateTime::parse_from_rfc3339(timestamp)
-        .map(|dt| (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_days())
-        .unwrap_or(0);
+    let days = scan_age_days_at(path, now).unwrap_or(0);
     let age = match days {
         0 => "today".to_string(),
         1 => "1 day ago".to_string(),
@@ -168,5 +192,80 @@ mod tests {
                 m.message
             );
         }
+    }
+
+    fn write_scan(dir: &std::path::Path, timestamp: &str) -> std::path::PathBuf {
+        let path = dir.join("last-scan.json");
+        let body = format!("{{\"timestamp\":\"{timestamp}\",\"findings\":[],\"skipped\":[]}}");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn int392_f0199_a_scan_ten_days_old_says_ten_days() {
+        let dir = std::env::temp_dir().join(format!("zd-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let then = chrono::Local::now() - chrono::Duration::days(10);
+        let path = write_scan(&dir, &then.format("%Y-%m-%d %H:%M:%S").to_string());
+        let m = security_audit_at(&path, chrono::Utc::now());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(m.message.contains("scanned 10 days ago"), "{}", m.message);
+        assert!(m.message.contains("consider rescan"), "{}", m.message);
+    }
+
+    #[test]
+    fn int392_f0199_an_unreadable_scan_date_is_not_today() {
+        let dir = std::env::temp_dir().join(format!("zd-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_scan(&dir, "garbage");
+        let m = security_audit_at(&path, chrono::Utc::now());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(m.status, Status::Warn, "{}", m.message);
+        assert!(m.message.contains("scan date unreadable"), "{}", m.message);
+        assert!(!m.message.contains("today"), "{}", m.message);
+    }
+
+    #[test]
+    fn int392_f0199_scan_age_days_reads_the_scan_format() {
+        let dir = std::env::temp_dir().join(format!("zd-age-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = chrono::Utc::now();
+        let old = chrono::Local::now() - chrono::Duration::days(3);
+        let path = write_scan(&dir, &old.format("%Y-%m-%d %H:%M:%S").to_string());
+        assert_eq!(scan_age_days_at(&path, now), Some(3));
+        let ahead = chrono::Local::now() + chrono::Duration::days(2);
+        let path = write_scan(&dir, &ahead.format("%Y-%m-%d %H:%M:%S").to_string());
+        assert_eq!(scan_age_days_at(&path, now), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn int392_f0199_rfc3339_still_reads() {
+        let dir = std::env::temp_dir().join(format!("zd-rfc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let then = chrono::Utc::now() - chrono::Duration::days(2);
+        let path = write_scan(&dir, &then.to_rfc3339());
+        let m = security_audit_at(&path, chrono::Utc::now());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(m.message.contains("scanned 2 days ago"), "{}", m.message);
+    }
+
+    #[test]
+    fn int392_f0199_no_scan_file_still_warns() {
+        let path =
+            std::env::temp_dir().join(format!("zd-none-{}-{}.json", std::process::id(), "absent"));
+        let _ = std::fs::remove_file(&path);
+        let m = security_audit_at(&path, chrono::Utc::now());
+        assert_eq!(m.status, Status::Warn);
+        assert!(
+            m.message
+                .contains("no scan found -- run: core security scan"),
+            "{}",
+            m.message
+        );
     }
 }

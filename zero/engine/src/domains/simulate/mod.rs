@@ -219,6 +219,36 @@ pub fn scenario(ctx: &AppContext, description: &str) -> CoreResult<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod int392_simulate_tests {
+    use super::scenario;
+    use crate::domains::int378_support::scratch_ctx;
+    use crate::domains::int379_support as s;
+    use rusqlite::Connection;
+
+    #[test]
+    fn int392_f0198_simulate_names_an_old_scan() {
+        if !s::in_child() {
+            let text = s::run_child(module_path!(), "int392_f0198_simulate_names_an_old_scan");
+            assert!(text.contains("security scan outdated"), "{text}");
+            return;
+        }
+        let path = zero_core::paths::security_last_scan();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let then = chrono::Local::now() - chrono::Duration::days(10);
+        let ts = then.format("%Y-%m-%d %H:%M:%S");
+        std::fs::write(
+            &path,
+            format!("{{\"timestamp\":\"{ts}\",\"findings\":[],\"skipped\":[]}}"),
+        )
+        .unwrap();
+        let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
+        scenario(&ctx, "t").unwrap();
+    }
+}
+
 fn churn_label(level: u8) -> colored::ColoredString {
     match level {
         0 => "clean".green(),
