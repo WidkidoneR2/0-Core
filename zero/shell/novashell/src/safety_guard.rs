@@ -607,18 +607,21 @@ fn guard_list_contains_at(db: &std::path::Path, kind: &str, word: &str) -> Optio
     if word.is_empty() {
         return Some(false);
     }
-    let conn = match zero_core::state_db::open_at(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) {
+    let conn = match zero_core::state_db::open_at(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
         Ok(c) => c,
         Err(_) => return None,
     };
-    let _ = conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS nsh_guard_list (
-            word TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            PRIMARY KEY (word, kind)
-        );",
-    );
-    // unwrap_or(0) was the second fail-open: a query error read as "not on the list".
+    let present: i64 = match conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'nsh_guard_list'",
+        [],
+        |r| r.get(0),
+    ) {
+        Ok(n) => n,
+        Err(_) => return None,
+    };
+    if present == 0 {
+        return Some(false);
+    }
     conn.query_row(
         "SELECT COUNT(*) FROM nsh_guard_list WHERE kind = ?1 AND word = ?2",
         rusqlite::params![kind, word],
