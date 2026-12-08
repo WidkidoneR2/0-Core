@@ -222,8 +222,67 @@ pub fn with_field(body: &str, key: &str, value: &str) -> Result<(String, Option<
 pub fn with_severity(body: &str, level: &str) -> Result<(String, Option<String>), String> {
     with_field(body, "severity", severity_level(level)?)
 }
+/// Why a finding file is not a record. None when the file is a record whose id
+/// matches its name.
+pub fn not_a_record(file_name: &str, body: &str) -> Option<String> {
+    let name_id = file_name
+        .strip_prefix("F-")
+        .and_then(|rest| rest.strip_suffix(".md"));
+    let Some(name_id) = name_id else {
+        return Some("no id".to_string());
+    };
+    let expected = format!("F-{name_id}");
+    let mut lines = body.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return Some("no frontmatter".to_string());
+    }
+    let mut id = String::new();
+    for line in lines {
+        if line.trim() == "---" {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            if key.trim() == "id" && id.is_empty() {
+                id = value.trim().to_string();
+            }
+        }
+    }
+    if id.is_empty() {
+        return Some("no id".to_string());
+    }
+    if id != expected {
+        return Some(format!("its id says {id}"));
+    }
+    None
+}
+
+/// Finding files in `dir` that are not records, as (file name, reason).
+pub fn not_records(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("could not read {}: {}", dir.display(), e)),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("could not read {}: {}", dir.display(), e))?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if record_number(&name).is_none() {
+            continue;
+        }
+        let body = fs::read_to_string(entry.path())
+            .map_err(|e| format!("could not read {}: {}", entry.path().display(), e))?;
+        if let Some(reason) = not_a_record(&name, &body) {
+            out.push((name, reason));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Every record in `dir`, in id order. An absent folder truly holds none; a folder or record
 /// that cannot be read is an error, never an empty list (INT-192). Only F-NNNN.md is read.
+/// A file that is not a record is skipped; `not_records` names it.
 pub fn read_records(dir: &Path) -> Result<Vec<Record>, String> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -240,6 +299,9 @@ pub fn read_records(dir: &Path) -> Result<Vec<Record>, String> {
         let path = entry.path();
         let body = fs::read_to_string(&path)
             .map_err(|e| format!("could not read {}: {}", path.display(), e))?;
+        if not_a_record(&name, &body).is_some() {
+            continue;
+        }
         records.push(parse_record(&body));
     }
     records.sort_by(|a, b| a.id.cmp(&b.id));

@@ -522,7 +522,8 @@ pub fn report_text(ctx: &AppContext, since_flag: Option<&str>) -> Result<(String
         }
     }
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let text = render_sections(&built, &today);
+    let mut text = render_sections(&built, &today);
+    append_not_records(&mut text, &dir);
     let code = if fixes.is_err() || refs.is_err() {
         3
     } else if built.on_disk != built.rows.len() {
@@ -574,7 +575,8 @@ fn list_answer(
     let on_disk = files_on_disk(&dir)?;
     let core: &str = &ctx.core_root;
     let named = super::trace::fixes(core);
-    let got = report(&records, &named, &filter, on_disk);
+    let mut got = report(&records, &named, &filter, on_disk);
+    append_not_records(&mut got.text, &dir);
     print!("{}", got.text);
     Ok(got.code)
 }
@@ -1646,6 +1648,15 @@ pub fn dashboard(ctx: &AppContext) -> CoreResult<()> {
     Ok(())
 }
 
+fn append_not_records(text: &mut String, dir: &std::path::Path) {
+    let Ok(rows) = super::findings::not_records(dir) else {
+        return;
+    };
+    for (file, reason) in rows {
+        text.push_str(&format!("not a record: {file} ({reason})\n"));
+    }
+}
+
 fn dashboard_answer(ctx: &AppContext) -> Result<i32, String> {
     let dir = super::intents_dir(ctx).join("findings");
     let records = super::findings::read_records(&dir)?;
@@ -1659,7 +1670,8 @@ fn dashboard_answer(ctx: &AppContext) -> Result<i32, String> {
             fixed_on.push((row.id.clone(), fix_day(core, &row.fixed_by)?));
         }
     }
-    let got = dashboard_report(&records, &named, &fixed_on, &today, on_disk);
+    let mut got = dashboard_report(&records, &named, &fixed_on, &today, on_disk);
+    append_not_records(&mut got.text, &dir);
     print!("{}", got.text);
     Ok(got.code)
 }
@@ -1991,12 +2003,14 @@ mod bug_tests {
     fn recount_of(dir: &std::path::Path) -> super::Report {
         let records = read_records(dir).unwrap();
         let on_disk = files_on_disk(dir).unwrap();
-        report(
+        let mut got = report(
             &records,
             &Ok(Vec::new()),
             &filter_from(None, None, true).unwrap(),
             on_disk,
-        )
+        );
+        super::append_not_records(&mut got.text, dir);
+        got
     }
 
     #[test]
