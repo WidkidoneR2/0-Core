@@ -2995,6 +2995,14 @@ mod int392_cat_bypass_tests {
             e.expand_aliases("(echo a | cat; echo b)"),
             "(echo a | cat; echo b)"
         );
+        assert_eq!(
+            e.expand_aliases("echo pipe-in | (cat; echo pipe-after)"),
+            "echo pipe-in | (cat; echo pipe-after)"
+        );
+        assert_eq!(
+            e.expand_aliases("echo pipe-in | ((cat; echo pipe-after))"),
+            "echo pipe-in | ((cat; echo pipe-after))"
+        );
         assert_eq!(e.expand_aliases("cat file"), "bat file");
         assert_eq!(e.expand_aliases("cat -n file"), "cat -n file");
         assert_eq!(

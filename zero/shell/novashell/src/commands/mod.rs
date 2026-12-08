@@ -680,7 +680,15 @@ fn command_word_spans(line: &str) -> Vec<CommandAt> {
             part_start = i;
             continue;
         }
-        if !in_quote && matches!(ch, b';' | b'&' | b'(' | b')' | b'\n') {
+        if !in_quote && ch == b'(' {
+            take(part_start, i, reads_pipe, &mut spans);
+            i += 1;
+            part_start = i;
+            // A subshell's stdin is the surrounding command's stdin. Its first
+            // command still reads a pipe the subshell reads. A later `;` clears it.
+            continue;
+        }
+        if !in_quote && matches!(ch, b';' | b'&' | b')' | b'\n') {
             take(part_start, i, reads_pipe, &mut spans);
             i += 1;
             part_start = i;

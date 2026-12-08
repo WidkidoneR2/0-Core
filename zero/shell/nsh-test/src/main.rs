@@ -8230,6 +8230,25 @@ print('CLASS-DONE')"##;
         },
     ));
     results.push(test(
+        "repl_392_cat_in_a_subshell_after_a_pipe_stays_cat",
+        Category::Repl,
+        || {
+            let dir = std::env::temp_dir().join(format!("nsh-392-catsub-{}", std::process::id()));
+            let script = batbox_stand_in(&dir)?;
+            let alias = format!("alias cat='{}'", script.display());
+            let out = repl::run_repl_lines(&[&alias, "echo pipe-in | (cat; echo pipe-after)"]);
+            let _ = std::fs::remove_dir_all(&dir);
+            let text = out?.join("\n");
+            if text.contains("pipe-in") && text.contains("pipe-after") && !text.contains("BATBOX") {
+                Ok(())
+            } else {
+                Err(format!(
+                    "cat in a subshell after a pipe was expanded: {text}"
+                ))
+            }
+        },
+    ));
+    results.push(test(
         "repl_392_cat_as_the_first_word_still_expands",
         Category::Repl,
         || {
@@ -9355,8 +9374,8 @@ mod int374_g1_tests {
         );
         assert_eq!(
             got.len(),
-            338,
-            "expected 338 registered cases, got {}",
+            339,
+            "expected 339 registered cases, got {}",
             got.len()
         );
         assert_eq!(got, locked);
