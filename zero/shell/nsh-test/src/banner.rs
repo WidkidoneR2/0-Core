@@ -17,14 +17,15 @@ pub struct Facts {
     pub ledger: String,
     pub cache: String,
     pub partial: bool,
-    /// target/release/nsh is newer than the tested binary, and the bytes differ
-    /// by more than the strip shipping applies.
+    /// target/release/nsh is newer than the tested binary and the bytes differ.
     pub built_differs: bool,
     pub built_path: String,
     pub built_when: String,
     pub built_bytes: String,
     pub tested_when: String,
     pub tested_bytes: String,
+    pub category_names: Vec<String>,
+    pub build_compare: String,
 }
 
 /// Colour switch. Off means every method returns the text unchanged.
@@ -78,9 +79,12 @@ pub struct Footer {
 }
 
 pub fn render_info(facts: &Facts) -> String {
+    let _ = facts.categories;
     let mut workers = format!(
         "{} cases in {} categories, {} workers",
-        facts.cases, facts.categories, facts.workers
+        facts.cases,
+        facts.category_names.len(),
+        facts.workers
     );
     if facts.strict {
         workers.push_str(", STRICT");
@@ -106,9 +110,10 @@ home     {home}
 ledger   {ledger}
 cache    {cache}
 results  {results}
-categories  repl, tilde, pipes, vocabulary, heredoc, signals, regression, performance, hostile, leak
+categories  {category_names}
 built    {built_path}  {built_when}  {built_bytes}
 tested   {shell_path}  {tested_when}  {tested_bytes}
+compare   {build_compare}
 ",
         version = facts.version,
         shell_version = facts.shell_version,
@@ -126,6 +131,8 @@ tested   {shell_path}  {tested_when}  {tested_bytes}
         built_bytes = facts.built_bytes,
         tested_when = facts.tested_when,
         tested_bytes = facts.tested_bytes,
+        category_names = facts.category_names.join(", "),
+        build_compare = facts.build_compare,
     )
 }
 
@@ -156,9 +163,9 @@ pub fn render_header(facts: &Facts, paint: Paint) -> String {
     if facts.source.contains("MISMATCH") {
         problems.push((true, facts.source.clone()));
     }
-    // Shown only when target/release/nsh is newer than the tested binary.
-    // No warning when the installed binary is newer, or when the bytes differ
-    // only because shipping strips the binary.
+    // Shown only when target/release/nsh is newer and the bytes differ.
+    // No warning when the installed binary is newer, or when a file or a
+    // time cannot be read.
     if facts.built_differs {
         problems.push((
             false,
@@ -340,6 +347,8 @@ mod int385_banner_tests {
             built_bytes: "unknown".into(),
             tested_when: "unknown".into(),
             tested_bytes: "unknown".into(),
+            category_names: vec!["repl".into(), "tilde".into(), "pipes".into()],
+            build_compare: "same bytes".into(),
         }
     }
 
@@ -561,6 +570,8 @@ mod int387_header_tests {
             built_bytes: "unknown".into(),
             tested_when: "unknown".into(),
             tested_bytes: "unknown".into(),
+            category_names: vec!["repl".into(), "tilde".into(), "pipes".into()],
+            build_compare: "same bytes".into(),
         }
     }
 
@@ -702,15 +713,17 @@ mod int388_banner_tests {
             built_bytes: "unknown".into(),
             tested_when: "unknown".into(),
             tested_bytes: "unknown".into(),
+            category_names: vec!["repl".into(), "tilde".into(), "pipes".into()],
+            build_compare: "built binary is newer and differs".into(),
         }
     }
 
     #[test]
-    fn int388_header_warning_does_not_yet_say_a_newer_nsh_was_built() {
+    fn int388_header_warning_says_a_newer_nsh_was_built() {
         let text = render_header(&facts(), Paint(false));
         assert!(
             text.contains("you built a newer nsh than the one installed -- run: ship nsh"),
-            "the header warning is still the old sentence, so the new wording is not there yet: {text}"
+            "the header did not say a newer nsh was built: {text}"
         );
     }
 }

@@ -2254,6 +2254,14 @@ fn resolve_history_ref(
     }
 }
 
+/// The chain mark. None is a skipped part. Colour is applied by the caller.
+fn chain_part_line(n: usize, total: usize, text: Option<&str>) -> String {
+    match text {
+        None => format!("  [{n}/{total}] skipped"),
+        Some(body) => format!("  [{n}/{total}] {body}"),
+    }
+}
+
 pub(crate) fn run_input(
     engine: &mut crate::engine::Engine,
     line: &str,
@@ -2324,10 +2332,10 @@ pub(crate) fn run_input(
         // reports and what bash consults for the same decision. Do NOT re-derive success from a
         // result variant at another call site; that divergence IS the bug 968c7be5 was.
         if engine.chain_skips(prev_op) {
-            if segment_count > 2 {
+            if segment_count >= 2 {
                 println!(
-                    "  {} skipped",
-                    format!("[{}/{}]", seg_idx + 1, segment_count).dimmed()
+                    "{}",
+                    chain_part_line(seg_idx + 1, segment_count, None).dimmed()
                 );
             }
             prev_op = *op;
@@ -2335,9 +2343,8 @@ pub(crate) fn run_input(
         }
         if segment_count > 2 {
             println!(
-                "  {} {}",
-                format!("[{}/{}]", seg_idx + 1, segment_count).dimmed(),
-                segment.dimmed()
+                "{}",
+                chain_part_line(seg_idx + 1, segment_count, Some(segment)).dimmed()
             );
         }
         prev_op = *op;
@@ -6474,7 +6481,7 @@ mod int388_welcome_tests {
     }
 
     #[test]
-    fn int388_failed_git_does_not_yet_say_git_unknown() {
+    fn int388_welcome_says_git_unknown_when_a_git_call_fails() {
         let body = fn_body(include_str!("main.rs"), "fn print_welcome(");
         let git = body
             .find("// -- git")
@@ -6486,18 +6493,68 @@ mod int388_welcome_tests {
         let section = &block[..header];
         assert!(
             section.contains("git unknown"),
-            "when either git call fails, print_welcome still produces \"clean and pushed\": {section}"
+            "a failed git call did not print git unknown: {section}"
         );
     }
 
     #[test]
-    fn int388_skipped_part_is_not_yet_marked_before_its_header() {
+    fn int388_skipped_chain_part_is_marked_before_it_could_print_a_header() {
         let body = fn_body(include_str!("main.rs"), "pub(crate) fn run_input(");
         let header = body.find("seg_idx + 1").expect("the [n/m] header");
         let skip = body.find("chain_skips(").expect("the skip decision");
         assert!(
             skip < header,
-            "run_input prints [n/m] for a part before chain_skips, so a skipped part still has a bare header"
+            "the skip decision is not before the part header"
         );
+    }
+
+    #[test]
+    fn chain_part_line_names_a_skip_and_a_running_part() {
+        assert_eq!(super::chain_part_line(2, 2, None), "  [2/2] skipped");
+        assert_eq!(super::chain_part_line(1, 3, Some("true")), "  [1/3] true");
+    }
+
+    fn scratch_dir(label: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("nsh-git-{label}-{}-{}", std::process::id(), nanos));
+        std::fs::create_dir(&dir).expect("scratch dir");
+        dir
+    }
+
+    #[test]
+    fn git_stdout_is_none_when_the_directory_does_not_exist() {
+        let missing =
+            std::env::temp_dir().join(format!("nsh-git-missing-{}-absent", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        assert_eq!(
+            super::git_stdout(missing.to_str().unwrap(), &["status", "--porcelain"]),
+            None
+        );
+    }
+
+    #[test]
+    fn git_stdout_is_none_for_a_directory_that_is_not_a_repo() {
+        let dir = scratch_dir("plain");
+        let got = super::git_stdout(dir.to_str().unwrap(), &["status", "--porcelain"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn git_stdout_is_empty_for_a_fresh_repository() {
+        let dir = scratch_dir("repo");
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&dir)
+            .status()
+            .expect("git init");
+        assert!(init.success(), "git init");
+        let got = super::git_stdout(dir.to_str().unwrap(), &["status", "--porcelain"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got, Some(String::new()));
     }
 }

@@ -173,16 +173,31 @@ pub enum ShellMode {
     Focused,   // normal, active work session
 }
 
+// The binary's welcome goes through render_with_health. This wrapper stays
+// so a caller asks for the banner's health in one place.
+#[allow(dead_code)]
 pub fn detect_mode(
     mem: &SessionMemory,
     core_root: &str,
     active_count: usize,
-    db: &crate::db::StateDb,
+    _db: &crate::db::StateDb,
+) -> ShellMode {
+    detect_mode_with_health(
+        mem,
+        core_root,
+        active_count,
+        crate::core_integration::health().map(u32::from),
+    )
+}
+
+pub fn detect_mode_with_health(
+    mem: &SessionMemory,
+    core_root: &str,
+    active_count: usize,
+    health: Option<u32>,
 ) -> ShellMode {
     let _ = core_root;
-    let _ = db;
     // The banner reads core_integration::health(). Unknown is not an advisory.
-    let health = crate::core_integration::health().map(u32::from);
 
     // Recovery: health degraded. A missing reading is unknown, not degraded.
     if health.is_some_and(|h| h < 95) {
@@ -222,9 +237,23 @@ fn sc_dim(r: u8, g: u8, b: u8, text: &str) -> String {
 }
 
 pub fn render(mem: &SessionMemory, core_root: &str, db: &crate::db::StateDb) -> String {
+    render_with_health(
+        mem,
+        core_root,
+        db,
+        crate::core_integration::health().map(u32::from),
+    )
+}
+
+pub fn render_with_health(
+    mem: &SessionMemory,
+    core_root: &str,
+    _db: &crate::db::StateDb,
+    health: Option<u32>,
+) -> String {
     let mut lines: Vec<String> = vec![];
     let intents = active_intents(core_root);
-    let mode = detect_mode(mem, core_root, intents.len(), db);
+    let mode = detect_mode_with_health(mem, core_root, intents.len(), health);
 
     // Mode-aware welcome message
     let welcome = match &mode {
@@ -475,23 +504,47 @@ mod int388_session_tests {
     }
 
     #[test]
-    fn int388_missing_doctor_health_is_not_yet_unknown() {
-        let db = crate::db::StateDb::open_in_memory().unwrap();
-        let mode = detect_mode(&quiet_memory(), "/tmp/not-a-repo", 1, &db);
+    fn int388_missing_health_is_not_recovery_mode() {
+        let mode = detect_mode_with_health(&quiet_memory(), "/tmp/not-a-repo", 1, None);
         assert_ne!(
             mode,
             ShellMode::Recovery,
-            "detect_mode treats a missing doctor health row as Recovery"
+            "unknown health was treated as Recovery"
         );
     }
 
     #[test]
-    fn int388_missing_health_does_not_yet_skip_the_advisory() {
+    fn int388_missing_health_prints_no_health_advisory() {
         let db = crate::db::StateDb::open_in_memory().unwrap();
-        let text = render(&quiet_memory(), "/tmp/not-a-repo", &db);
+        let text = render_with_health(&quiet_memory(), "/tmp/not-a-repo", &db, None);
         assert!(
             !text.contains("Health advisory"),
-            "render prints Health advisory when the doctor health row is missing: {text}"
+            "unknown health printed Health advisory: {text}"
+        );
+    }
+
+    #[test]
+    fn int388_health_below_95_is_recovery_and_95_or_above_is_not() {
+        let mem = quiet_memory();
+        assert_eq!(
+            detect_mode_with_health(&mem, "/tmp/not-a-repo", 1, Some(80)),
+            ShellMode::Recovery,
+            "health 80 was not Recovery"
+        );
+        assert_ne!(
+            detect_mode_with_health(&mem, "/tmp/not-a-repo", 1, Some(95)),
+            ShellMode::Recovery,
+            "health 95 was Recovery"
+        );
+        assert_ne!(
+            detect_mode_with_health(&mem, "/tmp/not-a-repo", 1, Some(100)),
+            ShellMode::Recovery,
+            "health 100 was Recovery"
+        );
+        assert_ne!(
+            detect_mode_with_health(&mem, "/tmp/not-a-repo", 1, None),
+            ShellMode::Recovery,
+            "unknown health was Recovery"
         );
     }
 }

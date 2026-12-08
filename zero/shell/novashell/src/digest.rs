@@ -112,24 +112,27 @@ pub fn render(_mem: &SessionMemory, db: &StateDb, _core_root: &str) -> String {
         ));
     }
 
-    // Low audit score tools
-    let low_score: i64 = db
-        .conn
-        .query_row(
-            "SELECT COUNT(DISTINCT tool_name) FROM audit_scores \
-             WHERE score < 70 AND timestamp = (SELECT MAX(timestamp) FROM audit_scores)",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-
-    if low_score > 0 {
-        lines.push(format!(
-            "    {} {} tool{} with audit score < 70",
-            "·".yellow(),
-            low_score.to_string().yellow(),
-            if low_score == 1 { "" } else { "s" }
-        ));
+    // Low audit score tools. A missing table means audit never ran.
+    // Any other query error is unknown, not zero.
+    match db.conn.query_row(
+        "SELECT COUNT(DISTINCT tool_name) FROM audit_scores \
+         WHERE score < 70 AND timestamp = (SELECT MAX(timestamp) FROM audit_scores)",
+        [],
+        |r| r.get::<_, i64>(0),
+    ) {
+        Ok(low_score) if low_score > 0 => {
+            lines.push(format!(
+                "    {} {} tool{} with audit score < 70",
+                "\u{00b7}".yellow(),
+                low_score.to_string().yellow(),
+                if low_score == 1 { "" } else { "s" }
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.to_string().contains("no such table") => {}
+        Err(_) => {
+            lines.push(format!("    {}", "audit scores: unknown".dimmed()));
+        }
     }
 
     lines.push(String::new());
@@ -167,7 +170,7 @@ mod int388_digest_tests {
     }
 
     #[test]
-    fn int388_two_rows_for_one_tool_do_not_yet_count_as_one() {
+    fn int388_two_rows_for_one_tool_in_the_newest_run_count_as_one_tool() {
         let db = crate::db::StateDb::open_in_memory().unwrap();
         db.conn
             .execute_batch(
@@ -195,7 +198,44 @@ mod int388_digest_tests {
             .unwrap_or("");
         assert!(
             line.contains("1 tool") && !line.contains("2 tool"),
-            "two rows for one tool count as two: {line}"
+            "two rows for one tool in the newest run did not count as one tool: {line}"
+        );
+    }
+
+    fn empty_memory() -> SessionMemory {
+        SessionMemory {
+            last_commit_count: 0,
+            current_commit_count: 0,
+            last_intent: None,
+            last_session_ts: None,
+        }
+    }
+
+    #[test]
+    fn int388_no_audit_table_prints_no_audit_line() {
+        let db = crate::db::StateDb::open_in_memory().unwrap();
+        let text = plain(&render(&empty_memory(), &db, "/tmp/not-a-repo"));
+        assert!(
+            !text.contains("audit score") && !text.contains("audit scores:"),
+            "a missing audit table printed a line: {text}"
+        );
+    }
+
+    #[test]
+    fn int388_an_audit_table_without_score_is_unknown() {
+        let db = crate::db::StateDb::open_in_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "CREATE TABLE audit_scores (
+                    tool_name TEXT NOT NULL,
+                    timestamp INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+        let text = plain(&render(&empty_memory(), &db, "/tmp/not-a-repo"));
+        assert!(
+            text.contains("audit scores: unknown"),
+            "a broken audit query did not say unknown: {text}"
         );
     }
 }

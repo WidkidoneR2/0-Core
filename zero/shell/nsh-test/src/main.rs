@@ -8220,39 +8220,58 @@ fn file_when(meta: &std::fs::Metadata) -> String {
     dt.format("%Y-%m-%d %H:%M:%S UTC").to_string()
 }
 
-/// True only when the release binary is strictly newer than the tested one and
-/// the bytes still differ after the strip shipping applies. A missing time, an
-/// older build, or a strip-only difference is not a warning.
-fn release_is_newer_not_only_stripped(built: &std::path::Path, tested: &std::path::Path) -> bool {
-    let (Ok(b), Ok(t)) = (std::fs::metadata(built), std::fs::metadata(tested)) else {
-        return false;
-    };
-    let (Ok(b_time), Ok(t_time)) = (b.modified(), t.modified()) else {
-        return false;
-    };
-    if b_time <= t_time {
-        return false;
-    }
-    if !zero_core::differs(built, tested) {
-        return false;
-    }
-    !bytes_match_after_strip(built, tested)
+enum BuildCompare {
+    SameBytes,
+    NotNewer,
+    BuiltNewer,
+    Unknown(String),
 }
 
-fn bytes_match_after_strip(built: &std::path::Path, tested: &std::path::Path) -> bool {
-    let copy = std::env::temp_dir().join(format!("nsh-test-strip-{}", std::process::id()));
-    let copied = std::fs::copy(built, &copy).is_ok();
-    let stripped = copied
-        && std::process::Command::new("strip")
-            .arg(&copy)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-    let same = stripped && !zero_core::differs(&copy, tested);
-    let _ = std::fs::remove_file(&copy);
-    same
+fn compare_release(built: &std::path::Path, tested: &std::path::Path) -> BuildCompare {
+    let b_meta = match std::fs::metadata(built) {
+        Ok(meta) => meta,
+        Err(err) => return BuildCompare::Unknown(format!("built file: {err}")),
+    };
+    let t_meta = match std::fs::metadata(tested) {
+        Ok(meta) => meta,
+        Err(err) => return BuildCompare::Unknown(format!("tested file: {err}")),
+    };
+    let b_time = match b_meta.modified() {
+        Ok(t) => t,
+        Err(err) => return BuildCompare::Unknown(format!("built time: {err}")),
+    };
+    let t_time = match t_meta.modified() {
+        Ok(t) => t,
+        Err(err) => return BuildCompare::Unknown(format!("tested time: {err}")),
+    };
+    if std::fs::read(built).is_err() {
+        return BuildCompare::Unknown("built bytes could not be read".to_string());
+    }
+    if std::fs::read(tested).is_err() {
+        return BuildCompare::Unknown("tested bytes could not be read".to_string());
+    }
+    if !zero_core::differs(built, tested) {
+        return BuildCompare::SameBytes;
+    }
+    if b_time <= t_time {
+        return BuildCompare::NotNewer;
+    }
+    BuildCompare::BuiltNewer
+}
+
+fn compare_label(compared: &BuildCompare) -> String {
+    match compared {
+        BuildCompare::SameBytes => "same bytes".to_string(),
+        BuildCompare::NotNewer => "built binary is not newer".to_string(),
+        BuildCompare::BuiltNewer => "built binary is newer and differs".to_string(),
+        BuildCompare::Unknown(reason) => format!("unknown: {reason}"),
+    }
+}
+
+/// True only for a built file that is strictly newer and whose bytes differ.
+/// A missing file, a missing time, or a failed byte read is not a warning.
+fn release_is_newer_and_differs(built: &std::path::Path, tested: &std::path::Path) -> bool {
+    matches!(compare_release(built, tested), BuildCompare::BuiltNewer)
 }
 
 // INT-256-EXEMPT: INT-219. Exits 2 with its own hook ON PURPOSE -- a truncated test run must not read as a complete one, and 141 would claim we died of SIGPIPE when we caught EPIPE and chose to stop.
@@ -8405,7 +8424,8 @@ fn main() {
     let tested = std::path::PathBuf::from(&shell_path);
     let built_stamp = file_stamp(&built);
     let tested_stamp = file_stamp(&tested);
-    let built_differs = release_is_newer_not_only_stripped(&built, &tested);
+    let compared = compare_release(&built, &tested);
+    let built_differs = release_is_newer_and_differs(&built, &tested);
     let facts = banner::Facts {
         version: env!("CARGO_PKG_VERSION").to_string(),
         cases: cases.len(),
@@ -8427,6 +8447,8 @@ fn main() {
         built_bytes: built_stamp.bytes,
         tested_when: tested_stamp.when,
         tested_bytes: tested_stamp.bytes,
+        category_names: Category::all().iter().map(|c| c.to_string()).collect(),
+        build_compare: compare_label(&compared),
     };
     if show_info {
         print!("{}", banner::render_info(&facts));
@@ -8548,7 +8570,9 @@ fn main() {
 
 #[cfg(test)]
 mod int388_build_compare_tests {
-    use super::release_is_newer_not_only_stripped;
+    use super::{compare_release, release_is_newer_and_differs, BuildCompare};
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt;
 
     fn touch(path: &std::path::Path, spec: &str) {
         let status = std::process::Command::new("touch")
@@ -8559,11 +8583,22 @@ mod int388_build_compare_tests {
         assert!(status.success());
     }
 
+    fn scratch() -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("nsh-test-cmp-{}-{}", std::process::id(), nanos));
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700);
+        builder.create(&dir).expect("scratch dir");
+        dir
+    }
+
     #[test]
-    fn int388_warning_only_when_the_release_binary_is_newer_and_not_only_stripped() {
-        let dir = std::env::temp_dir().join(format!("nsh-test-cmp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn int388_warning_only_when_the_release_binary_is_newer_and_differs() {
+        let dir = scratch();
         let built = dir.join("built");
         let tested = dir.join("tested");
         let exe = std::env::current_exe().unwrap();
@@ -8573,7 +8608,7 @@ mod int388_build_compare_tests {
         touch(&built, "2020-01-03 00:00:00");
         touch(&tested, "2020-01-02 00:00:00");
         assert!(
-            !release_is_newer_not_only_stripped(&built, &tested),
+            !release_is_newer_and_differs(&built, &tested),
             "identical bytes are not a warning"
         );
 
@@ -8581,38 +8616,60 @@ mod int388_build_compare_tests {
         touch(&built, "2020-01-03 00:00:00");
         touch(&tested, "2020-01-02 00:00:00");
         assert!(
-            release_is_newer_not_only_stripped(&built, &tested),
-            "a newer release whose bytes are not a stripped copy warns"
+            release_is_newer_and_differs(&built, &tested),
+            "a newer release whose bytes differ warns"
         );
 
         touch(&tested, "2020-01-04 00:00:00");
         assert!(
-            !release_is_newer_not_only_stripped(&built, &tested),
+            !release_is_newer_and_differs(&built, &tested),
             "a newer installed binary does not warn"
         );
 
+        let missing = dir.join("missing");
+        assert!(!release_is_newer_and_differs(&missing, &tested));
+
         std::fs::copy(&exe, &built).unwrap();
-        std::fs::copy(&exe, &tested).unwrap();
-        let stripped = std::process::Command::new("strip")
-            .arg(&tested)
-            .status()
-            .expect("strip");
-        assert!(stripped.success(), "strip the stand-in binary");
-        let built_len = std::fs::metadata(&built).unwrap().len();
-        let tested_len = std::fs::metadata(&tested).unwrap().len();
+        let mut bytes = std::fs::read(&built).unwrap();
         assert!(
-            tested_len < built_len,
-            "shipping strip removes bytes: built {built_len}, tested {tested_len}"
+            bytes.len() > 25,
+            "the stand-in binary is shorter than 26 bytes"
+        );
+        bytes[25] ^= 1;
+        std::fs::write(&tested, &bytes).unwrap();
+        assert_eq!(
+            std::fs::metadata(&built).unwrap().len(),
+            std::fs::metadata(&tested).unwrap().len()
         );
         touch(&built, "2020-01-03 00:00:00");
         touch(&tested, "2020-01-02 00:00:00");
         assert!(
-            !release_is_newer_not_only_stripped(&built, &tested),
-            "a newer build that differs only because it was stripped does not warn"
+            release_is_newer_and_differs(&built, &tested),
+            "same size, one different byte, and a newer build did not warn"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
+    #[test]
+    fn int388_compare_is_unknown_when_a_file_is_missing() {
+        let dir = scratch();
+        let present = dir.join("present");
+        std::fs::write(&present, b"abc").unwrap();
         let missing = dir.join("missing");
-        assert!(!release_is_newer_not_only_stripped(&missing, &tested));
+        for (built, tested) in [
+            (missing.as_path(), present.as_path()),
+            (present.as_path(), missing.as_path()),
+            (missing.as_path(), missing.as_path()),
+        ] {
+            assert!(
+                matches!(compare_release(built, tested), BuildCompare::Unknown(_)),
+                "a missing file was not unknown"
+            );
+            assert!(
+                !release_is_newer_and_differs(built, tested),
+                "a missing file warned"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -9716,7 +9773,7 @@ mod int388_info_tests {
     }
 
     #[test]
-    fn int388_info_reports_ten_categories_not_the_eight_with_cases() {
+    fn int388_info_reports_category_all_not_the_case_list_count() {
         let declared: Vec<String> = Category::all().iter().map(|c| c.to_string()).collect();
         assert_eq!(
             declared.len(),
@@ -9724,13 +9781,12 @@ mod int388_info_tests {
             "Category::all is the ten declared names"
         );
         let from_cases = case_categories();
-        assert_eq!(
+        assert!(
+            from_cases.len() <= declared.len(),
+            "the case list is longer than Category::all: {} > {}",
             from_cases.len(),
-            8,
-            "Signals and Performance have no case today"
+            declared.len()
         );
-        assert!(!from_cases.iter().any(|n| n == "signals"));
-        assert!(!from_cases.iter().any(|n| n == "performance"));
         let src = include_str!("main.rs");
         let at = src
             .find("let facts = banner::Facts {")
@@ -9739,42 +9795,51 @@ mod int388_info_tests {
         let block = &src[at..at + end];
         assert!(
             block.contains("Category::all()"),
-            "nsh-test --info reports the unique case-list count ({}) not Category::all ({})",
-            from_cases.len(),
-            declared.len()
+            "the facts block does not name Category::all()"
         );
     }
 
     #[test]
     fn int388_info_names_every_category_in_category_all() {
         let declared: Vec<String> = Category::all().iter().map(|c| c.to_string()).collect();
-        let banner = include_str!("banner.rs");
-        let start = banner.find("pub fn render_info(").expect("render_info");
-        let rest = &banner[start..];
-        let end = rest.find("\npub fn render_header(").expect("render_header");
-        let body = &rest[..end];
+        let facts = super::banner::Facts {
+            version: "2.4.0".into(),
+            cases: 10,
+            categories: declared.len(),
+            workers: 1,
+            strict: false,
+            shell_version: "6.2.7".into(),
+            shell_build: "abc".into(),
+            shell_path: "/tmp/nsh".into(),
+            source: "matches".into(),
+            home: "/tmp/h".into(),
+            account_home: true,
+            ledger: "/tmp/state.db".into(),
+            cache: "/tmp/cache".into(),
+            partial: false,
+            built_differs: false,
+            built_path: "target/release/nsh".into(),
+            built_when: "unknown".into(),
+            built_bytes: "unknown".into(),
+            tested_when: "unknown".into(),
+            tested_bytes: "unknown".into(),
+            category_names: declared.clone(),
+            build_compare: "same bytes".into(),
+        };
+        let text = super::banner::render_info(&facts);
         for name in &declared {
             assert!(
-                body.contains(name.as_str()),
-                "--info does not name {name} from Category::all"
+                text.contains(name.as_str()),
+                "render_info does not name {name}"
             );
         }
-    }
-
-    #[test]
-    fn int388_older_or_stripped_binary_has_no_separate_path() {
-        let src = include_str!("main.rs");
-        let at = src.find("let built_differs =").expect("the byte compare");
-        let line = src[at..].lines().next().unwrap_or("");
-        let banner = include_str!("banner.rs");
-        let start = banner.find("pub fn render_header(").expect("render_header");
-        let rest = &banner[start..];
-        let end = rest.find("\npub fn status_token(").expect("status_token");
-        let header = &rest[..end];
-        let joined = format!("{line}\n{header}");
+        let count_line = text
+            .lines()
+            .find(|l| l.contains("cases in"))
+            .expect("the cases line");
         assert!(
-            joined.contains("strip"),
-            "a built binary that is older, or that differs only because it was stripped, has no separate path: {line}"
+            count_line.contains("10 categories"),
+            "the cases line does not say 10 categories: {count_line}"
         );
     }
 }
