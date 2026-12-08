@@ -1556,7 +1556,6 @@ dependencies = [
  "rustix 0.38.44",
  "rustyline",
  "serde_json",
- "thiserror",
  "toml",
  "zero-core",
  "zero-git",

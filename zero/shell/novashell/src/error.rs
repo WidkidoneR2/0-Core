@@ -6,7 +6,6 @@
 // "An error that disappears is an error that repeats."
 
 use std::time::{SystemTime, UNIX_EPOCH};
-use thiserror::Error;
 
 /// Errors that CONTROL FLOW depends on -- typed so the message derives from the
 /// variant via #[error(...)] and cannot drift from it. INT-171 gate 5.
@@ -17,11 +16,38 @@ use thiserror::Error;
 /// CommandNotFound cannot carry a message that says anything but "not found".
 /// Started with the one error the `&&`/`||` decision most depends on; extend to
 /// redirect/builtin failures as they prove flow-critical.
-#[derive(Debug, Clone, Error)]
+#[derive(Debug, Clone)]
 pub enum FlowError {
-    #[error("command not found: {0}")]
     CommandNotFound(String),
 }
+
+/// A control byte is written as text. Newline is `\n`; every other control
+/// is `\x` and two hex digits. Everything else is copied.
+fn show_word(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c == '\n' {
+            out.push_str("\\n");
+        } else if c.is_control() {
+            out.push_str(&format!("\\x{:02x}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+impl std::fmt::Display for FlowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FlowError::CommandNotFound(cmd) => {
+                write!(f, "command not found: {}", show_word(cmd))
+            }
+        }
+    }
+}
+
+impl std::error::Error for FlowError {}
 
 impl FlowError {
     /// The colored presentation of this error. Presentation lives WITH the type,
@@ -45,11 +71,11 @@ impl FlowError {
                 // explanation cannot either.
                 format!(
                     "subshells are not supported yet: {}\n  nsh parses parens only inside $( ), so this ran as a command name",
-                    cmd.bright_red()
+                    show_word(cmd).bright_red()
                 )
             }
             FlowError::CommandNotFound(cmd) => {
-                format!("command not found: {}", cmd.bright_red())
+                format!("command not found: {}", show_word(cmd).bright_red())
             }
         }
     }
