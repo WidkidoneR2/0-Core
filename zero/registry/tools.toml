@@ -33,7 +33,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "zero-git"
-version = "5.3.0"
+version = "5.3.1"
 category = "development"
 description = "Git operations with Risk Score engine"
 expected_usage = "high"
@@ -51,7 +51,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh"
-version = "6.3.0"
+version = "6.4.0"
 category = "shell"
 description = "NovaShell -- the structured shell of Project 0. Package: novashell."
 expected_usage = "high"
@@ -285,7 +285,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "zero-doctor"
-version = "1.1.1"
+version = "1.1.2"
 category = "core"
 description = "The doctor engine library -- definition format, states, tiers, probe registry, validation; shared by core doctor and nsh doctor (lib, not a binary)"
 expected_usage = "medium"
@@ -313,7 +313,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "friday-chat"
-version = "2.1.6"
+version = "2.1.7"
 category = "intelligence"
 description = "Friday Chat TUI -- reads state.db, never invents"
 expected_usage = "medium"
@@ -322,7 +322,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh-test"
-version = "2.4.1"
+version = "2.4.2"
 category = "development"
 description = "the NovaShell behaviour suite"
 expected_usage = "medium"
@@ -331,7 +331,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "ship"
-version = "1.0.2"
+version = "1.0.3"
 category = "development"
 description = "Installs built binaries to ~/.local/bin, keeps a versioned backup, records the deploy. --retire is the inverse."
 expected_usage = "high"

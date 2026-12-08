@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "friday-chat"
-version = "2.1.6"
+version = "2.1.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "novashell"
-version = "6.3.0"
+version = "6.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-test"
-version = "2.4.1"
+version = "2.4.2"
 dependencies = [
  "chrono",
  "nix 0.31.1",
@@ -2233,7 +2233,7 @@ checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "ship"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "clap",
  "serde_json",
@@ -3480,7 +3480,7 @@ dependencies = [
 
 [[package]]
 name = "zero-doctor"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -3513,7 +3513,7 @@ dependencies = [
 
 [[package]]
 name = "zero-git"
-version = "5.3.0"
+version = "5.3.1"
 dependencies = [
  "anyhow",
  "clap",
