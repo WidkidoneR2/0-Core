@@ -58,6 +58,32 @@ pub fn missing(dirs: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
+fn checkout_child(mark: &str, filter: &str) {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("repo root");
+    let base = std::env::temp_dir().join(format!("nsh-int392-guard-{}-{}", mark, std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::os::unix::fs::symlink(repo, home.join("0-core")).unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([filter, "--exact", "--test-threads=1", "--nocapture"])
+        .env_clear()
+        .env(mark, "1")
+        .env("HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+    let text = String::from_utf8_lossy(&out.stdout).to_string()
+        + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -65,6 +91,14 @@ mod tests {
     /// while the list named directories the tree left when it moved under zero/.
     #[test]
     fn every_delete_guard_dir_exists() {
+        const MARK: &str = "CORE_INT392_DELETE_GUARD_CHILD";
+        if std::env::var_os(MARK).is_none() {
+            super::checkout_child(
+                MARK,
+                &format!("{}::every_delete_guard_dir_exists", module_path!()),
+            );
+            return;
+        }
         let gone = missing(&delete_guard_dirs());
         assert!(
             gone.is_empty(),
@@ -97,6 +131,14 @@ mod tests {
     /// named ~/0-core/engine, which the tree left when it moved under zero/.
     #[test]
     fn rm_guard_names_every_crate_home_and_each_exists() {
+        const MARK: &str = "CORE_INT392_RM_GUARD_CHILD";
+        if std::env::var_os(MARK).is_none() {
+            super::checkout_child(
+                MARK,
+                &format!("{}::rm_guard_names_every_crate_home_and_each_exists", module_path!()),
+            );
+            return;
+        }
         let guarded = crate::core_integration::rm_guarded_dirs();
         let core = zero_core::paths::core_dir();
         let homes = zero_core::paths::CRATE_PARENTS

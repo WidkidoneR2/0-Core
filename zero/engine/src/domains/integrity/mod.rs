@@ -2510,9 +2510,38 @@ mod tests {
     /// crate directory it is built from.
     #[test]
     fn every_live_row_of_the_real_registry_is_compared() {
-        // F-0045: this reads the real tree through HOME, which absent_ledger_tests changes under
-        // HOME_LOCK while cargo runs both in parallel. Holding the lock keeps HOME still here.
-        let _guard = crate::HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        const MARK: &str = "CORE_INT392_REGISTRY_CHILD";
+        if std::env::var_os(MARK).is_none() {
+            let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(|p| p.parent())
+                .expect("repo root");
+            let base = std::env::temp_dir().join(format!(
+                "core-int392-registry-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            let home = base.join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            std::os::unix::fs::symlink(repo, home.join("0-core")).unwrap();
+            let filter = format!(
+                "{}::every_live_row_of_the_real_registry_is_compared",
+                module_path!()
+            );
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([&filter, "--exact", "--test-threads=1", "--nocapture"])
+                .env_clear()
+                .env(MARK, "1")
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&base);
+            let text = String::from_utf8_lossy(&out.stdout).to_string()
+                + &String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{text}");
+            return;
+        }
         let root = zero_core::paths::core_dir();
         let scratch =
             std::env::temp_dir().join(format!("integrity-int283-real-{}", std::process::id()));

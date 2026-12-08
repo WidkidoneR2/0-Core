@@ -1569,6 +1569,36 @@ mod preexec_boundary_tests {
     /// future edit could repoint it at `ctx.raw` and nothing would object.
     #[test]
     fn blocks_aliased_rm_on_repo_source() {
+        const MARK: &str = "CORE_INT392_RM_SOURCE_CHILD";
+        if std::env::var_os(MARK).is_none() {
+            let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+                .expect("repo root");
+            let base = std::env::temp_dir().join(format!(
+                "nsh-int392-rmsrc-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            let home = base.join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            std::os::unix::fs::symlink(repo, home.join("0-core")).unwrap();
+            let filter = format!("{}::blocks_aliased_rm_on_repo_source", module_path!());
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([&filter, "--exact", "--test-threads=1", "--nocapture"])
+                .env_clear()
+                .env(MARK, "1")
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&base);
+            let text = String::from_utf8_lossy(&out.stdout).to_string()
+                + &String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{text}");
+            return;
+        }
         let intents = zero_core::paths::intents_dir()
             .to_string_lossy()
             .to_string();
