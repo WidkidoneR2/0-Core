@@ -6943,12 +6943,17 @@ fn checkpoints_table(db: &StateDb) -> CommandResult {
                         .unwrap_or_else(|| action.clone());
                     let health = serde_json::from_str::<serde_json::Value>(&payload)
                         .ok()
-                        .and_then(|v| v["detail"]["health"].as_i64())
-                        .unwrap_or(0);
+                        .and_then(|v| v["detail"]["health"].as_i64());
                     let mut row = HashMap::new();
                     row.insert("date".to_string(), Value::Text(date));
                     row.insert("name".to_string(), Value::Text(name));
-                    row.insert("health".to_string(), Value::Int(health));
+                    row.insert(
+                        "health".to_string(),
+                        match health {
+                            Some(h) => Value::Int(h),
+                            None => Value::Text("not measured".to_string()),
+                        },
+                    );
                     row
                 })
                 .collect()
@@ -8768,15 +8773,14 @@ fn since_cmd(db: &StateDb, core_root: &str, args: &[&str]) -> CommandResult {
                 let ts: i64 = r.get(1)?;
                 let h = p.as_deref()
                     .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-                    .and_then(|v| v["detail"]["health"].as_i64())
-                    .unwrap_or(95);
-                Ok((h, ts))
+                    .and_then(|v| v["detail"]["health"].as_i64());
+                Ok(h.map(|n| (n, ts)))
             }
-        ).unwrap().filter_map(|r| r.ok()).collect();
+        ).unwrap().filter_map(|r| r.ok().flatten()).collect();
 
         if !health_events.is_empty() {
-            let first_h = health_events.first().map(|e| e.0).unwrap_or(95);
-            let last_h = health_events.last().map(|e| e.0).unwrap_or(95);
+            let first_h = health_events[0].0;
+            let last_h = health_events[health_events.len() - 1].0;
             let delta = last_h - first_h;
             let delta_str = if delta > 0 {
                 format!("\u{25b2}{}", delta).green().to_string()
