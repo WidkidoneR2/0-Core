@@ -10,7 +10,7 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`core`](../engine/) | 5.10.0 | The single Rust engine at the heart of Project 0 -- health, intent ledger, integrity, prediction, and Friday the reasoning layer, in one binary. |
+| [`core`](../engine/) | 5.11.0 | The single Rust engine at the heart of Project 0 -- health, intent ledger, integrity, prediction, and Friday the reasoning layer, in one binary. |
 | [`zero-daemon`](./zero-daemon/) | 5.0.2 | Background daemon for Project 0 operations |
 
 ## Development
@@ -39,7 +39,7 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 | [`friday-chat`](./friday-chat/) | 2.1.7 | - |
 | [`zero-ade`](./zero-ade/) | 1.0.3 | - |
 | [`zero-context`](./zero-context/) | 1.1.0 | - |
-| [`zero-insightd`](./zero-insightd/) | 0.1.2 | Background awareness daemon — the nervous system of Project 0 |
+| [`zero-insightd`](./zero-insightd/) | 0.1.3 | Background awareness daemon — the nervous system of Project 0 |
 
 ## Security
 
@@ -51,7 +51,7 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`novashell`](../shell/novashell/) | 6.4.0 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
+| [`novashell`](../shell/novashell/) | 6.4.1 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
 
 ---
 

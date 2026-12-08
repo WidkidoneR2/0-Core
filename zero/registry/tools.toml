@@ -5,7 +5,7 @@
 
 [[tool]]
 name = "core"
-version = "5.10.0"
+version = "5.11.0"
 category = "core"
 description = "Main engine — 15 domains, capability model"
 expected_usage = "high"
@@ -51,7 +51,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh"
-version = "6.4.0"
+version = "6.4.1"
 category = "shell"
 description = "NovaShell -- the structured shell of Project 0. Package: novashell."
 expected_usage = "high"
@@ -165,7 +165,7 @@ retired = false
 
 [[tool]]
 name = "zero-insightd"
-version = "0.1.2"
+version = "0.1.3"
 category = "intelligence"
 description = "Insight daemon -- watches state.db, polls for signals, surfaces insights (the nervous system of Project 0)"
 expected_usage = "background"
