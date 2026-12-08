@@ -623,14 +623,14 @@ pub fn show(ctx: &AppContext, dec_id: &str) -> CoreResult<()> {
             }
 
             // Find similar context decisions
-            let prefix = &ctx_hash[..6]; // CTX-64 — first 6 chars
+            let prefix = ctx_hash.get(..6).unwrap_or(&ctx_hash);
             let mut stmt = ctx.runtime.db.prepare(
                 "SELECT dec_id, description, outcome FROM decisions
-                 WHERE context_hash LIKE ?1 AND dec_id != ?2
+                 WHERE substr(context_hash, 1, length(?1)) = ?1 AND dec_id != ?2
                  ORDER BY timestamp DESC LIMIT 5",
             )?;
             let similar: Vec<(String, String, String)> = stmt
-                .query_map(params![format!("{}%", prefix), &id], |row| {
+                .query_map(params![prefix, &id], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                 })?
                 .filter_map(|r| r.ok())
