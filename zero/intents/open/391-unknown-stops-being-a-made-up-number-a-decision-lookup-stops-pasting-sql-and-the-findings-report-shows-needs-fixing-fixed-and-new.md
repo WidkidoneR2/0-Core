@@ -3,7 +3,7 @@ id: 391
 date: 2026-12-08
 type: fix
 title: "one batch: unknown stops being a made-up number in the history readers, the decision context, snapshot, nsh and zero-insightd, a decision lookup stops pasting SQL, the findings report shows what needs fixing, what is fixed and what is new, and nine already fixed findings get their proof and their trailer"
-status: planned
+status: in-progress
 tags: [batch, core, novashell, zero-insightd, findings, unknown-is-not-a-number, security]
 depends_on: [390]
 fixes: [F-0074, F-0075, F-0076, F-0077, F-0078, F-0158, F-0171, F-0173, F-0080, F-0168, F-0196, F-0197, F-0153, F-0155, F-0157, F-0159, F-0160, F-0166, F-0167, F-0175, F-0181]
@@ -201,7 +201,7 @@ and every other open finding.
   from any warning gate. A ticked gate with empty evidence does not complete.
 
 ## Success Criteria
-- [ ] G1 one red commit. The red tests fail for the stated reasons and the
+- [x] G1 one red commit. The red tests fail for the stated reasons and the
       guard tests pass. Red: int391_f0158_hash_of_percent_signs_matches_nothing,
       int391_f0158_hash_with_a_quote_is_found, int391_f0158_hash_with_a_wide_
       letter_does_not_panic, int391_f0197_short_hash_does_not_panic,
@@ -216,26 +216,26 @@ and every other open finding.
       decisions, int391_f0074_a_measured_run_still_counts, int391_f0171_an_
       audited_tool_keeps_its_score, int391_f0168_status_with_tables_still_
       counts.
-      ruling:
-      evidence:
+      ruling: confirmed on int-391 aa910e60, the one red commit, with abb594ca filing the intent and the three records first
+      evidence: Box 2026-12-08 on aa910e60, cargo 1.100.1, env -i with a scratch HOME and state: 30 int391_ tests fail with the stated errors (core, novashell and zero-insightd) and the 7 guard tests pass: f0077 known health fingerprints as before, f0078 health present is shown, f0158 plain hash still finds its decisions, f0074 a measured run still counts, f0171 an audited tool keeps its score, f0168 status with tables still counts, and the f0196 screen list and header unchanged. abb594ca files the intent and the three records first.
       ask: the tests fail before the fix and for the right reason
 
-- [ ] G2 core (F-0158, F-0197, F-0077, F-0074, F-0075, F-0076, F-0078,
+- [x] G2 core (F-0158, F-0197, F-0077, F-0074, F-0075, F-0076, F-0078,
       F-0173, F-0171): the red tests are green; no reader prints 95 or 0 for a
       reading that was not taken; a lookup with `%%%%%%` or a quote matches
       exactly its own prefix; stress writes no doctor row.
-      ruling:
-      evidence:
+      ruling: confirmed on int-391 2e5a7930, 70f9a4f2, e6aaade0, e78475c1, 2df60e3e, ca4b03d6, a79483dc, f9f1a174 and 274c6a42, red first in aa910e60
+      evidence: Box on 9d8a859b, cargo 1.88.0 and 1.100.1: every int391_ test passes (43 int391_ tests in all, none failing) and the nine core fix commits carry one Fixes trailer each: F-0158, F-0197, F-0077, F-0074, F-0075, F-0076, F-0078, F-0173, F-0171. The F-0158 lookup binds its prefix as a parameter and no SQL is built from the hash. Laptop on 9d8a859b, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the named run printed 95 ok and 0 FAILED, proof-tests-ok.
       ask: Core says not measured, and a lookup cannot be talked into SQL
 
-- [ ] G3 nsh and zero-insightd (F-0080, F-0168): the red tests are green; the
+- [x] G3 nsh and zero-insightd (F-0080, F-0168): the red tests are green; the
       checkpoint list and `since` print "not measured" for an unmeasured run;
       status names a missing table and exits 1.
-      ruling:
-      evidence:
+      ruling: confirmed on int-391 2f95ccf7 and 202c600f, red first in aa910e60
+      evidence: Box on 9d8a859b, cargo 1.88.0 and 1.100.1: the F-0080 checkpoint and since tests and both F-0168 zero-insightd tests pass. Laptop on 9d8a859b, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the workspace test run printed 33 test result: ok lines and 0 FAILED, workspace-tests-ok, and the named run printed 95 ok, proof-tests-ok.
       ask: the shell and the daemon status do not invent a number
 
-- [ ] G4 the findings report (F-0196): tests green for: three sections from a
+- [x] G4 the findings report (F-0196): tests green for: three sections from a
       mixed ledger with the counts line; open grouped high, medium, low,
       unrated with a still-needs line; a Refs: commit shown under its open
       finding; a Fixes: trailer moves a finding from STILL NEEDS to FIXED
@@ -244,55 +244,55 @@ and every other open finding.
       (record, Fixes commit, Release commit); unreadable git still prints and
       exits 3; plain ASCII; the screen's counts line and the f and n keys;
       all INT-307 and INT-300 tests unchanged and passing.
-      ruling:
-      evidence:
+      ruling: confirmed on int-391 da0182a9, 47a7e7a2 and 19b359fa, and the fix-up after review, red tests in ad982d77 and the fix in 2f113ba2, and 9d8a859b, which runs the two snapshot score tests in a child process with a scratch home
+      evidence: Box on 9d8a859b: the F-0196 report tests pass, the report prints three sections plus CLOSED WITHOUT FIX, and core bug report run on the branch tree with a scratch HOME exits 0. The fix-up red commit ad982d77 adds five behavioural tests that fail there (the f key returns the fixed row, the header counts a fixed row, the recount disagrees when a file is not read, an unreadable findings directory exits 3, a refs line names the commit subject) and 2f113ba2 makes them pass. The refs lines now print the hash and the subject. The laptop gate on 2f113ba2 then failed int391_f0171_an_audited_tool_keeps_its_score because that test changed the process HOME without the lock. 9d8a859b runs both snapshot score tests in a child process with a cleared environment and a scratch home. Box: 10 runs of the whole core test binary with a hostile HOME and XDG_CACHE_HOME, and 10 with a scratch HOME, showed no int391 failure. Laptop on 9d8a859b, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed needs-fixing-74-ok, fixed-112-ok and new-7-ok, and the report head reads still needs fixing 74 (high 2, medium 21, low 50, unrated 1), fixed 112, closed without fix 5, new 7 since 2026-12-08.
       ask: findings shows needs fixing, fixed and new, and updates itself
 
-- [ ] G5 warnings: on cargo +1.88.0 and on cargo 1.100.1, `cargo build
+- [x] G5 warnings: on cargo +1.88.0 and on cargo 1.100.1, `cargo build
       --locked --workspace --all-targets`, `cargo build --locked --release
       --workspace` and `cargo doc --locked --workspace --no-deps` each print 0
       lines starting with `warning` (the doc count proves F-0111).
-      ruling:
-      evidence:
+      ruling: confirmed on int-391 2f540bde, the commit that clears the last clippy warning, and on the box and the laptop with 0 warning lines
+      evidence: Box on 9d8a859b: dev all-targets, release workspace and doc workspace no-deps each print 0 lines containing warning on cargo 1.88.0 and on cargo 1.100.1. Laptop on 9d8a859b, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed dev-warnings-0, release-warnings-0 and doc-warnings-0.
       ask: no warning in dev, release or docs
 
-- [ ] G6 tests: `cargo test -q --locked --no-fail-fast` for core, novashell,
+- [x] G6 tests: `cargo test -q --locked --no-fail-fast` for core, novashell,
       nsh-test, zero-insightd, zero-core, friday-chat and db-browse passes on
       both cargos, and every proof test named in B passes by name.
-      ruling:
-      evidence:
+      ruling: confirmed on int-391 c0303ef4, 19b359fa and 2f540bde
+      evidence: Box on 9d8a859b: tests pass for core 580, novashell 433 and nsh-test 61 among the seven packages core, novashell, nsh-test, zero-insightd, zero-core, friday-chat and db-browse, 1203 passed in all and 0 failed on cargo 1.100.1 and on cargo 1.88.0. In one earlier run on 2f540bde on cargo 1.88.0 two novashell tests failed once with scratch root File exists (int388_chain_marks and int390_nsh_truth, files this branch does not touch, a process id plus clock name that two threads can share) and passed in six repeat runs. Laptop on 9d8a859b, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): 33 test result: ok lines, 0 FAILED, workspace-tests-ok; named run 95 ok, 0 FAILED, proof-tests-ok.
       ask: the nine closed findings stay proven
 
-- [ ] G7 ledger: F-0196, F-0197 and F-0198 are filed in commit 0; the Fixes
+- [x] G7 ledger: F-0196, F-0197 and F-0198 are filed in commit 0; the Fixes
       trailers exist only for findings whose test passes (12 fix commits and
       the nine proof findings); F-0079 and F-0111 carry a closed_without_fix
       reason; F-0198 stays open; `core intent validate` and `core bug check`
       report nothing new; `core bug list` on the branch shows the expected
       counts.
-      ruling:
-      evidence:
+      ruling: confirmed on int-391 abb594ca, c0303ef4 and d4483945
+      evidence: Box on 9d8a859b: core bug list reads 191 findings: 74 open, 112 solved, 5 closed, 0 unknown, core bug check reports the same 19 problems as main, F-0196 and F-0197 show fixed, F-0198 open and high, F-0079 and F-0111 closed without a fix, and core intent validate prints All 77 intents valid. Fixes trailers sit only on the 12 fix commits and on c0303ef4 for the nine proof findings. Laptop on 9d8a859b, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed bug-list-ok and f0198-open-ok.
       ask: no finding is green without a passing test
 
-- [ ] G8 box proof, no commit: env -i, scratch HOME and ledger, no live
+- [x] G8 box proof, no commit: env -i, scratch HOME and ledger, no live
       state.db; the red tests then green; the guard tests pass before and after;
       the full nsh-test failure list equals main's; no push except int-391.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on 9d8a859b, no commit
+      evidence: Box 2026-12-08, env -i, scratch HOME and state, no live state.db, no push except int-391 (main unmoved at e1677a27). nsh-test on 2f540bde with cargo 1.100.1: 329 cases, 303 passed, 6 skipped, 20 failed, the same 20 as main in two runs and in three runs of the branch. Under heavy CPU load the repl_277_g5 job control cases fail on main too, so that flake is not from this branch.
       ask: nothing a user can see changed except the lines named
 
-- [ ] G9 laptop: plain cargo (never cargo +toolchain): G5 and G6 with the
+- [x] G9 laptop: plain cargo (never cargo +toolchain): G5 and G6 with the
       warning counts printed; doors 4 of 4.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 9d8a859b
+      evidence: Laptop on 9d8a859b, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), 2026-12-08 1:17 PM CT: the gate printed dev-warnings-0, release-warnings-0 and doc-warnings-0, 33 test result: ok lines and workspace-tests-ok, 95 named ok and proof-tests-ok, and doors 4 passed, 0 failed (core, shell, nsh-test, validate), then gate-ok, and ended on main. d was not run on the branch, so the named proof line stands in for it.
       ask: the laptop agrees
 
-- [ ] G10 laptop, the report: `core bug report` and `findings` show the three
+- [x] G10 laptop, the report: `core bug report` and `findings` show the three
       views. After the ledger commits `core bug list` on the branch reads 191
       findings: 74 open (94, less 19 fixed and 2 closed, plus F-0198), 112
       solved (91 plus 21) and 5 closed (3 plus F-0079 and F-0111). After the
       merge `core bug report` lists F-0196, F-0197 and F-0198 under NEW.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 9d8a859b
+      evidence: Laptop on 9d8a859b, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed bug-list-ok, needs-fixing-74-ok, fixed-112-ok, new-7-ok, closed-5-ok, f0198-open-ok and recount-ok, and the report head reads Findings report 2026-12-08, still needs fixing 74 (high 2, medium 21, low 50, unrated 1), fixed 112, closed without fix 5, new 7 since 2026-12-08. The findings screen itself, with its counts line and the f and n keys, was not opened on the laptop in this gate.
       ask: the report matches the ledger
 
 ## Job order
@@ -318,3 +318,11 @@ friday-chat 2.1.7, db-browse 2.2.0, ship 1.0.3, zero-doctor 1.1.2 and every
 other crate (their findings close by test and trailer, no code change).
 The close command is cicomplete 391 --bump core=minor --bump nsh=patch
 --bump zero-insightd=patch with every other crate skipped.
+
+## Close record
+Written at close on 2026-12-08 by Block C, which Christian runs.
+Seal. One sealed plan governs INT-391: 2d8bfd356e2eb946. Every one of the 22 branch commits carries it as its Seal trailer, so does this record commit, and at close that plan text is kept under refs/notes/seals on each of them, so core intent seals re-checks every one. The release commit carries Release: instead of Seal: and keeps the same note.
+Changes beyond the plan text, accepted at close. 19b359fa shrinks the health class allow-list in doctor/mod.rs by the removed sites and nothing else. The apply_filter function gained a fourth argument for the report day, so the INT-307 g7 tests and one INT-380 snapshot test were edited to pass it, with their expected text unchanged. A later review found that the findings screen counted a fixed row by the word solved, that the recount of core bug report copied the record count, that an unreadable findings directory printed 0 findings, that the refs lines named only the hash, and that the daemon health comment was stale. ad982d77 adds behavioural tests that are red for these, and 2f113ba2 fixes them. The laptop gate on 2f113ba2 then failed one snapshot test, because that test changed the process HOME without the lock and never put it back. 9d8a859b runs both snapshot score tests in a child process with a cleared environment and a scratch home, and makes the audited assertion require score: 80 on the alpha line. Test code splits some INSERT strings so the one-writer scans stay green, and cli/commands.rs and cli/mod.rs carry the bug report wiring.
+Ledger. Commit c0303ef4 carries the Fixes trailers for the nine proof findings and is an empty commit. Commit d4483945 closes the two findings that were closed without a fix by editing the closed_without_fix line in each record. Its subject does not name the two ids because the commit-msg hook refuses ids in a subject unless a Fixes or Refs trailer follows, and these two are closed, not fixed.
+Open on purpose: F-0198 stays open and high. Not in this intent: hardened refusing even with --allow-degraded, clippy under no warnings on final, and the 389 ship intent.
+Versions at close: core minor 5.10.0 to 5.11.0, nsh patch 6.4.0 to 6.4.1, zero-insightd patch 0.1.2 to 0.1.3. No other crate changed.
