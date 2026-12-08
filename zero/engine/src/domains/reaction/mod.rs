@@ -177,13 +177,10 @@ fn eval_health_advisory(ctx: &AppContext) -> Option<Reaction> {
     let recent: Vec<i64> = stmt
         .query_map([], |r| {
             let p: Option<String> = r.get(0)?;
-            Ok(p.as_deref()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-                .and_then(|v| v["detail"]["health"].as_i64())
-                .unwrap_or(95))
+            Ok(crate::domains::events::run_health(p.as_deref()))
         })
         .ok()?
-        .filter_map(|r| r.ok())
+        .filter_map(|r| r.ok().flatten())
         .collect();
 
     let below = recent.iter().filter(|&&h| h < 95).count();
@@ -1479,10 +1476,14 @@ mod int391_reaction_tests {
         }
         let ctx = scratch_ctx(db);
         let got = eval_health_advisory(&ctx);
+        let message = got.map(|r| r.message).unwrap_or_default();
         assert!(
-            got.is_none(),
-            "unread runs were counted: {}",
-            got.unwrap().message
+            message.contains("2/2"),
+            "two measured readings should advise on those two only: {message}"
+        );
+        assert!(
+            !message.contains("2/5") && !message.contains("95, 95"),
+            "unread runs were counted: {message}"
         );
     }
 }
