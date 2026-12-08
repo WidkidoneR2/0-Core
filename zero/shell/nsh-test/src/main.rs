@@ -8136,8 +8136,15 @@ print('CLASS-DONE')"##;
             let created = marker.exists();
             let _ = std::fs::remove_dir_all(&dir);
             let out = out?;
+            let text = out.join("\n");
             if created {
-                Err(format!("the marker was created: {out:?}"))
+                Err(format!("the marker was created: {text}"))
+            } else if !text.contains("REFUSED -- nothing was run")
+                || !text.contains("sudo rm is never run through nsh")
+            {
+                Err(format!(
+                    "the guard did not refuse the expanded command: {text}"
+                ))
             } else {
                 Ok(())
             }
