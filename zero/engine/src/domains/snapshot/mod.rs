@@ -831,13 +831,59 @@ mod int391_snapshot_tests {
     use crate::domains::int378_support::scratch_ctx;
     use rusqlite::Connection;
 
-    fn with_two_tools(scored: bool) -> crate::app::context::AppContext {
-        let home = std::env::temp_dir().join(format!(
-            "snap391-{}-{}",
+    const CHILD: &str = "CORE_INT391_SNAPSHOT_CHILD";
+
+    /// The test again, in a child whose environment is only a scratch home, cache and
+    /// state. The parent never changes its own HOME. The child builds the registry there.
+    fn run_in_child(name: &str) {
+        let base = std::env::temp_dir().join(format!(
+            "core-int391-snapshot-{}-{}",
             std::process::id(),
-            if scored { "scored" } else { "open" }
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = base.join("home");
+        let cache = base.join("cache");
+        let state = base.join("state");
+        let zero_state = base.join("zero-state");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&zero_state).unwrap();
+        let path = module_path!().split_once("::").map(|p| p.1).unwrap_or("");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{path}::{name}"),
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HOME", &home)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("XDG_STATE_HOME", &state)
+            .env("ZERO_STATE_DIR", &zero_state)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "child {}: {text}", out.status);
+        assert!(
+            text.contains("1 passed"),
+            "the child test did not run: {text}"
+        );
+    }
+
+    /// Registry and audit row under the HOME this process was given. Nothing here
+    /// writes the process environment.
+    fn fixture() -> crate::app::context::AppContext {
+        let home = std::path::PathBuf::from(
+            std::env::var("HOME").expect("the child is started with HOME"),
+        );
         let reg = home.join("0-core/zero/registry");
         std::fs::create_dir_all(&reg).unwrap();
         std::fs::write(
@@ -845,7 +891,6 @@ mod int391_snapshot_tests {
             "name = \"alpha\"\nversion = \"1.0.0\"\n\nname = \"beta\"\nversion = \"2.0.0\"\n",
         )
         .unwrap();
-        std::env::set_var("HOME", &home);
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE audit_scores (tool_name TEXT, score INTEGER, timestamp INTEGER);
@@ -857,7 +902,10 @@ mod int391_snapshot_tests {
 
     #[test]
     fn int391_f0171_unaudited_tool_is_not_scored() {
-        let ctx = with_two_tools(false);
+        if std::env::var_os(CHILD).is_none() {
+            return run_in_child("int391_f0171_unaudited_tool_is_not_scored");
+        }
+        let ctx = fixture();
         let data = gather_snapshot_data(&ctx);
         let md = render_markdown(&data);
         let js = render_json(&data);
@@ -867,11 +915,20 @@ mod int391_snapshot_tests {
 
     #[test]
     fn int391_f0171_an_audited_tool_keeps_its_score() {
-        let ctx = with_two_tools(true);
+        if std::env::var_os(CHILD).is_none() {
+            return run_in_child("int391_f0171_an_audited_tool_keeps_its_score");
+        }
+        let ctx = fixture();
         let data = gather_snapshot_data(&ctx);
         let md = render_markdown(&data);
         let js = render_json(&data);
-        assert!(md.contains("score: 80") || md.contains("80"), "{md}");
+        let text = strip_ansi(&md);
+        let alpha = text
+            .lines()
+            .find(|line| line.contains("alpha"))
+            .unwrap_or("");
+        assert!(alpha.contains("score: 80"), "{text}");
+        assert!(!alpha.contains("not audited"), "{text}");
         assert!(js.contains("\"score\":80"), "{js}");
     }
 }
