@@ -3,8 +3,8 @@
 //! one findings reader.
 
 use super::view::{
-    apply_filter, colors_enabled, detail_chrome, list_line_header, load_cards, paint, Card, Guard,
-    KeyFilter, Screen, Tone,
+    apply_filter, colors_enabled, detail_chrome, header_counts, list_line_header, load_cards,
+    paint, Card, FindingRow, Guard, KeyFilter, Screen, Tone,
 };
 use crate::app::context::AppContext;
 use crate::errors::{CoreError, CoreResult};
@@ -248,15 +248,8 @@ fn draw(
         KeyFilter::Fixed => "fixed",
         KeyFilter::New => "new",
     };
-    let needs = cards
-        .iter()
-        .filter(|c| c.row.state == "open" || c.row.state == "unknown")
-        .count();
-    let fixed_n = cards.iter().filter(|c| c.row.state == "solved").count();
-    let new_n = cards
-        .iter()
-        .filter(|c| c.row.found.len() == 10 && c.row.found.as_str() >= cutoff)
-        .count();
+    let counted: Vec<FindingRow> = cards.iter().map(|c| c.row.clone()).collect();
+    let (needs, fixed_n, new_n) = header_counts(&counted, cutoff);
     let query = if searching {
         format!("/{search}_")
     } else if search.is_empty() {

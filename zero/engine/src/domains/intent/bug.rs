@@ -467,7 +467,7 @@ pub fn render_sections(sections: &Sections, today: &str) -> String {
     out
 }
 
-pub fn report_answer(ctx: &AppContext, since_flag: Option<&str>) -> Result<i32, String> {
+pub fn report_text(ctx: &AppContext, since_flag: Option<&str>) -> Result<(String, i32), String> {
     let dir = crate::domains::intent::intents_dir(ctx).join("findings");
     let records = crate::domains::intent::findings::read_records(&dir).unwrap_or_default();
     let fixes = crate::domains::intent::trace::fixes(&ctx.core_root);
@@ -491,7 +491,7 @@ pub fn report_answer(ctx: &AppContext, since_flag: Option<&str>) -> Result<i32, 
     }
     let built = sections(&records, &fixes, &refs, &days, &since);
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    print!("{}", render_sections(&built, &today));
+    let text = render_sections(&built, &today);
     let code = if fixes.is_err() || refs.is_err() {
         3
     } else if built.on_disk != built.rows.len() {
@@ -499,6 +499,12 @@ pub fn report_answer(ctx: &AppContext, since_flag: Option<&str>) -> Result<i32, 
     } else {
         0
     };
+    Ok((text, code))
+}
+
+pub fn report_answer(ctx: &AppContext, since_flag: Option<&str>) -> Result<i32, String> {
+    let (text, code) = report_text(ctx, since_flag)?;
+    print!("{text}");
     Ok(code)
 }
 
@@ -3435,7 +3441,7 @@ mod bug_tests {
 
 #[cfg(test)]
 mod int391_bug_report_tests {
-    use super::{render_sections, report_answer, sections, Since};
+    use super::{render_sections, report_answer, report_text, sections, Since};
     use crate::domains::intent::findings::parse_record;
     use std::collections::HashMap;
 
@@ -3714,5 +3720,122 @@ mod int391_bug_report_tests {
         let text = text_of(&[rec("F-0001", "high", "2026-12-01", "plain")]);
         assert!(text.contains("Findings report"), "{text}");
         assert!(text.is_ascii(), "{text}");
+    }
+
+    fn repo_ctx(tag: &str) -> (std::path::PathBuf, crate::app::context::AppContext) {
+        let dir = std::env::temp_dir().join(format!("core-report-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        let root = dir.to_string_lossy().to_string();
+        let ctx = crate::app::context::AppContext {
+            runtime: crate::runtime::Runtime {
+                root: dir.clone(),
+                logs: dir.join("logs"),
+                cache: dir.join("cache"),
+                snapshots: dir.join("snapshots"),
+                locks: dir.join("locks"),
+                db: rusqlite::Connection::open_in_memory().unwrap(),
+            },
+            capabilities: crate::capabilities::CapabilityContext::granting(&[
+                crate::capabilities::Capability::FilesystemReadConfig,
+                crate::capabilities::Capability::SpawnProcess,
+            ]),
+            home: root.clone(),
+            core_root: root,
+            source_root: dir.join("zero").to_string_lossy().to_string(),
+        };
+        (dir, ctx)
+    }
+
+    #[test]
+    fn int391_f0196_recount_disagrees_when_a_file_is_not_read() {
+        let (dir, ctx) = repo_ctx("recount");
+        let findings = dir.join("zero/intents/findings");
+        std::fs::create_dir_all(&findings).unwrap();
+        std::fs::write(
+            findings.join("F-0001.md"),
+            "---\nid: F-0001\nwhat: a real record\nat: a.rs:1\nfound_by: INT-1\nfound_on: 2026-12-01\nclosed_without_fix: no\nseverity: low\n---\n",
+        )
+        .unwrap();
+        std::fs::write(findings.join("F-10000000000.md"), "not a record\n").unwrap();
+        let (text, code) = report_text(&ctx, Some("2026-12-08")).unwrap();
+        assert!(text.contains("they disagree"), "{text}");
+        assert_eq!(code, 1, "{text}");
+    }
+
+    #[test]
+    fn int391_f0196_unreadable_findings_exits_3() {
+        let (dir, ctx) = repo_ctx("unreadable");
+        std::fs::create_dir_all(dir.join("zero/intents")).unwrap();
+        std::fs::write(dir.join("zero/intents/findings"), "not a directory\n").unwrap();
+        let (text, code) = report_text(&ctx, Some("2026-12-08")).unwrap();
+        assert_eq!(code, 3, "{text}");
+        assert!(text.contains("could not read"), "{text}");
+        assert!(!text.contains("Findings report"), "{text}");
+    }
+
+    #[test]
+    fn int391_f0196_refs_line_names_the_commit_subject() {
+        let (dir, ctx) = repo_ctx("refs-subject");
+        let findings = dir.join("zero/intents/findings");
+        std::fs::create_dir_all(&findings).unwrap();
+        std::fs::write(
+            findings.join("F-0001.md"),
+            "---\nid: F-0001\nwhat: still open\nat: a.rs:1\nfound_by: INT-1\nfound_on: 2026-11-01\nclosed_without_fix: no\nseverity: low\n---\n",
+        )
+        .unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["add", "zero"]);
+        git(&["commit", "-q", "-m", "note it", "-m", "Refs: F-0001"]);
+        let named = crate::domains::intent::trace::refs(&ctx.core_root).unwrap();
+        let hash = named
+            .iter()
+            .find(|(id, _)| id == "F-0001")
+            .map(|(_, hash)| hash.clone())
+            .expect("the refs trailer is read");
+        let (text, code) = report_text(&ctx, Some("2026-12-08")).unwrap();
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains(&format!("refs: {hash} note it")), "{text}");
     }
 }

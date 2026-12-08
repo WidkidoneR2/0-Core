@@ -245,6 +245,20 @@ pub fn order(mut rows: Vec<FindingRow>) -> Vec<FindingRow> {
     rows
 }
 
+/// still needs, fixed, and new, counted the way the screen header prints them.
+pub fn header_counts(rows: &[FindingRow], cutoff: &str) -> (usize, usize, usize) {
+    let needs = rows
+        .iter()
+        .filter(|r| r.state == "open" || r.state == "unknown")
+        .count();
+    let fixed = rows.iter().filter(|r| r.state == "solved").count();
+    let new_n = rows
+        .iter()
+        .filter(|r| r.found.len() == 10 && r.found.as_str() >= cutoff)
+        .count();
+    (needs, fixed, new_n)
+}
+
 /// Substring on every column, then the key. `Open` keeps state open. `High`
 /// keeps severity high. `All` keeps every row the substring left.
 pub fn apply_filter(
@@ -657,5 +671,52 @@ mod int391_screen_tests {
             src.contains("KeyFilter::Fixed") && src.contains("KeyFilter::New"),
             "f and n are not bound"
         );
+    }
+}
+
+#[cfg(test)]
+mod int391_screen_behaviour_tests {
+    use super::*;
+
+    fn rec(id: &str, what: &str, found: &str, closed: &str) -> Record {
+        parse_record(&format!(
+            "---\nid: {id}\nwhat: {what}\nat: a.rs:1\nfound_by: INT-1\nfound_on: {found}\nclosed_without_fix: {closed}\nseverity: low\n---\n"
+        ))
+    }
+
+    fn mixed() -> Vec<FindingRow> {
+        let records = vec![
+            rec("F-0001", "still open", "2026-12-01", "no"),
+            rec("F-0002", "has a fix", "2026-12-02", "no"),
+            rec("F-0003", "closed aside", "2026-12-03", "duplicate"),
+        ];
+        let fixes = Ok(vec![("F-0002".to_string(), "abc1234".to_string())]);
+        assemble(&records, &fixes, &HashMap::new())
+    }
+
+    #[test]
+    fn int391_f0196_fixed_key_returns_the_fixed_row() {
+        let rows = mixed();
+        let got = apply_filter(&rows, "", KeyFilter::Fixed, "");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].id, "F-0002");
+        assert_eq!(got[0].state, "fixed");
+    }
+
+    #[test]
+    fn int391_f0196_header_counts_a_fixed_row() {
+        let rows = mixed();
+        let (needs, fixed, new_n) = header_counts(&rows, "2026-12-02");
+        assert_eq!(fixed, 1, "needs {needs} new {new_n}");
+        assert_eq!(needs, 1, "the open row is the one that still needs fixing");
+    }
+
+    #[test]
+    fn int391_f0196_new_key_keeps_rows_from_the_cutoff() {
+        let rows = mixed();
+        let got = apply_filter(&rows, "", KeyFilter::New, "2026-12-02");
+        let ids: Vec<&str> = got.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["F-0003", "F-0002"], "{ids:?}");
+        assert!(!ids.contains(&"F-0001"));
     }
 }
