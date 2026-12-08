@@ -3,7 +3,7 @@ id: 390
 date: 2026-12-08
 type: fix
 title: "one batch: stderr follows stdout in nsh, a missing command exits 127, multi-line aliases and not-found words tell the truth, the doctor labels its counts, every build and doc prints no warning, and five findings already fixed get their proof and their trailer"
-status: planned
+status: in-progress
 tags: [batch, nsh, novashell, zero-doctor, zero-git, warnings, findings]
 depends_on: [388]
 fixes: [F-0164, F-0183, F-0151, F-0152, F-0036, F-0094, F-0038, F-0150, F-0037, F-0060, F-0191, F-0194, F-0195]
@@ -188,7 +188,7 @@ reproduced), and every other open finding (see summary.md).
   not complete.
 
 ## Success Criteria
-- [ ] G1 one red commit. The red tests fail for the stated reasons and the
+- [x] G1 one red commit. The red tests fail for the stated reasons and the
       guard tests pass: int390_f0036_stderr_dup_on_first_pipeline_stage,
       int390_f0036_single_command_middle_stage_and_last_stage, int390_f0038_not_found_exits_127,
       int390_f0038_not_found_still_stops_and_chains, int390_f0150_ls_missing_path_exits_2,
@@ -198,70 +198,70 @@ reproduced), and every other open finding (see summary.md).
       Guards that pass today: int390_f0060_brace_group_with_if_fi_runs,
       repl_390_f0039_typed_ahead_del_deletes,
       repl_390_f0040_recalled_long_line_plus_append_runs_both.
-      ruling:
-      evidence:
+      ruling: confirmed on int-390 22377fc8, the one red commit, with cf4ef32a filing the intent first
+      evidence: Box 2026-12-08 on 22377fc8, cargo 1.88.0, env -i with a scratch HOME and state: the red tests fail for the stated reasons. Five int390_nsh_truth tests fail (f0036 twice, f0038 twice, f0150), int390_f0037 in error.rs fails, both int390_f0191 zero-doctor tests fail, and repl_390_f0094 fails with sh: 1: zzd: not found. The guards int390_f0060, repl_390_f0039 and repl_390_f0040 pass. cf4ef32a files the intent and the three records first.
       ask: the tests fail before the fix and for the right reason
 
-- [ ] G2 nsh (F-0036, F-0094, F-0038, F-0150, F-0037): the red tests are
+- [x] G2 nsh (F-0036, F-0094, F-0038, F-0150, F-0037): the red tests are
       green, `cmd 2>&1 | wc -l` counts both streams and a plain `cmd 2>&1` captured by the caller holds both, `nosuch && echo x` and
       `nosuch || echo y` behave as before, a multi-line alias runs expanded.
-      ruling:
-      evidence:
+      ruling: confirmed on int-390 b9da80df, 2e83a641, 3b6969b6, 3b266276 and dd651e05, red first in 22377fc8
+      evidence: Box on 78f014e9, cargo 1.88.0 and 1.100.1: int390_nsh_truth 6 of 6 pass, the int390_f0037 unit test passes, and repl_390_f0094 passes in the nsh-test run. Laptop on 78f014e9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed f0036-ok and f0038-ok, and doors showed nsh-test pass (37.2s).
       ask: a pipeline and a not-found command behave as in bash
 
-- [ ] G3 doctor (F-0191): the two zero-doctor tests are green and d on the
+- [x] G3 doctor (F-0191): the two zero-doctor tests are green and d on the
       laptop shows its Rust Docs line with the right label.
-      ruling:
-      evidence:
+      ruling: confirmed on int-390 5f15cda7, red first in 22377fc8
+      evidence: Box on 78f014e9, cargo 1.88.0 and 1.100.1: both int390_f0191 zero-doctor tests pass. Laptop on 78f014e9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): both int390_f0191 tests ran in the named int390_ test run, which printed 44 ok and 0 FAILED (proof-tests-ok).
       ask: d says what it counted
 
-- [ ] G4 warnings, dev: `cargo build --locked --workspace --all-targets` prints
+- [x] G4 warnings, dev: `cargo build --locked --workspace --all-targets` prints
       0 lines starting with `warning` on cargo +1.88.0 and on cargo 1.100.1.
-      ruling:
-      evidence:
+      ruling: confirmed on int-390 3f65860c, d81dd820 and e91e4504
+      evidence: Box on 78f014e9: cargo build --locked --workspace --all-targets prints 0 lines containing warning on cargo 1.88.0 and on cargo 1.100.1. Laptop on 78f014e9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed dev-warnings-0.
       ask: no warning on a development build
 
-- [ ] G5 warnings, release: `cargo build --locked --release --workspace`
+- [x] G5 warnings, release: `cargo build --locked --release --workspace`
       prints 0 lines starting with `warning` on cargo +1.88.0 and on cargo
       1.100.1 (this is the build ship runs). F-0194.
-      ruling:
-      evidence:
+      ruling: confirmed on int-390 3b266276 and 3f65860c, the two commits that drop an unused dependency
+      evidence: Box on 78f014e9: cargo build --locked --release --workspace prints 0 lines containing warning on cargo 1.88.0 and on cargo 1.100.1. Laptop on 78f014e9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed release-warnings-0.
       ask: no warning on the build that ships
 
-- [ ] G6 warnings, docs: `cargo doc --locked --workspace --no-deps` prints 0
+- [x] G6 warnings, docs: `cargo doc --locked --workspace --no-deps` prints 0
       lines starting with `warning` on both cargos. F-0195.
-      ruling:
-      evidence:
+      ruling: confirmed on int-390 d81dd820 and e91e4504
+      evidence: Box on 78f014e9: cargo doc --locked --workspace --no-deps prints 0 lines containing warning on cargo 1.88.0 and on cargo 1.100.1. Laptop on 78f014e9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed doc-warnings-0.
       ask: no warning in the docs
 
-- [ ] G7 tests: `cargo test -q --locked --no-fail-fast` for novashell,
+- [x] G7 tests: `cargo test -q --locked --no-fail-fast` for novashell,
       nsh-test, zero-doctor, zero-sandbox and core passes on both cargos, and
       the existing proofs for F-0164, F-0183, F-0151 and F-0152 still pass by
       name (the 11 names listed in B).
-      ruling:
-      evidence:
+      ruling: confirmed on int-390 737872cc and 78f014e9
+      evidence: Box on 78f014e9: cargo test --locked --workspace --no-fail-fast passes 1332 tests on cargo 1.88.0 and on cargo 1.100.1, with one environmental failure in each, zero-doctor the_quick_scan_is_the_critical_tier_and_nothing_else, which reads /home/christian/0-core and fails the same way on main. The 12 proof tests for F-0164, F-0183, F-0151, F-0152 and F-0060 pass by name. Laptop on 78f014e9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): 32 test result: ok lines, 0 FAILED, workspace-tests-ok (the zero-doctor quick-scan test passes there); named run 44 ok, 0 FAILED, proof-tests-ok.
       ask: the four closed findings stay proven
 
-- [ ] G8 ledger: F-0191, F-0194 and F-0195 are filed in commit 0; the Fixes
+- [x] G8 ledger: F-0191, F-0194 and F-0195 are filed in commit 0; the Fixes
       trailers exist only for findings whose test passes; F-0039 and F-0040
       carry a still-needs line and only Refs trailers; core intent validate passes.
-      ruling:
-      evidence:
+      ruling: confirmed on int-390 cf4ef32a and 737872cc
+      evidence: cf4ef32a files F-0191, F-0194 and F-0195. Fixes trailers exist only on fix commits whose test passes: F-0036, F-0038, F-0150, F-0037, F-0094, F-0191, F-0194, F-0195 and, on 737872cc, F-0164, F-0183, F-0151, F-0152, F-0060. F-0039 and F-0040 carry a still-needs line and Refs trailers only. Box: core intent validate prints All 77 intents valid.
       ask: no finding is green without a passing test
 
-- [ ] G9 box proof, no commit: env -i, scratch HOME and ledger; the red tests
+- [x] G9 box proof, no commit: env -i, scratch HOME and ledger; the red tests
       then green; the 3 guard tests pass before and after; the full nsh-test
       failure list equals main's on the same box; no live state.db; no push.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on 78f014e9, no commit
+      evidence: Box 2026-12-08, env -i, scratch HOME and state, no live state.db, no push. nsh-test on 78f014e9 with cargo 1.88.0: 329 cases, 303 passed, 6 skipped, 20 failed. Main 5397a713: 326 cases and the same 20 failed in two repeat runs, plus one flaky ctrl_z case in a first run. The 3 guard tests pass before and after.
       ask: nothing a user can see changed except the lines named
 
-- [ ] G10 laptop: plain cargo (never cargo +toolchain): G4, G5, G6 and G7 with
+- [x] G10 laptop: plain cargo (never cargo +toolchain): G4, G5, G6 and G7 with
       the warning counts printed; doors 4 of 4; `sh -c 'echo err 1>&2; echo out'
       2>&1 | wc -l` prints 2; `nosuch_zz; echo $?` prints 127; d with Rust Docs
       labelled correctly. Then this intent closes with no trailer refusal.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 78f014e9
+      evidence: Laptop on 78f014e9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): gate-ok; doors 4 passed, 0 failed (core, shell, nsh-test, validate); returned clean to main.
       ask: the laptop agrees
 
 ## Job order
@@ -287,3 +287,10 @@ sandbox change of ruling R1 is its own later intent (zero-sandbox minor 3.1.0
 to 3.2.0 there). The close command is cicomplete 390 --bump nsh=minor
 --bump nsh-test=patch --bump zero-doctor=patch --bump zero-git=patch
 --bump friday-chat=patch --bump ship=patch with every other crate skipped.
+
+## Close record
+Written at close on 2026-12-08 by Block C, which Christian runs.
+Seal. One sealed plan governs INT-390: de7ddae96067b808. Every one of the 13 branch commits carries it as its Seal trailer, so does this record commit, and at close that plan text is kept under refs/notes/seals on each of them, so core intent seals re-checks every one. The release commit carries Release: instead of Seal: and keeps the same note.
+Changes beyond the plan text, accepted at close. 3b266276 also removed thiserror from novashell (its Cargo.toml line and its Cargo.lock edge): FlowError now writes its own Display, so nothing in novashell names thiserror any more, and cargo 1.100 would have warned about it in a release build. The plan expected the lock to move only for zero-git. 78f014e9 updated nsh-test case-names.txt and the locked count from 326 to 329 for the three new repl cases, which the INT-374 unit tests require. The F-0039 guard case covers a leading DEL and a mid-line DEL; the sleep typeahead sub-case did not pass and is recorded as a still-needs line on F-0039.
+Open on purpose (ruling R3): F-0039 and F-0040 stay open with guard tests and a still-needs line, and carry Refs trailers only. Not in this intent (rulings R1 and R5): hardened refusing even with --allow-degraded, and clippy under no warnings on final.
+Versions at close: nsh minor 6.3.0 to 6.4.0, nsh-test patch 2.4.1 to 2.4.2, zero-doctor patch 1.1.1 to 1.1.2, zero-git patch 5.3.0 to 5.3.1, friday-chat patch 2.1.6 to 2.1.7, ship patch 1.0.2 to 1.0.3. No other crate changed.
