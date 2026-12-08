@@ -5,6 +5,7 @@
 use clap::{Parser, Subcommand};
 use colored::*;
 use rand::Rng;
+use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(name = "zero-gen", about = "🔐 Project 0 secret generator")]
@@ -100,6 +101,7 @@ fn run_command(cmd: Commands) {
         }
         Commands::Token { prefix } => ("Token", gen_token(&prefix), "token"),
     };
+    let secret = Zeroizing::new(secret);
     display_result(label, &secret, kind);
 }
 
@@ -440,5 +442,18 @@ fn entropy_to_strength(entropy: f64) -> ColoredString {
         "FAIR".bright_yellow().bold()
     } else {
         "WEAK".bright_red().bold()
+    }
+}
+
+#[cfg(test)]
+mod wipe_tests {
+    use zeroize::Zeroize;
+
+    #[test]
+    fn a_zeroizing_string_is_wiped_when_zeroized() {
+        let mut held = zeroize::Zeroizing::new(String::from("secret-value"));
+        assert_eq!(&*held, "secret-value");
+        held.zeroize();
+        assert!(held.is_empty(), "the buffer still holds bytes");
     }
 }
