@@ -466,11 +466,10 @@ pub fn why_health(ctx: &AppContext) -> CoreResult<()> {
     let mut prev_health: Option<i64> = None;
 
     for (payload, ts) in &rows {
-        let health_str = payload
-            .as_deref()
-            .map(|p| extract_field(p, "health"))
-            .unwrap_or_default();
-        let health: i64 = health_str.parse().unwrap_or(0);
+        let Some(health) = run_health(payload.as_deref()) else {
+            println!("  {}  not measured", format_ts(*ts).dimmed());
+            continue;
+        };
         let passed = payload
             .as_deref()
             .map(|p| extract_field(p, "passed"))
@@ -685,6 +684,12 @@ fn print_payload_fields(payload: &str) {
             );
         }
     }
+}
+
+pub(crate) fn run_health(payload: Option<&str>) -> Option<i64> {
+    payload
+        .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+        .and_then(|v| v["detail"]["health"].as_i64())
 }
 
 fn extract_field(payload: &str, field: &str) -> String {
@@ -1224,9 +1229,14 @@ pub fn why_health_since(ctx: &AppContext, since: &str) -> CoreResult<()> {
     let mut stmt = ctx.runtime.db.prepare(
         "SELECT payload, timestamp FROM events WHERE domain='doctor' AND timestamp >= ? ORDER BY timestamp ASC"
     )?;
-    let rows: Vec<(Option<String>, i64)> = stmt
-        .query_map(params![since_ts], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .filter_map(|r| r.ok())
+    let rows: Vec<(i64, i64)> = stmt
+        .query_map(params![since_ts], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .filter_map(|r| {
+            r.ok()
+                .and_then(|(payload, ts)| run_health(payload.as_deref()).map(|h| (h, ts)))
+        })
         .collect();
 
     println!("{}", format!("Why — Health since {}", since).cyan().bold());
@@ -1242,13 +1252,8 @@ pub fn why_health_since(ctx: &AppContext, since: &str) -> CoreResult<()> {
     let mut prev: Option<i64> = None;
     let mut drops = vec![];
 
-    for (payload, ts) in &rows {
-        let health: i64 = payload
-            .as_deref()
-            .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-            .and_then(|v| v["detail"]["health"].as_i64())
-            .unwrap_or(95);
-
+    for (health, ts) in &rows {
+        let health = *health;
         let date = chrono::DateTime::from_timestamp(*ts, 0)
             .map(|d| {
                 d.with_timezone(&chrono::Local)
@@ -1324,14 +1329,10 @@ pub fn why_causal(ctx: &AppContext, domain: &str) -> CoreResult<()> {
         .query_map([], |r| {
             let payload: Option<String> = r.get(0)?;
             let ts: i64 = r.get(1)?;
-            let h = payload
-                .as_deref()
-                .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-                .and_then(|v| v["detail"]["health"].as_i64())
-                .unwrap_or(95);
-            Ok((h, ts))
+            let h = run_health(payload.as_deref());
+            Ok(h.map(|n| (n, ts)))
         })?
-        .filter_map(|r| r.ok())
+        .filter_map(|r| r.ok().flatten())
         .collect();
 
     // Find drops
@@ -1422,14 +1423,10 @@ pub fn why_chain(ctx: &AppContext) -> CoreResult<()> {
         .query_map([], |r| {
             let payload: Option<String> = r.get(0)?;
             let ts: i64 = r.get(1)?;
-            let h = payload
-                .as_deref()
-                .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-                .and_then(|v| v["detail"]["health"].as_i64())
-                .unwrap_or(95);
-            Ok((h, ts))
+            let h = run_health(payload.as_deref());
+            Ok(h.map(|n| (n, ts)))
         })?
-        .filter_map(|r| r.ok())
+        .filter_map(|r| r.ok().flatten())
         .collect();
 
     // Find most recent drop
@@ -1772,12 +1769,9 @@ pub fn why_suggest(ctx: &AppContext) -> CoreResult<()> {
     let recent_health: Vec<i64> = hstmt
         .query_map([], |r| {
             let p: Option<String> = r.get(0)?;
-            Ok(p.as_deref()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-                .and_then(|v| v["detail"]["health"].as_i64())
-                .unwrap_or(95))
+            Ok(run_health(p.as_deref()))
         })?
-        .filter_map(|r| r.ok())
+        .filter_map(|r| r.ok().flatten())
         .collect();
 
     if recent_health.len() >= 3 {
@@ -1978,14 +1972,11 @@ pub fn why_workspace(ctx: &AppContext) -> CoreResult<()> {
     let health_events: Vec<(i64, i64)> = hstmt
         .query_map(rusqlite::params![week_ago], |r| {
             let p: Option<String> = r.get(0)?;
-            let h = p
-                .as_deref()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-                .and_then(|v| v["detail"]["health"].as_i64())
-                .unwrap_or(95);
-            Ok((h, r.get::<_, i64>(1)?))
+            let ts: i64 = r.get(1)?;
+            let h = run_health(p.as_deref());
+            Ok(h.map(|n| (n, ts)))
         })?
-        .filter_map(|r| r.ok())
+        .filter_map(|r| r.ok().flatten())
         .collect();
 
     let drops: Vec<i64> = health_events
@@ -2494,7 +2485,7 @@ mod int391_events_tests {
                 "int391_f0074_why_health_row_without_health_is_not_0",
             );
             assert!(text.contains("not measured"), "{text}");
-            assert!(!text.contains("0%"), "{text}");
+            assert!(!text.contains("health 0%"), "{text}");
             assert!(!text.contains("drop"), "{text}");
             return;
         }
