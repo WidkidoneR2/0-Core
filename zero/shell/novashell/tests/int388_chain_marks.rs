@@ -20,14 +20,30 @@ fn scratch_root() -> PathBuf {
 }
 
 fn scratch_root_at(nanos: u128) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("nsh-chain-{}-{}", std::process::id(), nanos));
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
     let mut builder = DirBuilder::new();
     builder.mode(0o700);
-    builder.create(&root).expect("scratch root");
-    for name in ["home", "state", "xdg-state", "cache"] {
-        builder.create(root.join(name)).expect("scratch part");
+    for _ in 0..100 {
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "nsh-chain-{}-{}-{}",
+            std::process::id(),
+            nanos,
+            n
+        ));
+        match builder.create(&root) {
+            Ok(()) => {
+                for name in ["home", "state", "xdg-state", "cache"] {
+                    builder.create(root.join(name)).expect("scratch part");
+                }
+                return root;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("scratch root: {e}"),
+        }
     }
-    root
+    panic!("scratch root");
 }
 
 fn run(line: &str) -> Ran {

@@ -802,15 +802,40 @@ pub(crate) mod int379_support {
     /// `module` is `module_path!()` of the caller. The child sets CHILD, so the test body runs
     /// there. The parent asserts that the child passed and that it ran one test.
     pub fn run_child(module: &str, name: &str) -> String {
-        let base = std::env::temp_dir().join(format!(
-            "core-int379-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&base).unwrap();
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let mut builder = std::fs::DirBuilder::new();
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+        let mut base = std::env::temp_dir();
+        let mut made = false;
+        for _ in 0..100 {
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            base = std::env::temp_dir().join(format!(
+                "core-int379-{}-{}-{}",
+                std::process::id(),
+                nanos,
+                n
+            ));
+            match builder.create(&base) {
+                Ok(()) => {
+                    made = true;
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("child dir: {e}"),
+            }
+        }
+        if !made {
+            panic!("child dir");
+        }
+        for name in ["home", "cache", "state", "zero-state"] {
+            builder.create(base.join(name)).expect("child part");
+        }
         let path = module.split_once("::").map(|p| p.1).unwrap_or("");
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
