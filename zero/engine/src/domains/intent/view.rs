@@ -251,7 +251,7 @@ pub fn header_counts(rows: &[FindingRow], cutoff: &str) -> (usize, usize, usize)
         .iter()
         .filter(|r| r.state == "open" || r.state == "unknown")
         .count();
-    let fixed = rows.iter().filter(|r| r.state == "solved").count();
+    let fixed = rows.iter().filter(|r| r.state == "fixed").count();
     let new_n = rows
         .iter()
         .filter(|r| r.found.len() == 10 && r.found.as_str() >= cutoff)
@@ -279,7 +279,7 @@ pub fn apply_filter(
                 KeyFilter::All => true,
                 KeyFilter::Open => row.state == "open",
                 KeyFilter::High => row.severity == "high",
-                KeyFilter::Fixed => row.state == "solved",
+                KeyFilter::Fixed => row.state == "fixed",
                 KeyFilter::New => row.found.len() == 10 && row.found.as_str() >= cutoff,
             };
             typed && keyed

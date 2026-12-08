@@ -259,6 +259,7 @@ pub struct Sections {
     since: Since,
     on_disk: usize,
     days: std::collections::HashMap<String, String>,
+    subjects: std::collections::HashMap<String, String>,
 }
 
 pub fn sections(
@@ -297,6 +298,7 @@ pub fn sections(
         since: since.clone(),
         on_disk: records.len(),
         days: days.clone(),
+        subjects: std::collections::HashMap::new(),
     }
 }
 
@@ -410,7 +412,12 @@ pub fn render_sections(sections: &Sections, today: &str) -> String {
                 }
             }
             for hash in &row.refs {
-                out.push_str(&format!("        refs: {hash}\n"));
+                match sections.subjects.get(hash) {
+                    Some(subject) if !subject.is_empty() => {
+                        out.push_str(&format!("        refs: {hash} {subject}\n"));
+                    }
+                    _ => out.push_str(&format!("        refs: {hash}\n")),
+                }
             }
         }
     }
@@ -469,7 +476,14 @@ pub fn render_sections(sections: &Sections, today: &str) -> String {
 
 pub fn report_text(ctx: &AppContext, since_flag: Option<&str>) -> Result<(String, i32), String> {
     let dir = crate::domains::intent::intents_dir(ctx).join("findings");
-    let records = crate::domains::intent::findings::read_records(&dir).unwrap_or_default();
+    let records = match crate::domains::intent::findings::read_records(&dir) {
+        Ok(records) => records,
+        Err(e) => return Ok((e, 3)),
+    };
+    let on_disk = match files_on_disk(&dir) {
+        Ok(n) => n,
+        Err(e) => return Ok((e, 3)),
+    };
     let fixes = crate::domains::intent::trace::fixes(&ctx.core_root);
     let refs = crate::domains::intent::trace::refs(&ctx.core_root);
     let since = match since_flag {
@@ -489,7 +503,24 @@ pub fn report_text(ctx: &AppContext, since_flag: Option<&str>) -> Result<(String
             }
         }
     }
-    let built = sections(&records, &fixes, &refs, &days, &since);
+    let mut built = sections(&records, &fixes, &refs, &days, &since);
+    built.on_disk = on_disk;
+    if let Ok(named) = &refs {
+        for (_, hash) in named {
+            if built.subjects.contains_key(hash) {
+                continue;
+            }
+            if let Ok(subject) = crate::domains::intent::trace::git_read(
+                &ctx.core_root,
+                &["log", "-1", "--format=%s", hash],
+            ) {
+                let subject = subject.trim().to_string();
+                if !subject.is_empty() {
+                    built.subjects.insert(hash.clone(), subject);
+                }
+            }
+        }
+    }
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let text = render_sections(&built, &today);
     let code = if fixes.is_err() || refs.is_err() {

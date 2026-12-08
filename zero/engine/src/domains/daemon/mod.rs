@@ -4,8 +4,8 @@ use crate::errors::CoreResult;
 use colored::*;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-/// The health line status prints. Missing health is 0, the same as the
-/// line status printed before this function existed.
+/// The health line status prints. A payload with no integer health is
+/// not measured.
 fn health_line(fc: &serde_json::Value) -> String {
     let Some(health) = fc["health"].as_u64() else {
         return "  -> Health: not measured".to_string();
