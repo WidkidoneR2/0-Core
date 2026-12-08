@@ -835,26 +835,17 @@ pub fn find_similar_context(
     context_hash: &str,
     limit: usize,
 ) -> Vec<(String, String, String, f64)> {
-    let prefix = if context_hash.len() >= 6 {
-        &context_hash[..6]
-    } else {
-        context_hash
-    };
-
-    let query = format!(
-        "SELECT dec_id, description, outcome, risk_score
-         FROM decisions
-         WHERE context_hash LIKE '{}%' AND outcome != 'pending'
-         ORDER BY timestamp DESC LIMIT {}",
-        prefix, limit
-    );
-
+    let prefix = context_hash.get(..6).unwrap_or(context_hash);
     ctx.runtime
         .db
-        .prepare(&query)
+        .prepare(
+            "SELECT dec_id, description, outcome, risk_score FROM decisions \
+             WHERE substr(context_hash, 1, length(?1)) = ?1 AND outcome != 'pending' \
+             ORDER BY timestamp DESC LIMIT ?2",
+        )
         .ok()
-        .map(|mut stmt| {
-            stmt.query_map([], |row| {
+        .and_then(|mut stmt| {
+            stmt.query_map(params![prefix, limit as i64], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -864,7 +855,6 @@ pub fn find_similar_context(
             })
             .ok()
             .map(|rows| rows.filter_map(|r| r.ok()).collect())
-            .unwrap_or_default()
         })
         .unwrap_or_default()
 }
