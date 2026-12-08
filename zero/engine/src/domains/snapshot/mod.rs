@@ -8,6 +8,7 @@ use crate::app::context::AppContext;
 use crate::capabilities::Capability;
 use crate::errors::CoreResult;
 use crate::runtime::json_text;
+use rusqlite::OptionalExtension;
 use colored::*;
 
 pub fn narrative(ctx: &AppContext, json: bool, save: bool) -> CoreResult<()> {
@@ -45,7 +46,7 @@ struct SnapshotData {
     date: String,
     commit_count: usize,
     tool_count: usize,
-    tools: Vec<(String, String, i64)>, // name, version, score
+    tools: Vec<(String, String, Option<i64>)>, // name, version, score
     // INT-378: None is "the doctor never ran here", not a number.
     health: Option<u32>,
     checks: Option<(usize, usize)>, // passed, total of the newest doctor run
@@ -87,7 +88,7 @@ fn gather_snapshot_data(ctx: &AppContext) -> SnapshotData {
     let tool_count = tool_names.len();
 
     // Tool scores from db
-    let tools: Vec<(String, String, i64)> = tool_names.iter()
+    let tools: Vec<(String, String, Option<i64>)> = tool_names.iter()
         .filter_map(|name| {
             let version = registry.lines()
                 .skip_while(|l| !l.contains(&format!("\"{}\"", name)))
@@ -95,11 +96,17 @@ fn gather_snapshot_data(ctx: &AppContext) -> SnapshotData {
                 .and_then(|l| l.split('"').nth(1))
                 .unwrap_or("?")
                 .to_string();
-            let score: i64 = ctx.runtime.db.query_row(
-                "SELECT score FROM audit_scores WHERE tool_name = ?1 ORDER BY timestamp DESC LIMIT 1",
-                rusqlite::params![name],
-                |r| r.get(0)
-            ).unwrap_or(0);
+            let score: Option<i64> = ctx
+                .runtime
+                .db
+                .query_row(
+                    "SELECT score FROM audit_scores WHERE tool_name = ?1 ORDER BY timestamp DESC LIMIT 1",
+                    rusqlite::params![name],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
             Some((name.clone(), version, score))
         })
         .collect();
@@ -231,35 +238,44 @@ fn render_markdown(d: &SnapshotData) -> String {
 ",
         "Tool Ecosystem".bright_white().bold()
     ));
-    let mut sorted = d.tools.clone();
-    sorted.sort_by_key(|a| std::cmp::Reverse(a.2));
+    let mut ranked: Vec<_> = d.tools.iter().filter(|t| t.2.is_some()).cloned().collect();
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.2));
     out.push_str(
         "  │  Top performers:
 ",
     );
-    for (name, ver, score) in sorted.iter().take(3) {
+    for (name, ver, score) in ranked.iter().take(3) {
+        let n = score.unwrap_or(0);
         out.push_str(&format!(
             "  │    {} v{}  score: {}
 ",
             name.bright_cyan(),
             ver.dimmed(),
-            score.to_string().bright_green()
+            n.to_string().bright_green()
         ));
     }
     out.push_str(
         "  │  Needs attention:
 ",
     );
-    for (name, ver, score) in sorted.iter().rev().take(3) {
-        if *score < 80 {
+    for (name, ver, score) in ranked.iter().rev().take(3) {
+        if score.unwrap_or(0) < 80 {
             out.push_str(&format!(
                 "  │    {} v{}  score: {}
 ",
                 name.bright_cyan(),
                 ver.dimmed(),
-                score.to_string().yellow()
+                score.unwrap_or(0).to_string().yellow()
             ));
         }
+    }
+    for (name, ver, _) in d.tools.iter().filter(|t| t.2.is_none()) {
+        out.push_str(&format!(
+            "  │    {} v{}  score: not audited
+",
+            name.bright_cyan(),
+            ver.dimmed()
+        ));
     }
     out.push_str(
         "  │
@@ -381,11 +397,15 @@ fn render_json(d: &SnapshotData) -> String {
         .tools
         .iter()
         .map(|(name, ver, score)| {
+            let shown = match score {
+                Some(n) => n.to_string(),
+                None => "null".to_string(),
+            };
             format!(
                 r#"{{"name":{},"version":{},"score":{}}}"#,
                 json_text(name),
                 json_text(ver),
-                score
+                shown
             )
         })
         .collect::<Vec<_>>()
@@ -764,7 +784,7 @@ mod int380_snapshot_json_tests {
             date: "2026-12-02".to_string(),
             commit_count: 7,
             tool_count: 1,
-            tools: vec![(tool.to_string(), "9.9.9".to_string(), 80)],
+            tools: vec![(tool.to_string(), "9.9.9".to_string(), Some(80))],
             health: Some(91),
             checks: Some((26, 27)),
             decisions: vec![(desc.to_string(), "success".to_string())],
@@ -811,15 +831,36 @@ mod int391_snapshot_tests {
     use crate::domains::int378_support::scratch_ctx;
     use rusqlite::Connection;
 
-    #[test]
-    fn int391_f0171_unaudited_tool_is_not_scored() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE audit_scores (tool_name TEXT, score INTEGER, timestamp INTEGER);
-             INSERT INTO audit_scores (tool_name, score, timestamp) VALUES ('core', 80, 1);",
+    fn with_two_tools(scored: bool) -> crate::app::context::AppContext {
+        let home = std::env::temp_dir().join(format!(
+            "snap391-{}-{}",
+            std::process::id(),
+            if scored { "scored" } else { "open" }
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let reg = home.join("0-core/zero/registry");
+        std::fs::create_dir_all(&reg).unwrap();
+        std::fs::write(
+            reg.join("tools.toml"),
+            "name = \"alpha\"\nversion = \"1.0.0\"\n\nname = \"beta\"\nversion = \"2.0.0\"\n",
         )
         .unwrap();
-        let ctx = scratch_ctx(db);
+        std::env::set_var("HOME", &home);
+        let db = Connection::open_in_memory().unwrap();
+        let sql = if scored {
+            "CREATE TABLE audit_scores (tool_name TEXT, score INTEGER, timestamp INTEGER);
+             INSERT INTO audit_scores (tool_name, score, timestamp) VALUES ('alpha', 80, 1);"
+        } else {
+            "CREATE TABLE audit_scores (tool_name TEXT, score INTEGER, timestamp INTEGER);
+             INSERT INTO audit_scores (tool_name, score, timestamp) VALUES ('alpha', 80, 1);"
+        };
+        db.execute_batch(sql).unwrap();
+        scratch_ctx(db)
+    }
+
+    #[test]
+    fn int391_f0171_unaudited_tool_is_not_scored() {
+        let ctx = with_two_tools(false);
         let data = gather_snapshot_data(&ctx);
         let md = render_markdown(&data);
         let js = render_json(&data);
@@ -829,13 +870,7 @@ mod int391_snapshot_tests {
 
     #[test]
     fn int391_f0171_an_audited_tool_keeps_its_score() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE audit_scores (tool_name TEXT, score INTEGER, timestamp INTEGER);
-             INSERT INTO audit_scores (tool_name, score, timestamp) VALUES ('core', 80, 1);",
-        )
-        .unwrap();
-        let ctx = scratch_ctx(db);
+        let ctx = with_two_tools(true);
         let data = gather_snapshot_data(&ctx);
         let md = render_markdown(&data);
         let js = render_json(&data);
