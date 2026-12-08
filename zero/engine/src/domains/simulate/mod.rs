@@ -224,6 +224,15 @@ pub fn scenario(ctx: &AppContext, description: &str) -> CoreResult<()> {
     Ok(())
 }
 
+fn churn_label(level: u8) -> colored::ColoredString {
+    match level {
+        0 => "clean".green(),
+        1 => "low".bright_green(),
+        2 => "elevated".yellow(),
+        _ => "high".red(),
+    }
+}
+
 #[cfg(test)]
 mod int392_simulate_tests {
     use super::scenario;
@@ -251,14 +260,5 @@ mod int392_simulate_tests {
         .unwrap();
         let ctx = scratch_ctx(Connection::open_in_memory().unwrap());
         scenario(&ctx, "t").unwrap();
-    }
-}
-
-fn churn_label(level: u8) -> colored::ColoredString {
-    match level {
-        0 => "clean".green(),
-        1 => "low".bright_green(),
-        2 => "elevated".yellow(),
-        _ => "high".red(),
     }
 }
