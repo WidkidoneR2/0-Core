@@ -2368,63 +2368,100 @@ pub(crate) fn run_input(
     crate::engine::SegmentOutcome::Next
 }
 
-/// Where yazi writes the directory it left. One private directory per process.
+/// A directory this process may use for yazi: a real directory, not a symlink,
+/// owned by us, mode 0700. `symlink_metadata` does not follow a link.
+fn yazi_dir_is_ours(dir: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    let kind = meta.file_type();
+    kind.is_dir()
+        && !kind.is_symlink()
+        && meta.uid() == unsafe { libc::getuid() }
+        && (meta.mode() & 0o777) == 0o700
+}
+
+fn yazi_slot() -> &'static std::sync::Mutex<std::path::PathBuf> {
+    use std::sync::{Mutex, OnceLock};
+    static HELD: OnceLock<Mutex<std::path::PathBuf>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(std::path::PathBuf::new()))
+}
+
+/// The cwd file inside a private directory this process created. Empty when no
+/// safe directory could be made, and yazi then runs without --cwd-file.
 fn yazi_cwd_file() -> std::path::PathBuf {
-    use std::sync::OnceLock;
-    static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
-    let file = DIR.get_or_init(|| {
-        for n in 0..100 {
-            let path = std::env::temp_dir().join(format!("nsh-yazi-{}-{n}", std::process::id()));
-            let mut builder = std::fs::DirBuilder::new();
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-            match builder.create(&path) {
-                Ok(()) => return path.join("cwd"),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => {
-                    eprintln!(
-                        "yazi cwd directory could not be created ({e}); continuing without --cwd-file"
-                    );
-                    return std::path::PathBuf::new();
-                }
-            }
-        }
-        eprintln!(
-            "yazi cwd directory could not be created; continuing without --cwd-file"
-        );
-        std::path::PathBuf::new()
-    })
-    .clone();
-    if file.as_os_str().is_empty() {
-        return file;
-    }
-    // A finished yazi removes this directory. The next yazi in the same process
-    // needs it again, and create still refuses a directory that is already there.
-    if let Some(dir) = file.parent() {
-        if !dir.exists() {
-            let mut builder = std::fs::DirBuilder::new();
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-            if let Err(e) = builder.create(dir) {
-                eprintln!(
-                    "yazi cwd directory could not be created ({e}); continuing without --cwd-file"
-                );
-                return std::path::PathBuf::new();
-            }
+    let mut held = yazi_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(dir) = held.parent() {
+        if yazi_dir_is_ours(dir) {
+            return held.clone();
         }
     }
+    let Some(file) = yazi_cwd_create() else {
+        *held = std::path::PathBuf::new();
+        return std::path::PathBuf::new();
+    };
+    *held = file.clone();
     file
 }
 
-/// Drop the cwd file and its private directory after yazi has been read.
+/// The next free `nsh-yazi-<pid>-<n>`. An existing path is never trusted:
+/// `create` refuses it, including a symlink, and the next counter is tried.
+fn yazi_cwd_create() -> Option<std::path::PathBuf> {
+    for n in 0..100 {
+        let path = std::env::temp_dir().join(format!("nsh-yazi-{}-{n}", std::process::id()));
+        if std::fs::symlink_metadata(&path).is_ok() {
+            continue;
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+        match builder.create(&path) {
+            Ok(()) => {
+                if yazi_dir_is_ours(&path) {
+                    return Some(path.join("cwd"));
+                }
+                let _ = std::fs::remove_dir(&path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                eprintln!(
+                    "yazi cwd directory could not be created ({e}); continuing without --cwd-file"
+                );
+                return None;
+            }
+        }
+    }
+    eprintln!("yazi cwd directory could not be created; continuing without --cwd-file");
+    None
+}
+
+/// Remove the cwd file and directory only when they are still the ones this
+/// process created. A symlink is not followed and not removed.
 pub(crate) fn yazi_cwd_clear(path: &std::path::Path) {
-    if path.as_os_str().is_empty() {
+    let mut held = yazi_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if path.as_os_str().is_empty() || held.as_path() != path {
         return;
     }
-    let _ = std::fs::remove_file(path);
-    if let Some(dir) = path.parent() {
+    let Some(dir) = path.parent() else {
+        *held = std::path::PathBuf::new();
+        return;
+    };
+    if !yazi_dir_is_ours(dir) {
+        *held = std::path::PathBuf::new();
+        return;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            *held = std::path::PathBuf::new();
+            return;
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    if yazi_dir_is_ours(dir) {
         let _ = std::fs::remove_dir(dir);
     }
+    *held = std::path::PathBuf::new();
 }
 
 /// One segment of run_input. Findings 6 to 14 and 23: it records nothing itself; the record
@@ -3240,7 +3277,7 @@ fn run_segment(
     } else {
         std::path::PathBuf::new()
     };
-    let base_cmd = if is_yazi_cmd && yazi_cwd_file.parent().is_some_and(|p| p.exists()) {
+    let base_cmd = if is_yazi_cmd && yazi_cwd_file.parent().is_some_and(yazi_dir_is_ours) {
         format!("{} --cwd-file {}", base_cmd, yazi_cwd_file.display())
     } else {
         base_cmd
@@ -6636,8 +6673,14 @@ mod int388_welcome_tests {
 mod int392_yazi_tests {
     use std::os::unix::fs::MetadataExt;
 
+    fn yazi_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn int392_f0027_the_cwd_file_is_private_to_this_session() {
+        let _hold = yazi_test_lock();
         let p = super::yazi_cwd_file();
         assert_ne!(p, std::env::temp_dir().join("nsh-cwd.tmp"));
         let parent = p.parent().expect("a parent");
@@ -6653,5 +6696,47 @@ mod int392_yazi_tests {
         let meta = std::fs::metadata(parent).unwrap();
         assert_eq!(meta.mode() & 0o077, 0, "mode {:o}", meta.mode());
         super::yazi_cwd_clear(&again);
+    }
+
+    /// A symlink planted at the next cwd directory must not be reused, and
+    /// cleanup must not delete the file it points at.
+    #[test]
+    fn int392_f0027_a_planted_symlink_is_not_reused() {
+        let _hold = yazi_test_lock();
+        let first = super::yazi_cwd_file();
+        let planted = first.parent().expect("a parent").to_path_buf();
+        super::yazi_cwd_clear(&first);
+
+        let victim = std::env::temp_dir().join(format!("nsh-yazi-victim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&victim);
+        std::fs::create_dir_all(&victim).unwrap();
+        let victim_cwd = victim.join("cwd");
+        std::fs::write(&victim_cwd, "keep\n").unwrap();
+        let _ = std::fs::remove_file(&planted);
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+
+        let got = super::yazi_cwd_file();
+        let used = got.parent().expect("the directory that was used");
+        let meta = std::fs::symlink_metadata(used).expect("metadata without following");
+        assert!(
+            meta.file_type().is_dir() && !meta.file_type().is_symlink(),
+            "used {} which is not a real directory",
+            used.display()
+        );
+        assert_ne!(used, planted.as_path(), "the planted symlink was used");
+        assert_eq!(meta.uid(), unsafe { libc::getuid() });
+        assert_eq!(meta.mode() & 0o777, 0o700, "mode {:o}", meta.mode());
+        assert!(
+            victim_cwd.is_file(),
+            "the victim cwd file is gone before cleanup"
+        );
+        super::yazi_cwd_clear(&got);
+        assert!(
+            victim_cwd.is_file(),
+            "cleanup removed the victim cwd file"
+        );
+        let _ = std::fs::remove_file(&planted);
+        let _ = std::fs::remove_dir_all(&victim);
+        super::yazi_cwd_clear(&got);
     }
 }
