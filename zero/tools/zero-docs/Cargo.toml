@@ -8,4 +8,3 @@ description = "Living documentation engine — keeps README and welcome in sync 
 [dependencies]
 zero-core = { path = "../zero-core", features = ["db", "registry"] }
 colored       = "2.1"
-chrono        = "0.4"

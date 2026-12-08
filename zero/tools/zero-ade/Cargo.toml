@@ -11,7 +11,5 @@ ratatui = "0.28"
 crossterm = "0.28"
 portable-pty = "0.8"
 rusqlite = { version = "0.31", features = ["bundled"] }
-dirs = "5"
 anyhow = "1"
-chrono = "0.4"
 tokio = { version = "1", features = ["full"] }

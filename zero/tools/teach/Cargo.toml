@@ -13,8 +13,5 @@ zero-core = { path = "../zero-core", features = ["registry"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# Modern CLI
-clap = { version = "4", features = ["derive"] }
-
 # Beautiful output
 colored = "2.1"

@@ -13,7 +13,6 @@ path = "src/main.rs"
 libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 colored = "2"
-anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 flate2 = "1"
@@ -22,7 +21,6 @@ zero-doctor = { path = "../tools/zero-doctor" }
 chrono = { version = "0.4", features = ["serde"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 tracing = "0.1"
-tracing-subscriber = "0.3"
 thiserror = "1"
 dirs = "5"
 toml = "0.8"
