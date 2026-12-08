@@ -657,9 +657,7 @@ fn first_command_span(part: &str) -> Option<(usize, usize)> {
         }
         let assignment = tok
             .split_once('=')
-            .map(|(n, _)| {
-                !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            })
+            .map(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
             .unwrap_or(false);
         if SKIP.contains(&tok.as_str()) || assignment {
             let after = &rest[tok.len()..];

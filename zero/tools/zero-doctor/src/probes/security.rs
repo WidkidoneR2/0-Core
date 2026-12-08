@@ -59,18 +59,17 @@ pub fn scan_age_days_at(path: &std::path::Path, now: chrono::DateTime<chrono::Ut
     let raw = std::fs::read_to_string(path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let timestamp = json.get("timestamp").and_then(|v| v.as_str())?;
-    let then = if let Ok(naive) =
-        chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%d %H:%M:%S")
-    {
-        match naive.and_local_timezone(chrono::Local) {
-            chrono::LocalResult::Single(local) => local.with_timezone(&chrono::Utc),
-            _ => return None,
-        }
-    } else if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(timestamp) {
-        dt.with_timezone(&chrono::Utc)
-    } else {
-        return None;
-    };
+    let then =
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%d %H:%M:%S") {
+            match naive.and_local_timezone(chrono::Local) {
+                chrono::LocalResult::Single(local) => local.with_timezone(&chrono::Utc),
+                _ => return None,
+            }
+        } else if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(timestamp) {
+            dt.with_timezone(&chrono::Utc)
+        } else {
+            return None;
+        };
     if then > now {
         return None;
     }

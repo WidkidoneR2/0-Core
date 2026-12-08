@@ -64,7 +64,8 @@ fn checkout_child(mark: &str, filter: &str) {
         .and_then(|p| p.parent())
         .and_then(|p| p.parent())
         .expect("repo root");
-    let base = std::env::temp_dir().join(format!("nsh-int392-guard-{}-{}", mark, std::process::id()));
+    let base =
+        std::env::temp_dir().join(format!("nsh-int392-guard-{}-{}", mark, std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let home = base.join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -78,8 +79,8 @@ fn checkout_child(mark: &str, filter: &str) {
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&base);
-    let text = String::from_utf8_lossy(&out.stdout).to_string()
-        + &String::from_utf8_lossy(&out.stderr);
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{text}");
 }
 
@@ -135,7 +136,10 @@ mod tests {
         if std::env::var_os(MARK).is_none() {
             super::checkout_child(
                 MARK,
-                &format!("{}::rm_guard_names_every_crate_home_and_each_exists", module_path!()),
+                &format!(
+                    "{}::rm_guard_names_every_crate_home_and_each_exists",
+                    module_path!()
+                ),
             );
             return;
         }

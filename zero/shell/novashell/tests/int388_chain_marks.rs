@@ -26,12 +26,8 @@ fn scratch_root_at(nanos: u128) -> PathBuf {
     builder.mode(0o700);
     for _ in 0..100 {
         let n = N.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "nsh-chain-{}-{}-{}",
-            std::process::id(),
-            nanos,
-            n
-        ));
+        let root =
+            std::env::temp_dir().join(format!("nsh-chain-{}-{}-{}", std::process::id(), nanos, n));
         match builder.create(&root) {
             Ok(()) => {
                 for name in ["home", "state", "xdg-state", "cache"] {

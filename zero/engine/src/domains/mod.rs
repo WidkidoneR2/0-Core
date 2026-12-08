@@ -811,7 +811,7 @@ pub(crate) mod int379_support {
         let mut builder = std::fs::DirBuilder::new();
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
-        let mut base = std::env::temp_dir();
+        let mut base = std::path::PathBuf::new();
         let mut made = false;
         for _ in 0..100 {
             let n = N.fetch_add(1, Ordering::Relaxed);

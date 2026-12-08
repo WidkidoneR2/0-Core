@@ -9269,8 +9269,8 @@ mod int374_g1_tests {
         );
         assert_eq!(
             got.len(),
-            329,
-            "expected 329 registered cases, got {}",
+            334,
+            "expected 334 registered cases, got {}",
             got.len()
         );
         assert_eq!(got, locked);

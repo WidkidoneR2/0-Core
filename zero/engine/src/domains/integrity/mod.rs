@@ -2516,10 +2516,8 @@ mod tests {
                 .parent()
                 .and_then(|p| p.parent())
                 .expect("repo root");
-            let base = std::env::temp_dir().join(format!(
-                "core-int392-registry-{}",
-                std::process::id()
-            ));
+            let base =
+                std::env::temp_dir().join(format!("core-int392-registry-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&base);
             let home = base.join("home");
             std::fs::create_dir_all(&home).unwrap();

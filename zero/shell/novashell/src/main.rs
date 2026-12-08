@@ -2373,9 +2373,8 @@ fn yazi_cwd_file() -> std::path::PathBuf {
     use std::sync::OnceLock;
     static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let pid = std::process::id();
         for n in 0..100 {
-            let path = std::env::temp_dir().join(format!("nsh-yazi-{pid}-{n}"));
+            let path = std::env::temp_dir().join(format!("nsh-yazi-{}-{n}", std::process::id()));
             let mut builder = std::fs::DirBuilder::new();
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
