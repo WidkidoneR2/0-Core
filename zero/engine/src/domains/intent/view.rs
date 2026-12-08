@@ -98,6 +98,8 @@ pub enum KeyFilter {
     All,
     Open,
     High,
+    Fixed,
+    New,
 }
 
 /// What `paint` decided. `ansi` is false when color is off, so a pipe stays plain.
@@ -258,6 +260,8 @@ pub fn apply_filter(rows: &[FindingRow], query: &str, key: KeyFilter) -> Vec<Fin
                 KeyFilter::All => true,
                 KeyFilter::Open => row.state == "open",
                 KeyFilter::High => row.severity == "high",
+                KeyFilter::Fixed => row.state == "solved",
+                KeyFilter::New => row.found.len() == 10,
             };
             typed && keyed
         })

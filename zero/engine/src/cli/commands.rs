@@ -422,6 +422,9 @@ pub enum BugCommand {
         id: String,
     },
     Check,
+    Report {
+        since: Option<String>,
+    },
     Rate {
         id: String,
         level: String,

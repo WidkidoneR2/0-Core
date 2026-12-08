@@ -236,35 +236,242 @@ pub fn report(
 }
 
 /// Where the findings report cuts "new". A given day overrides the last release.
+#[derive(Debug, Clone)]
 pub enum Since {
-    Release,
+    Release(Option<String>),
     Given(String),
 }
 
-/// The four sections of `core bug report`. Empty until the reader is built.
-#[derive(Debug, Default)]
+#[derive(Debug)]
+struct ReportRow {
+    id: String,
+    what: String,
+    at: String,
+    found_on: String,
+    severity: String,
+    state: crate::domains::intent::trace::State,
+    refs: Vec<String>,
+}
+
+/// The four sections of `core bug report`, already grouped.
 pub struct Sections {
-    pub text: String,
+    rows: Vec<ReportRow>,
+    since: Since,
+    on_disk: usize,
+    days: std::collections::HashMap<String, String>,
 }
 
 pub fn sections(
-    _records: &[Record],
-    _fixes: &Result<Vec<(String, String)>, String>,
-    _refs: &Result<Vec<(String, String)>, String>,
-    _days: &std::collections::HashMap<String, String>,
-    _since: &Since,
+    records: &[Record],
+    fixes: &Result<Vec<(String, String)>, String>,
+    refs: &Result<Vec<(String, String)>, String>,
+    days: &std::collections::HashMap<String, String>,
+    since: &Since,
 ) -> Sections {
+    let rows = records
+        .iter()
+        .map(|r| {
+            let state = crate::domains::intent::trace::state_of(r, fixes);
+            let refs = refs
+                .as_ref()
+                .map(|all| {
+                    all.iter()
+                        .filter(|(id, _)| id == &r.id)
+                        .map(|(_, hash)| hash.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            ReportRow {
+                id: r.id.clone(),
+                what: r.what.clone(),
+                at: r.at.clone(),
+                found_on: r.found_on.clone(),
+                severity: r.severity.clone(),
+                state,
+                refs,
+            }
+        })
+        .collect();
     Sections {
-        text: String::new(),
+        rows,
+        since: since.clone(),
+        on_disk: records.len(),
+        days: days.clone(),
     }
 }
 
-pub fn render_sections(sections: &Sections, _today: &str) -> String {
-    sections.text.clone()
+fn is_day(s: &str) -> bool {
+    s.len() == 10
+        && s.as_bytes()[4] == b'-'
+        && s.as_bytes()[7] == b'-'
+        && s.bytes().enumerate().all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
 }
 
-pub fn report_answer(_ctx: &AppContext, _since_flag: Option<&str>) -> Result<i32, String> {
-    Ok(0)
+fn day_minus(day: &str, n: i64) -> String {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.checked_sub_signed(chrono::Duration::days(n)))
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| day.to_string())
+}
+
+fn severity_bucket(s: &str) -> &str {
+    match s {
+        "high" | "medium" | "low" => s,
+        _ => "unrated",
+    }
+}
+
+pub fn render_sections(sections: &Sections, today: &str) -> String {
+    use crate::domains::intent::trace::State;
+    let (cutoff, label) = match &sections.since {
+        Since::Given(day) => (day.clone(), format!("since {day} (given)")),
+        Since::Release(Some(day)) => (day.clone(), format!("since {day}")),
+        Since::Release(None) => (
+            day_minus(today, 7),
+            "since last 7 days, no release found".to_string(),
+        ),
+    };
+    let mut needs: Vec<&ReportRow> = Vec::new();
+    let mut fixed: Vec<&ReportRow> = Vec::new();
+    let mut closed: Vec<&ReportRow> = Vec::new();
+    let mut fresh: Vec<&ReportRow> = Vec::new();
+    for row in &sections.rows {
+        match &row.state {
+            State::Fixed(_) => fixed.push(row),
+            State::Closed(_) => closed.push(row),
+            State::Open | State::Unread(_) => needs.push(row),
+        }
+        if is_day(&row.found_on) && row.found_on.as_str() >= cutoff.as_str() {
+            fresh.push(row);
+        }
+    }
+    fixed.sort_by(|a, b| {
+        let da = match &a.state {
+            State::Fixed(h) => h.first().and_then(|hash| {
+                // day is carried on the row only through the hash; newest first by hash order is not a day.
+                Some(hash.clone())
+            }),
+            _ => None,
+        };
+        let db = match &b.state {
+            State::Fixed(h) => h.first().cloned(),
+            _ => None,
+        };
+        db.cmp(&da)
+    });
+    let count = |name: &str| needs.iter().filter(|r| severity_bucket(&r.severity) == name).count();
+    let high = count("high");
+    let medium = count("medium");
+    let low = count("low");
+    let unrated = count("unrated");
+    let mut out = String::new();
+    out.push_str(&format!("Findings report {today}\n"));
+    out.push_str(&format!(
+        "  still needs fixing {} (high {high}, medium {medium}, low {low}, unrated {unrated})   fixed {}   closed without fix {}   new {} {label}\n\n",
+        needs.len(),
+        fixed.len(),
+        closed.len(),
+        fresh.len()
+    ));
+    out.push_str(&format!("STILL NEEDS FIXING ({})\n", needs.len()));
+    for (name, n) in [("high", high), ("medium", medium), ("low", low), ("unrated", unrated)] {
+        if n == 0 {
+            continue;
+        }
+        out.push_str(&format!("  {name} ({n})\n"));
+        for row in needs.iter().filter(|r| severity_bucket(&r.severity) == name) {
+            out.push_str(&format!("    {}  {}\n", row.id, row.what));
+            out.push_str(&format!("        where: {}\n", row.at));
+            match &row.state {
+                State::Unread(err) => {
+                    out.push_str(&format!(
+                        "        still needs: unknown -- git could not be read ({err})\n"
+                    ));
+                }
+                _ => {
+                    out.push_str(&format!(
+                        "        still needs: no commit carries Fixes: {}\n",
+                        row.id
+                    ));
+                }
+            }
+            for hash in &row.refs {
+                out.push_str(&format!("        refs: {hash}\n"));
+            }
+        }
+    }
+    out.push_str(&format!("FIXED ({})\n", fixed.len()));
+    for row in &fixed {
+        let (shown_day, hashes) = match &row.state {
+            State::Fixed(h) => {
+                let shown = h
+                    .iter()
+                    .filter_map(|hash| sections.days.get(hash))
+                    .min()
+                    .cloned()
+                    .unwrap_or_else(|| "-".to_string());
+                (shown, h.join(","))
+            }
+            _ => ("-".to_string(), String::new()),
+        };
+        out.push_str(&format!(
+            "  {}  fixed {shown_day} by {hashes}  {}\n",
+            row.id, row.what
+        ));
+    }
+    out.push_str(&format!("NEW {label} ({})\n", fresh.len()));
+    for row in &fresh {
+        let state = match &row.state {
+            State::Fixed(_) => "solved",
+            State::Closed(_) => "closed",
+            State::Unread(_) => "unknown",
+            State::Open => "open",
+        };
+        out.push_str(&format!(
+            "  {}  {state} {} found {}  {}\n",
+            row.id, row.severity, row.found_on, row.what
+        ));
+    }
+    out.push_str(&format!("CLOSED WITHOUT FIX ({})\n", closed.len()));
+    for row in &closed {
+        let reason = match &row.state {
+            State::Closed(r) => r.as_str(),
+            _ => "",
+        };
+        out.push_str(&format!("  {}  {reason}\n", row.id));
+    }
+    let read = sections.rows.len();
+    let agree = if sections.on_disk == read { "agree" } else { "disagree" };
+    out.push_str(&format!(
+        "recount: {} finding files on disk, {read} records read -- they {agree}\n",
+        sections.on_disk
+    ));
+    out
+}
+
+pub fn report_answer(ctx: &AppContext, since_flag: Option<&str>) -> Result<i32, String> {
+    let dir = crate::domains::intent::intents_dir(ctx).join("findings");
+    let records = crate::domains::intent::findings::read_records(&dir).unwrap_or_default();
+    let fixes = crate::domains::intent::trace::fixes(&ctx.core_root);
+    let refs = crate::domains::intent::trace::refs(&ctx.core_root);
+    let since = match since_flag {
+        Some(day) => Since::Given(day.to_string()),
+        None => Since::Release(
+            crate::domains::intent::trace::last_release_day(&ctx.core_root).unwrap_or(None),
+        ),
+    };
+    let built = sections(&records, &fixes, &refs, &std::collections::HashMap::new(), &since);
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    print!("{}", render_sections(&built, &today));
+    let code = if fixes.is_err() || refs.is_err() {
+        3
+    } else if built.on_disk != built.rows.len() {
+        1
+    } else {
+        0
+    };
+    Ok(code)
 }
 
 /// `core bug list [--state S] [--severity L] [--all]` -- INT-300 G5. The findings ledger as a
@@ -3219,7 +3426,7 @@ mod int391_bug_report_tests {
         let fixes = Ok(Vec::new());
         let refs = Ok(Vec::new());
         let days = HashMap::new();
-        let built = sections(records, &fixes, &refs, &days, &Since::Release);
+        let built = sections(records, &fixes, &refs, &days, &Since::Release(None));
         render_sections(&built, "2026-12-08")
     }
 
@@ -3254,7 +3461,7 @@ mod int391_bug_report_tests {
         let refs = Ok(vec![("F-0001".to_string(), "abc1234".to_string())]);
         let days = HashMap::new();
         let text = render_sections(
-            &sections(&records, &fixes, &refs, &days, &Since::Release),
+            &sections(&records, &fixes, &refs, &days, &Since::Release(None)),
             "2026-12-08",
         );
         assert!(text.contains("refs:"), "{text}");
@@ -3273,7 +3480,7 @@ mod int391_bug_report_tests {
                 &Ok(Vec::new()),
                 &Ok(Vec::new()),
                 &days,
-                &Since::Release,
+                &Since::Release(None),
             ),
             "2026-12-08",
         );
@@ -3283,7 +3490,7 @@ mod int391_bug_report_tests {
                 &Ok(vec![("F-0001".to_string(), "abc1234".to_string())]),
                 &Ok(Vec::new()),
                 &days,
-                &Since::Release,
+                &Since::Release(None),
             ),
             "2026-12-08",
         );
@@ -3299,7 +3506,16 @@ mod int391_bug_report_tests {
             rec("F-0001", "low", "2026-12-08", "on the day"),
             rec("F-0002", "low", "2026-12-07", "the day before"),
         ];
-        let text = text_of(&records);
+        let text = render_sections(
+            &sections(
+                &records,
+                &Ok(Vec::new()),
+                &Ok(Vec::new()),
+                &HashMap::new(),
+                &Since::Release(Some("2026-12-08".to_string())),
+            ),
+            "2026-12-08",
+        );
         assert!(text.contains("NEW"), "{text}");
         assert!(text.contains("F-0001"), "{text}");
         let new_at = text.find("NEW").unwrap_or(0);

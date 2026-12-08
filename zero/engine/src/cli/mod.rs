@@ -319,6 +319,7 @@ pub fn parse() -> Command {
             },
             parser::BugCommands::Show { id } => commands::BugCommand::Show { id },
             parser::BugCommands::Check => commands::BugCommand::Check,
+            parser::BugCommands::Report { since } => commands::BugCommand::Report { since },
             parser::BugCommands::Rate { id, level, apply } => {
                 commands::BugCommand::Rate { id, level, apply }
             }

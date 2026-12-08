@@ -183,6 +183,14 @@ fn run_loop(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, cards: &[Card
                 search.clear();
                 list_state.select(Some(0));
             }
+            (KeyCode::Char('f'), _) => {
+                key = KeyFilter::Fixed;
+                list_state.select(Some(0));
+            }
+            (KeyCode::Char('n'), _) => {
+                key = KeyFilter::New;
+                list_state.select(Some(0));
+            }
             (KeyCode::Char('/'), _) => searching = true,
             (KeyCode::Enter, _) => detail = true,
             _ => {}
@@ -218,7 +226,15 @@ fn draw(
         KeyFilter::All => "all",
         KeyFilter::Open => "open",
         KeyFilter::High => "high",
+        KeyFilter::Fixed => "fixed",
+        KeyFilter::New => "new",
     };
+    let needs = cards
+        .iter()
+        .filter(|c| c.row.state == "open" || c.row.state == "unknown")
+        .count();
+    let fixed_n = cards.iter().filter(|c| c.row.state == "solved").count();
+    let new_n = cards.iter().filter(|c| c.row.found != "\u{2014}").count();
     let query = if searching {
         format!("/{search}_")
     } else if search.is_empty() {
@@ -233,7 +249,9 @@ fn draw(
                 .fg(Color::Rgb(107, 227, 163))
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!("{}  {key_name}  {query}", ids.len())),
+        Span::raw(format!(
+            "still needs {needs}  fixed {fixed_n}  new {new_n}  {key_name}  {query}"
+        )),
     ]))
     .block(Block::default().borders(Borders::ALL).title(" F-findings "));
     f.render_widget(header, chunks[0]);
@@ -278,7 +296,7 @@ fn draw(
     }
 
     let footer = Paragraph::new(
-        "  / filter    o open    h high    a all    enter finding    j/k move    q quit",
+        "  / filter    o open    h high    f fixed    n new    a all    enter finding    j/k move    q quit",
     )
     .block(Block::default().borders(Borders::ALL));
     f.render_widget(footer, chunks[2]);

@@ -877,6 +877,12 @@ pub enum BugCommands {
     },
     /// Check the ledger against git: bad Fixes values, missing records, stale closures, empty fields
     Check,
+    /// still needs fixing, fixed, new, and closed without a fix
+    Report {
+        /// Cut new at this day instead of the last release
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// Rate a finding: show the plan, then write it with `apply SEAL`
     Rate {
         /// The finding, e.g. F-0111

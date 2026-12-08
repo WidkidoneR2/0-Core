@@ -282,6 +282,14 @@ pub fn dispatch(cmd: Command, ctx: &AppContext) -> CoreResult<()> {
                 crate::cli::commands::BugCommand::Check => {
                     crate::domains::intent::bug::check_ledger(ctx)
                 }
+                crate::cli::commands::BugCommand::Report { since } => {
+                    let code = crate::domains::intent::bug::report_answer(ctx, since.as_deref())
+                        .unwrap_or(3);
+                    if code != 0 {
+                        std::process::exit(code);
+                    }
+                    Ok(())
+                }
                 crate::cli::commands::BugCommand::Rate { id, level, apply } => {
                     crate::domains::intent::bug::rate_ledger(ctx, &id, &level, &apply)
                 }

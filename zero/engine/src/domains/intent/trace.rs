@@ -58,13 +58,37 @@ pub fn fixes(core_root: &str) -> Result<Vec<(String, String)>, String> {
 
 /// Every finding id a Refs: trailer names, with the short hash of that commit.
 /// Empty until the report reader is built. Err when git could not be read.
-pub fn refs(_core_root: &str) -> Result<Vec<(String, String)>, String> {
-    Ok(Vec::new())
+pub fn refs(core_root: &str) -> Result<Vec<(String, String)>, String> {
+    let text = git_read(
+        core_root,
+        &[
+            "log",
+            "--format=%h%x09%(trailers:key=Refs,valueonly,separator=%x2C)",
+            "HEAD",
+        ],
+    )?;
+    Ok(split_trailers(&text).named)
 }
 
 /// The committer day of the newest commit on HEAD that carries a Release: trailer.
-/// None when no such commit exists. Empty until the report reader is built.
-pub fn last_release_day(_core_root: &str) -> Result<Option<String>, String> {
+/// None when no such commit exists.
+pub fn last_release_day(core_root: &str) -> Result<Option<String>, String> {
+    let text = git_read(
+        core_root,
+        &[
+            "log",
+            "--format=%cs%x09%(trailers:key=Release,valueonly)",
+            "HEAD",
+        ],
+    )?;
+    for line in text.lines() {
+        let Some((day, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        if !rest.trim().is_empty() {
+            return Ok(Some(day.to_string()));
+        }
+    }
     Ok(None)
 }
 
