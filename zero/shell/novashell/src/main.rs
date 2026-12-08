@@ -4077,7 +4077,7 @@ fn repl_main() -> Result<()> {
                     // last_history_id points at that row. This path never reaches run_input,
                     // so it records itself, through the one helper the REPL's own paths share.
                     crate::record::line(&mut engine, &typed, |e| {
-                        let exit = pty_exec::run_with_capture_and_scan(&line);
+                        let exit = pty_exec::run_with_capture_and_scan(&guard_line);
                         e.set_last_exit(Some(exit));
                         e.report_outcome(Some(line.clone()));
                     });
@@ -4147,7 +4147,7 @@ fn repl_main() -> Result<()> {
                     }
                     // Finding 7: recorded like the multi-line path above, if this is ever reached.
                     crate::record::line(&mut engine, &typed, |e| {
-                        let exit = pty_exec::run_with_capture_and_scan(&line);
+                        let exit = pty_exec::run_with_capture_and_scan(&guard_line);
                         e.set_last_exit(Some(exit));
                         e.report_outcome(Some(line.clone()));
                     });
