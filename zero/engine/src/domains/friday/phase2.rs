@@ -808,11 +808,10 @@ pub fn resolve_contradictions(ctx: &AppContext) -> CoreResult<()> {
     println!();
     Ok(())
 }
-/// The two floored forecast numbers the screen prints. Identical to the lines
-/// that used to sit in health_forecast.
+/// The two forecast numbers the screen prints, clamped to 0..=100. None stays None.
 fn forecast_estimate(current: Option<i64>, risk_score: f64) -> (Option<i64>, Option<i64>) {
-    let short = current.map(|c| (c as f64 - (risk_score * 5.0)).max(90.0) as i64);
-    let long = current.map(|c| (c as f64 - (risk_score * 10.0)).max(85.0) as i64);
+    let short = current.map(|c| (c as f64 - (risk_score * 5.0)).clamp(0.0, 100.0) as i64);
+    let long = current.map(|c| (c as f64 - (risk_score * 10.0)).clamp(0.0, 100.0) as i64);
     (short, long)
 }
 
@@ -910,9 +909,12 @@ pub fn health_forecast(ctx: &AppContext) -> CoreResult<()> {
     };
     let h24_color = forecast_color(forecast_24h);
     let h72_color = forecast_color(forecast_72h);
-    println!("  {} Health forecast:", "→".bright_cyan());
-    println!("    {} 24h: {}", "·".dimmed(), h24_color);
-    println!("    {} 72h: {}", "·".dimmed(), h72_color);
+    println!(
+        "  {} Health forecast (an estimate from a risk heuristic, not a measurement):",
+        "→".bright_cyan()
+    );
+    println!("    {} short: {}", "·".dimmed(), h24_color);
+    println!("    {} long: {}", "·".dimmed(), h72_color);
     println!();
     if risk_score > 0.2 {
         println!("  {} Risk factors:", "⚠️ ".yellow());
@@ -1266,7 +1268,7 @@ pub fn phase2_status_full(ctx: &AppContext) -> CoreResult<()> {
     }
     println!(
         "  {:<32} {}%",
-        "Health forecast 24h:".dimmed(),
+        "Health forecast short:".dimmed(),
         forecast_24h.bright_white()
     );
     println!(
