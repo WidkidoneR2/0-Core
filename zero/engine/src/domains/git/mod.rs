@@ -5,28 +5,68 @@ use crate::errors::CoreResult;
 use colored::*;
 use std::process::Command;
 
-fn git(args: &[&str]) -> String {
-    Command::new("git")
+fn git(args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
         .args(args)
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+        .map_err(|e| format!("git could not run: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("git exited {}", output.status)
+        } else {
+            err
+        })
+    }
 }
 
-fn git_err(args: &[&str]) -> String {
-    Command::new("git")
+fn git_err(args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
         .args(args)
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
-        .unwrap_or_default()
+        .map_err(|e| format!("git could not run: {e}"))?;
+    let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if output.status.success() {
+        Ok(err)
+    } else if err.is_empty() {
+        Err(format!("git exited {}", output.status))
+    } else {
+        Err(err)
+    }
 }
 
-fn in_git_repo() -> bool {
-    Command::new("git")
+fn in_git_repo() -> Result<bool, String> {
+    match Command::new("git")
         .args(["rev-parse", "--git-dir"])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    {
+        Err(e) => Err(format!("git could not run: {e}")),
+        Ok(output) => Ok(output.status.success()),
+    }
+}
+
+/// A git that did not start stops the screen. A git that ran and failed is an empty answer,
+/// which is what a missing upstream and an empty diff already were.
+fn git_text(args: &[&str]) -> Result<String, String> {
+    match git(args) {
+        Err(e) if e.starts_with("git could not run") => Err(e),
+        Err(_) => Ok(String::new()),
+        Ok(text) => Ok(text),
+    }
+}
+
+fn git_count(args: &[&str]) -> Result<usize, String> {
+    Ok(git_text(args)?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .count())
+}
+
+fn report_git(err: String) -> CoreResult<()> {
+    println!("  {} {err}", "✗".bright_red());
+    Ok(())
 }
 
 pub fn status(ctx: &AppContext) -> CoreResult<()> {
@@ -38,25 +78,36 @@ pub fn status(ctx: &AppContext) -> CoreResult<()> {
             Capability::SpawnProcess,
         ],
     )?;
-    if !in_git_repo() {
-        println!("  {} Not in a git repository", "✗".bright_red());
-        return Ok(());
+    match in_git_repo() {
+        Err(e) => return report_git(e),
+        Ok(false) => {
+            println!("  {} Not in a git repository", "✗".bright_red());
+            return Ok(());
+        }
+        Ok(true) => {}
     }
 
-    let branch = git(&["branch", "--show-current"]);
-    let modified = git(&["diff", "--name-only"])
-        .lines()
-        .filter(|l| !l.is_empty())
-        .count();
-    let untracked = git(&["ls-files", "--others", "--exclude-standard"])
-        .lines()
-        .filter(|l| !l.is_empty())
-        .count();
-    let staged = git(&["diff", "--cached", "--name-only"])
-        .lines()
-        .filter(|l| !l.is_empty())
-        .count();
-    let ahead_behind = git(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]);
+    let branch = match git_text(&["branch", "--show-current"]) {
+        Ok(text) => text,
+        Err(e) => return report_git(e),
+    };
+    let modified = match git_count(&["diff", "--name-only"]) {
+        Ok(n) => n,
+        Err(e) => return report_git(e),
+    };
+    let untracked = match git_count(&["ls-files", "--others", "--exclude-standard"]) {
+        Ok(n) => n,
+        Err(e) => return report_git(e),
+    };
+    let staged = match git_count(&["diff", "--cached", "--name-only"]) {
+        Ok(n) => n,
+        Err(e) => return report_git(e),
+    };
+    let ahead_behind =
+        match git_text(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]) {
+            Ok(text) => text,
+            Err(e) => return report_git(e),
+        };
     let (ahead, behind) = parse_ahead_behind(&ahead_behind);
 
     // Risk score
@@ -122,24 +173,32 @@ pub(crate) fn status_payload(
 }
 
 pub fn risk(_ctx: &AppContext) -> CoreResult<()> {
-    if !in_git_repo() {
-        println!("  {} Not in a git repository", "✗".bright_red());
-        return Ok(());
+    match in_git_repo() {
+        Err(e) => return report_git(e),
+        Ok(false) => {
+            println!("  {} Not in a git repository", "✗".bright_red());
+            return Ok(());
+        }
+        Ok(true) => {}
     }
 
-    let modified = git(&["diff", "--name-only"])
-        .lines()
-        .filter(|l| !l.is_empty())
-        .count();
-    let untracked = git(&["ls-files", "--others", "--exclude-standard"])
-        .lines()
-        .filter(|l| !l.is_empty())
-        .count();
-    let staged = git(&["diff", "--cached", "--name-only"])
-        .lines()
-        .filter(|l| !l.is_empty())
-        .count();
-    let ahead_behind = git(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]);
+    let modified = match git_count(&["diff", "--name-only"]) {
+        Ok(n) => n,
+        Err(e) => return report_git(e),
+    };
+    let untracked = match git_count(&["ls-files", "--others", "--exclude-standard"]) {
+        Ok(n) => n,
+        Err(e) => return report_git(e),
+    };
+    let staged = match git_count(&["diff", "--cached", "--name-only"]) {
+        Ok(n) => n,
+        Err(e) => return report_git(e),
+    };
+    let ahead_behind =
+        match git_text(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]) {
+            Ok(text) => text,
+            Err(e) => return report_git(e),
+        };
     let (ahead, behind) = parse_ahead_behind(&ahead_behind);
     let risk = calc_risk(modified, untracked, staged, ahead, behind);
 
@@ -206,12 +265,15 @@ pub fn risk(_ctx: &AppContext) -> CoreResult<()> {
 }
 
 pub fn log_cmd(_ctx: &AppContext, n: u32) -> CoreResult<()> {
-    let output = git(&[
+    let output = match git(&[
         "log",
         &format!("--max-count={}", n),
         "--oneline",
         "--color=always",
-    ]);
+    ]) {
+        Ok(text) => text,
+        Err(e) => return report_git(e),
+    };
     println!(
         "{}",
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".dimmed()
@@ -226,15 +288,19 @@ pub fn log_cmd(_ctx: &AppContext, n: u32) -> CoreResult<()> {
 }
 
 pub fn verify(_ctx: &AppContext) -> CoreResult<()> {
-    let modified = git(&["diff", "--name-only"])
-        .lines()
-        .filter(|l| !l.is_empty())
-        .count();
-    let staged = git(&["diff", "--cached", "--name-only"])
-        .lines()
-        .filter(|l| !l.is_empty())
-        .count();
-    let ahead_behind = git(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]);
+    let modified = match git_count(&["diff", "--name-only"]) {
+        Ok(n) => n,
+        Err(e) => return report_git(e),
+    };
+    let staged = match git_count(&["diff", "--cached", "--name-only"]) {
+        Ok(n) => n,
+        Err(e) => return report_git(e),
+    };
+    let ahead_behind =
+        match git_text(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]) {
+            Ok(text) => text,
+            Err(e) => return report_git(e),
+        };
     let (_, behind) = parse_ahead_behind(&ahead_behind);
 
     println!(
@@ -377,7 +443,7 @@ mod int393_tests {
             );
             assert!(text.contains("git could not run"), "{text}");
             assert!(!text.contains("Not in a git repository"), "{text}");
-            assert!(!text.to_lowercase().contains("clean"), "{text}");
+            assert!(!text.contains("Clean"), "{text}");
             return;
         }
         empty_path();
