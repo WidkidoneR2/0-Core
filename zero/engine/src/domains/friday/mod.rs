@@ -1288,48 +1288,19 @@ pub fn propose_intent(ctx: &AppContext) -> CoreResult<()> {
             ),
         )
     };
-    // Generate intent ID suggestion
-    let max_id: i64 = 230; // approximate next available
-    let intent_id = max_id + 1;
-    let slug = title
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let filename = format!("{}-{}.md", intent_id, crate::domains::clip(&slug, 60));
-    let intent_content = format!(
-        r#"---
-id: {intent_id}
-title: "{title}"
-status: planned
-date: {date}
-tags: [{tags}]
-author: friday
----
-{rationale}
-{proposal}
-Friday observed this need from:
-- {pattern_count} patterns in friday_patterns
-- {obs_count} observations in friday_observations
-- Vocabulary: {vocab_count} named abstractions
-Friday's confidence: 80%
-⬜ Reviewed and approved by Christian
-⬜ Implementation complete
-⬜ Friday's proposal validated by outcome
-"#,
-        intent_id = intent_id,
-        title = title,
-        date = "2026-04-15",
-        tags = tags,
-        rationale = rationale,
-        proposal = proposal,
-        pattern_count = pattern_count,
-        obs_count = obs_count,
-        vocab_count = vocab_count,
+    let intent_id = next_draft_number(&zero_core::paths::intents_dir());
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let filename = draft_filename(intent_id, title);
+    let intent_content = draft_intent_text(
+        intent_id,
+        &date,
+        title,
+        tags,
+        &rationale,
+        &proposal,
+        pattern_count,
+        obs_count,
+        vocab_count,
     );
     println!();
     println!("  Friday proposes:");
@@ -2819,8 +2790,7 @@ mod int378_friday_state_tests {
     }
 }
 
-/// The intent text the draft screen writes. The date and the confidence line
-/// are still the literals the caller uses today.
+/// The intent text the draft screen writes. The date is the one the caller measured.
 fn draft_intent_text(
     intent_id: u32,
     date: &str,
@@ -2832,9 +2802,8 @@ fn draft_intent_text(
     obs_count: i64,
     vocab_count: i64,
 ) -> String {
-    let _ = (date, pattern_count, obs_count, vocab_count);
     format!(
-        "---\nid: {intent_id:04}\ntitle: {title}\ndate: 2026-04-15\ntags: [{tags}]\nstatus: proposed\n---\n\n## Rationale\n{rationale}\n\n## Proposal\n{proposal}\n\nFriday's confidence: 80%\n"
+        "---\nid: {intent_id:04}\ntitle: \"{title}\"\nstatus: planned\ndate: {date}\ntags: [{tags}]\nauthor: friday\n---\n{rationale}\n{proposal}\nFriday observed this need from:\n- {pattern_count} patterns in friday_patterns\n- {obs_count} observations in friday_observations\n- Vocabulary: {vocab_count} named abstractions\nReviewed and approved by Christian\nImplementation complete\nFriday's proposal validated by outcome\n"
     )
 }
 
@@ -2853,9 +2822,9 @@ fn draft_filename(intent_id: u32, title: &str) -> String {
     format!("{}-{}.md", intent_id, crate::domains::clip(&slug, 60))
 }
 
-/// Stub: the draft number is still the literal the caller uses today.
-fn next_draft_number(_intents_dir: &std::path::Path) -> u32 {
-    231
+/// One past the highest intent number on the shelf, from the intent domain's reader.
+fn next_draft_number(intents_dir: &std::path::Path) -> u32 {
+    crate::domains::intent::folders::next_number(intents_dir, "open")
 }
 
 #[cfg(test)]
