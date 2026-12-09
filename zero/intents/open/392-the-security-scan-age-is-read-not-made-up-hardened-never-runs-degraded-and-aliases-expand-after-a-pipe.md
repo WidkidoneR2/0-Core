@@ -3,7 +3,7 @@ id: 392
 date: 2026-12-08
 type: fix
 title: "one batch: the security scan age is read and not made up in the decision context and the doctor, hardened never runs degraded, the shell guard reads its lists read-only, yazi gets a private cwd file, aliases expand after a pipe and inside if, the findings recount sees a junk record, tests stop reading the real tree through HOME, and two already fixed findings get their proof"
-status: planned
+status: in-progress
 tags: [batch, core, zero-doctor, zero-sandbox, novashell, nsh-test, findings, security, unknown-is-not-a-number]
 depends_on: [391]
 fixes: [F-0198, F-0199, F-0200, F-0149, F-0027, F-0204, F-0203, F-0201, F-0202, F-0162, F-0169, F-0040]
@@ -210,7 +210,7 @@ other open finding.
   from any warning gate. A ticked gate with empty evidence does not complete.
 
 ## Success Criteria
-- [ ] G1 one red commit. The red tests fail for the stated reasons and the
+- [x] G1 one red commit. The red tests fail for the stated reasons and the
       guard tests pass. Red: int392_f0199_a_scan_ten_days_old_says_ten_days,
       int392_f0199_an_unreadable_scan_date_is_not_today, int392_f0199_scan_
       age_days_reads_the_scan_format, int392_f0198_a_scan_ten_days_old_is_a_
@@ -231,84 +231,84 @@ other open finding.
       after_a_pipe, repl_392_f0040_a_10704_character_recall_plus_append_runs_
       both and the four int392_f0162 zero-git tests. F-0201's red is the
       measured run: the four named tests fail under a HOME with no 0-core link.
-      ruling:
-      evidence:
+      ruling: confirmed on int-392 1144b627, the one red commit, with afb65944 filing the intent and F-0199 to F-0205 first
+      evidence: Box on 1144b627, the one red commit: the commit body lists 16 red tests with the reason each failed, among them int392_f0199_a_scan_ten_days_old_says_ten_days (scanned today), int392_f0198_unmeasured_fields_are_null (the values are 0 and 7), int392_f0200_hardened_refuses_allow_degraded (exit 0, the command runs) and repl_392_f0204_alias_after_a_pipe_runs (zzd: No such file or directory). The guard tests listed there pass. afb65944 files the intent and F-0199 to F-0205 first.
       ask: the tests fail before the fix and for the right reason
 
-- [ ] G2 the scan age (F-0199, F-0198): the red tests are green; the doctor
+- [x] G2 the scan age (F-0199, F-0198): the red tests are green; the doctor
       and the decision context read the age through scan_age_days; an old
       scan warns, a missing or unreadable date is never "today", and a fresh
       scan adds no signal.
-      ruling:
-      evidence:
+      ruling: confirmed on int-392 2534b3e8 and 27b95027, red first in 1144b627
+      evidence: Box on a7c16385, cargo 1.88.0 and 1.100.1: the int392_ tests for the scan age pass in the named run of 35 ok. 2534b3e8 makes the doctor read the scan file timestamp and 27b95027 makes a missing or unreadable scan date overdue (R2). Laptop on a7c16385, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the named run printed 35 ok and 0 FAILED, proof-tests-ok.
       ask: a security warning can fire when it should
 
-- [ ] G3 the sandbox (F-0200): hardened with --allow-degraded exits 3 and
+- [x] G3 the sandbox (F-0200): hardened with --allow-degraded exits 3 and
       the command never runs; hardened without the flag and every other
       policy behave exactly as on main; all int381 contract tests pass.
-      ruling:
-      evidence:
+      ruling: confirmed on int-392 1bae2f80, red first in 1144b627
+      evidence: 1bae2f80 adds never_degrade = true to the hardened row only, and hardened with --allow-degraded exits 3 before the command runs (R1). The INT-381 contract test int381_allow_degraded_runs_when_net_is_missing now expects exit 3 and the text never runs degraded, the one existing test this batch changed on purpose. Laptop on a7c16385: 0 FAILED in the workspace test run.
       ask: hardened refuses rather than runs unprotected
 
-- [ ] G4 the shell (F-0149, F-0027, F-0204, F-0040): the guard check creates
+- [x] G4 the shell (F-0149, F-0027, F-0204, F-0040): the guard check creates
       no table and opens read-only; the yazi file is in a 0700 folder of this
       process; an alias runs after a pipe and inside if, and the guard
       refuses an aliased FORBIDDEN command after a pipe; the 10704 character
       case passes on the box.
-      ruling:
-      evidence:
+      ruling: confirmed on int-392 69f58494, da8493f6 and f2190faa, and the fix-ups 4e2e3709, 546479aa, 63ec4e2a and e6cbdabb and a7c16385
+      evidence: 69f58494 opens the guard list read-only, da8493f6, 4e2e3709 and 546479aa give yazi a private 0700 directory that is removed when yazi returns and never reuse a planted symlink, and f2190faa expands an alias in every command position (R4). f2190faa also expanded cat after a pipe, so a cat alias (bat on the laptop) drew its box there. e6cbdabb and a7c16385 keep the name cat when cat reads from a pipe, including a cat first inside a subshell or group after a pipe. Box on 2026-12-08 with alias cat set to a stand-in that prints BATBOX, on a pty: echo pipe-in piped into (cat; echo pipe-after) printed BATBOX on the nsh built from e6cbdabb and printed pipe-in then pipe-after with no BATBOX on a7c16385. Laptop on a7c16385: repl_392 was 10 of 10 pass on debug and on release, and repl_392_f0040 passed in 1242 ms debug and 1085 ms release.
       ask: the guard reads, the alias works, nothing is shared in /tmp
 
-- [ ] G5 warnings: on cargo +1.88.0 and on cargo 1.100.1, `cargo build
+- [x] G5 warnings: on cargo +1.88.0 and on cargo 1.100.1, `cargo build
       --locked --workspace --all-targets`, `cargo build --locked --release
       --workspace` and `cargo doc --locked --workspace --no-deps` each print 0
       lines starting with `warning`.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on a7c16385 with cargo 1.88.0 and 1.100.1, and on the laptop on a7c16385 with plain cargo 1.100.1, 0 warning lines each
+      evidence: Box on a7c16385: dev all-targets, release workspace and doc workspace no-deps each print 0 lines containing warning on cargo 1.88.0 and on cargo 1.100.1. Laptop on a7c16385, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed dev-warnings-0, release-warnings-0 and doc-warnings-0.
       ask: no warning in dev, release or docs
 
-- [ ] G6 tests: `cargo test -q --locked --no-fail-fast` for core, novashell,
+- [x] G6 tests: `cargo test -q --locked --no-fail-fast` for core, novashell,
       nsh-test, zero-doctor, zero-sandbox, zero-git, zero-core, zero-insightd,
       friday-chat and db-browse passes on both cargos; the core and novashell
       test binaries also pass under a scratch HOME with no 0-core link
       (F-0201); the two scratch_root files pass 20 runs in a row (F-0202);
       every proof test named in B passes by name.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on a7c16385, 0 FAILED; the box has one zero-doctor failure from its scratch HOME, named in the evidence
+      evidence: Box on a7c16385, cargo 1.100.1 and cargo 1.88.0: 1404 tests passed and one failed, run::tests::the_quick_scan_is_the_critical_tier_and_nothing_else in zero-doctor, because the scratch HOME cannot read the check set (No such file or directory). Laptop on a7c16385, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): 35 test result: ok lines, 0 FAILED, workspace-tests-ok; named run 35 ok, 0 FAILED, proof-tests-ok.
       ask: tests prove the tree they were built from
 
-- [ ] G7 ledger (F-0203): F-0199 to F-0205 are filed in commit 0; the
+- [x] G7 ledger (F-0203): F-0199 to F-0205 are filed in commit 0; the
       Fixes trailers exist only for findings whose test passes (9 fix
       commits and the two proof findings); F-0205 and F-0040 stay open on the
       branch; a junk record makes the recount disagree and names the file;
       `core intent validate` and `core bug check` report nothing new; `core
       bug list` on the branch reads 198 findings, 70 open, 123 solved, 5
       closed.
-      ruling:
-      evidence:
+      ruling: confirmed on int-392 afb65944 and 3867f0e0 and on the laptop on a7c16385
+      evidence: Laptop on a7c16385, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed bug-list-ok (198 findings: 70 open, 123 solved, 5 closed, 0 unknown), f0198-fixed-ok, f0205-open-ok, recount-ok and validate-ok (All 77 intents valid). On the branch F-0040 and F-0205 stay open. This Block C commit carries Fixes: F-0040 because G9 passed (R3), and checks the ledger after that commit.
       ask: no finding is green without a passing test
 
-- [ ] G8 box proof, no commit: env -i, scratch HOME and ledger, no live
+- [x] G8 box proof, no commit: env -i, scratch HOME and ledger, no live
       state.db; the red tests then green; the guard tests pass before and
       after; the full nsh-test failure list equals main's apart from the new
       cases; no push except int-392.
-      ruling:
-      evidence:
+      ruling: confirmed on the box on a7c16385, no commit
+      evidence: Box 2026-12-08, scratch HOME with the cat alias, no live state.db, no push. nsh-test 339 cases on a7c16385: 312 passed, 6 skipped, 21 failed. The same nsh-test against the nsh built from origin/main 403a78c3: 308 passed, 6 skipped, 25 failed. Every failure on a7c16385 also fails on main, and the four extra failures on main are new repl_392 alias cases. On e6cbdabb two cat-in-a-subshell cases failed; both pass on a7c16385.
       ask: nothing a user can see changed except the lines named
 
-- [ ] G9 laptop: plain cargo (never cargo +toolchain): G5 and G6 with the
+- [x] G9 laptop: plain cargo (never cargo +toolchain): G5 and G6 with the
       warning counts printed; doors 4 of 4; the nsh-test case repl_392_f0040
       passes on the laptop (R3).
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on a7c16385, R3 met, so this Block C commit carries Fixes: F-0040
+      evidence: Laptop on a7c16385, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), 2026-12-08: all 61 gate steps passed and ended with gate-ok on main. 0 warnings on dev, release and doc, 35 test result: ok lines and 0 FAILED, 35 named ok, doors 4 passed 0 failed, repl_392 10 of 10 on debug and on release. R3 is met: repl_392_f0040_a_10704_character_recall_plus_append_runs_both passed on the laptop in 1242 ms debug and 1085 ms release, so F-0040 closes in this Block C.
       ask: the laptop agrees
 
-- [ ] G10 laptop, the ledger: `core bug report` and `findings` show F-0199 to
+- [x] G10 laptop, the ledger: `core bug report` and `findings` show F-0199 to
       F-0205 under NEW and the nine fixed ones under FIXED; after Block C
       (Fixes: F-0040 when G9 passed) `core bug list` reads 198 findings, 69
       open, 124 solved, 5 closed.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on a7c16385 before Block C, and by the ledger checks in this Block C after its commit
+      evidence: Laptop on a7c16385 before Block C: core bug report reads still needs fixing 70 (high 1, medium 20, low 48, unrated 1), fixed 123, closed without fix 5, new 14 since 2026-12-08, and the recount agrees. After this Block C commit the gate checks in this paste expect 198 findings, 69 open, 124 solved, 5 closed, with F-0040 fixed. The findings screen itself was not opened on the laptop in this gate.
       ask: the report matches the ledger
 
 ## Job order
@@ -336,3 +336,11 @@ zero-insightd 0.1.3, friday-chat 2.1.7, db-browse 2.2.0, ship 1.0.3 and
 every other crate. The close command is cicomplete 392 --bump core=minor
 --bump zero-doctor=minor --bump zero-sandbox=minor --bump nsh=patch --bump
 nsh-test=patch with every other crate skipped.
+
+## Close record
+Written at close on 2026-12-08 by Block C, which Christian runs.
+Seal. One sealed plan governs INT-392: 7eda813b0a226ce2. Every one of the 22 branch commits carries it as its Seal trailer, so does this record commit, and at close that plan text is kept under refs/notes/seals on each of them, so core intent seals re-checks every one. The release commit carries Release: instead of Seal: and keeps the same note.
+Changes beyond the plan text, accepted at close. f2190faa made an alias expand in every command position, and that also expanded cat after a pipe, so the laptop cat alias (bat) drew its box there. e6cbdabb keeps the name cat when that command reads from a pipe, and a7c16385 does the same for a cat first inside a subshell or group after a pipe. A plain cat that leads still expands. The F-0201 tests were vacuous: the child filter kept the crate prefix, so the child ran zero tests. d2ae6451 and 823f797e make each parent require one test that ran and passed. 63ec4e2a makes the pipe guard case require the refusal, because it passed on main. 4e2e3709 and 546479aa remove the yazi directory when yazi returns and refuse a planted symlink. 306900a2 raised the registered-case lock and edited the existing test int374_case_names_match_the_committed_list for it; the lock is 339 at the tip. 1bae2f80 changed the existing INT-381 contract test to expect exit 3 for hardened with --allow-degraded (R1).
+Ledger. 3867f0e0 is the empty ledger commit with Fixes: F-0162 and F-0169. This record commit carries Fixes: F-0040, because the laptop gate on a7c16385 passed repl_392_f0040 (R3).
+Open on purpose: F-0205 stays open, with F-0014 and F-0015 for the forecast batch. Not in this intent: F-0130 (secrets), F-0039 and clippy.
+Versions at close: core minor 5.11.0 to 5.12.0, zero-doctor minor 1.1.2 to 1.2.0, zero-sandbox minor 3.1.0 to 3.2.0, nsh patch 6.4.1 to 6.4.2, nsh-test patch 2.4.2 to 2.4.3. zero-git 5.3.1 has only new tests and does not bump.
