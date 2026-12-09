@@ -2808,7 +2808,13 @@ fn unquoted(word: &str) -> String {
 /// db::redact_secrets knows: TOKEN, PASSWORD, SECRET, KEY, ...) shows `***`; the value is set,
 /// only not printed.
 fn shown_value(name: &str, value: &str) -> String {
-    if crate::db::is_secret_name(name) {
+    let bare = crate::db::redact_secrets(value);
+    if bare.as_ref() != value {
+        return bare.into_owned();
+    }
+    let assigned = format!("{name}={value}");
+    if crate::db::is_secret_name(name) || crate::db::redact_secrets(&assigned).as_ref() != assigned
+    {
         "***".to_string()
     } else {
         value.to_string()
