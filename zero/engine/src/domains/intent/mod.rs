@@ -1132,6 +1132,15 @@ fn velocity_lines(remaining: usize, done_counts: &[usize]) -> Vec<String> {
     lines
 }
 
+/// The one line after the pace. A gate count is not a session count.
+fn prediction_closing(remaining: usize) -> String {
+    if remaining == 0 {
+        "All gates satisfied - ready to cicomplete!".to_string()
+    } else {
+        "no session estimate: nothing records sessions".to_string()
+    }
+}
+
 fn write_focus(state: &FocusState) -> crate::errors::CoreResult<()> {
     fs::create_dir_all(intent_state_dir()).map_err(crate::errors::CoreError::Io)?;
     let content = toml::to_string_pretty(state)
@@ -5044,11 +5053,6 @@ pub fn predict_completion(ctx: &AppContext, id: &str) -> CoreResult<()> {
         remaining,
         &recent_done_counts(&zero_core::paths::intents_dir(), 10),
     );
-    let sessions_needed = pace
-        .get(1)
-        .and_then(|line| line.trim_start_matches('~').split_whitespace().next())
-        .and_then(|n| n.parse::<usize>().ok())
-        .unwrap_or(remaining);
     println!();
     println!("  {} Completion Prediction: INT-{}", "🎯".normal(), id);
     println!("  {}", "─".repeat(56).dimmed());
@@ -5075,23 +5079,7 @@ pub fn predict_completion(ctx: &AppContext, id: &str) -> CoreResult<()> {
         "Estimated:".dimmed(),
         pace.get(1).map(String::as_str).unwrap_or("")
     );
-    if sessions_needed == 0 {
-        println!(
-            "  {} All gates satisfied — ready to cicomplete!",
-            "✅".normal()
-        );
-    } else if sessions_needed == 1 {
-        println!(
-            "  {} One focused session should complete this intent",
-            "→".bright_cyan()
-        );
-    } else {
-        println!(
-            "  {} {} sessions estimated at current velocity",
-            "→".bright_cyan(),
-            sessions_needed
-        );
-    }
+    println!("  {}", prediction_closing(remaining));
     println!();
     Ok(())
 }
@@ -8661,7 +8649,10 @@ mod int386_findings_close_tests {
 
 #[cfg(test)]
 mod int393_tests {
-    use super::{age_days, focus_status, health, velocity_lines, FocusRead};
+    use super::{
+        age_days, focus_status, health, predict_completion, prediction_closing, velocity_lines,
+        FocusRead,
+    };
     use crate::domains::int378_support::scratch_ctx;
     use crate::domains::int379_support as support;
 
@@ -8692,6 +8683,46 @@ mod int393_tests {
     fn int393_f0065_zero_remaining_still_says_ready() {
         let joined = velocity_lines(0, &[4]).join("\n");
         assert!(joined.contains("ready"), "{joined}");
+    }
+
+    #[test]
+    fn int393_f0065_the_closing_line_never_counts_sessions() {
+        let ten = prediction_closing(10);
+        assert!(ten.contains("no session estimate"), "{ten}");
+        assert!(!ten.contains("sessions estimated"), "{ten}");
+        assert!(!ten.contains("One focused"), "{ten}");
+        let one = prediction_closing(1);
+        assert!(one.contains("no session estimate"), "{one}");
+        assert!(!one.contains("sessions estimated"), "{one}");
+        assert!(!one.contains("One focused"), "{one}");
+        assert!(prediction_closing(0).contains("ready"));
+    }
+
+    #[test]
+    fn int393_f0065_the_predict_screen_has_no_session_count() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int393_f0065_the_predict_screen_has_no_session_count",
+            );
+            assert!(text.contains("no session estimate"), "{text}");
+            assert!(!text.contains("sessions estimated"), "{text}");
+            return;
+        }
+        let home = std::env::var("HOME").unwrap();
+        let open = std::path::Path::new(&home).join("0-core/zero/intents/open");
+        std::fs::create_dir_all(&open).unwrap();
+        std::fs::write(
+            open.join("0001-one.md"),
+            "---\ntitle: One\nstatus: in-progress\n---\n\n## Success Criteria\n- [ ] one\n- [ ] two\n- [ ] three\n",
+        )
+        .unwrap();
+        let mut ctx = scratch_ctx(rusqlite::Connection::open_in_memory().unwrap());
+        ctx.source_root = std::path::Path::new(&home)
+            .join("0-core/zero")
+            .display()
+            .to_string();
+        predict_completion(&ctx, "0001").unwrap();
     }
 
     #[test]
