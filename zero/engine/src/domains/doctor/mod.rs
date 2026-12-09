@@ -919,6 +919,17 @@ pub(crate) struct Problem {
     pub fix: Option<String>,
 }
 
+/// The run trend: newest 3 average minus the average of the rest. None below 4 runs.
+pub(crate) fn run_trend(runs: &[i64]) -> Option<f64> {
+    if runs.len() < 4 {
+        return None;
+    }
+    let n = runs.len() as f64;
+    let recent_avg: f64 = runs.iter().take(3).map(|h| *h as f64).sum::<f64>() / 3.0;
+    let older_avg: f64 = runs.iter().skip(3).map(|h| *h as f64).sum::<f64>() / (n - 3.0).max(1.0);
+    Some(recent_avg - older_avg)
+}
+
 /// INT-279: the forecast line and the advisory printed after a doctor run, as a pure function a
 /// fixture can drive. runs holds health readings newest first, exactly as the inline block reads
 /// them from the events table. Moved out of the print path with no behaviour change (G1); the
@@ -947,7 +958,7 @@ pub(crate) fn forecast_lines(
     let n = runs.len() as f64;
     let recent_avg: f64 = runs.iter().take(3).map(|h| *h as f64).sum::<f64>() / 3.0;
     let older_avg: f64 = runs.iter().skip(3).map(|h| *h as f64).sum::<f64>() / (n - 3.0).max(1.0);
-    let trend = recent_avg - older_avg;
+    let trend = run_trend(runs).unwrap_or(recent_avg - older_avg);
 
     let forecast_24h = (health as f64 + trend * 0.5).round() as i64;
     let forecast_7d = (health as f64 + trend * 2.0).round() as i64;
@@ -1056,7 +1067,7 @@ pub(crate) fn skipped_note(skipped: usize) -> Option<String> {
 /// (the warning on the 2026-10-06 shape); the old wording these replace is pinned at d56f7c8c.
 #[cfg(test)]
 mod forecast_tests {
-    use super::{forecast_lines, Problem};
+    use super::{forecast_lines, run_trend, Problem};
 
     fn lines(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -1210,6 +1221,45 @@ mod forecast_tests {
             forecast_lines(&[90, 90, 90], 90, 0, 0, &[], &[]),
             lines(&["   Forecast  not enough history (3 runs)"])
         );
+    }
+
+    fn after_icon(line: &str) -> &str {
+        line.find("Forecast").map(|i| &line[i..]).unwrap_or(line)
+    }
+
+    #[test]
+    fn int393_f0014_the_forecast_does_not_name_a_time_span() {
+        let runs = [80, 92, 92, 98, 98, 98, 98, 98, 98, 98];
+        let got = forecast_lines(&runs, 80, 0, 1, &[], &[]);
+        assert_eq!(
+            after_icon(&got[0]),
+            "Forecast  short: 75%  long: 60%  trend: -10.0  (a projection from the run trend, not a time span; last 10 runs: newest 3 vs the 7 before)"
+        );
+    }
+
+    #[test]
+    fn int393_f0014_the_flat_forecast_says_the_same_words() {
+        let runs = [100, 92, 92, 98, 98, 98, 98, 98, 98, 98];
+        let got = forecast_lines(&runs, 100, 0, 0, &[], &[]);
+        assert_eq!(
+            after_icon(&got[0]),
+            "Forecast  short: 98%  long: 93%  trend: -3.3  (a projection from the run trend, not a time span; last 10 runs: newest 3 vs the 7 before)"
+        );
+    }
+
+    #[test]
+    fn int393_f0014_not_enough_history_is_unchanged() {
+        assert_eq!(
+            forecast_lines(&[90, 90, 90], 90, 0, 0, &[], &[]),
+            lines(&["   Forecast  not enough history (3 runs)"])
+        );
+    }
+
+    #[test]
+    fn int393_f0014_run_trend_matches_the_line() {
+        let g3 = [80, 92, 92, 98, 98, 98, 98, 98, 98, 98];
+        assert_eq!(run_trend(&g3), Some(-10.0));
+        assert_eq!(run_trend(&[90, 90, 90]), None);
     }
 }
 

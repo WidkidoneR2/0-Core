@@ -8282,8 +8282,92 @@ print('CLASS-DONE')"##;
             }
         },
     ));
+    results.push(test(
+        "repl_393_f0130_a_header_secret_is_not_kept",
+        Category::Repl,
+        || {
+            let out = repl::run_repl_lines(&["echo \"X-Api-Key: ZZSECRET777\""])?;
+            let text = out.join("\n");
+            let (history, audit) = history_and_audit_rows();
+            let kept = history.iter().any(|r| r.contains("ZZSECRET777"))
+                || audit.iter().any(|r| r.contains("ZZSECRET777"));
+            let masked = history.iter().any(|r| r.contains("X-Api-Key: ***"))
+                && audit.iter().any(|r| r.contains("X-Api-Key: ***"));
+            if !kept && masked {
+                Ok(())
+            } else {
+                Err(format!(
+                    "a header secret was kept: history {history:?} audit {audit:?} output {text}"
+                ))
+            }
+        },
+    ));
+    results.push(test(
+        "repl_393_f0130_the_export_echo_masks_a_token",
+        Category::Repl,
+        || {
+            let token = "ghp_0123456789abcdefghijklmnop";
+            let line = format!("export ZZFOO={token}");
+            let out = repl::run_repl_lines(&[&line])?;
+            let text = out.join("\n");
+            let (history, audit) = history_and_audit_rows();
+            let stored = history.iter().any(|r| r.contains(token))
+                || audit.iter().any(|r| r.contains(token));
+            if text.contains("ZZFOO = ***") && !text.contains(token) && !stored {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the export echo kept the token: history {history:?} audit {audit:?} output {text}"
+                ))
+            }
+        },
+    ));
+    results.push(test(
+        "repl_393_f0130_an_ordinary_export_still_echoes",
+        Category::Repl,
+        || {
+            let out = repl::run_repl_lines(&["export ZZBAR=hello"])?;
+            let text = out.join("\n");
+            if text.contains("ZZBAR = hello") {
+                Ok(())
+            } else {
+                Err(format!("an ordinary export was not echoed: {text}"))
+            }
+        },
+    ));
     apply_wait_groups(&mut results);
     results
+}
+
+/// Every stored command, history then audit. The harness types `exit` after the
+/// line under test, so a check looks at the rows rather than only the last one.
+fn history_and_audit_rows() -> (Vec<String>, Vec<String>) {
+    let dir = repl::case_db_dir();
+    let mut history = Vec::new();
+    let mut audit = Vec::new();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return (history, audit);
+    };
+    for ent in rd.flatten() {
+        let Ok(conn) = rusqlite::Connection::open(ent.path()) else {
+            continue;
+        };
+        let history_sql = "SELECT command FROM shell_history ORDER BY id";
+        let mut history_stmt = conn.prepare(history_sql);
+        if let Ok(stmt) = history_stmt.as_mut() {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                history.extend(rows.flatten());
+            }
+        }
+        let audit_sql = "SELECT command FROM shell_history_audit ORDER BY audit_id";
+        let mut audit_stmt = conn.prepare(audit_sql);
+        if let Ok(stmt) = audit_stmt.as_mut() {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                audit.extend(rows.flatten());
+            }
+        }
+    }
+    (history, audit)
 }
 
 fn batbox_stand_in(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -9374,8 +9458,8 @@ mod int374_g1_tests {
         );
         assert_eq!(
             got.len(),
-            339,
-            "expected 339 registered cases, got {}",
+            342,
+            "expected 342 registered cases, got {}",
             got.len()
         );
         assert_eq!(got, locked);

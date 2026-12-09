@@ -301,6 +301,11 @@ fn eval_intent_overflow(_ctx: &AppContext) -> Option<Reaction> {
     }
 }
 
+/// Stub: the rule cannot fire from a run history yet. J5 reads the doctor runs.
+pub(crate) fn forecast_declining_for(_runs: &[i64]) -> Option<Reaction> {
+    None
+}
+
 fn eval_forecast_declining(_ctx: &AppContext) -> Option<Reaction> {
     // Read forecast from cache file
     let cache = zero_core::paths::forecast_cache();
@@ -1488,5 +1493,65 @@ mod int391_reaction_tests {
             !message.contains("2/5") && !message.contains("95, 95"),
             "unread runs were counted: {message}"
         );
+    }
+}
+
+#[cfg(test)]
+mod int393_tests {
+    use super::{evaluate_all, forecast_declining_for};
+    use crate::domains::events::EventWriter;
+    use crate::domains::int378_support::{events_table, scratch_ctx};
+    use crate::domains::int379_support as support;
+
+    #[test]
+    fn int393_f0015_a_falling_history_fires_the_rule() {
+        let runs = [80, 92, 92, 98, 98, 98, 98, 98, 98, 98];
+        let got = forecast_declining_for(&runs).expect("a trend of -10 fires");
+        assert_eq!(got.rule_id, "forecast.declining");
+        assert!(
+            got.message.contains("Forecast trend -10.0"),
+            "{}",
+            got.message
+        );
+    }
+
+    #[test]
+    fn int393_f0015_the_rule_reads_the_doctor_run_events() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int393_f0015_the_rule_reads_the_doctor_run_events",
+            );
+            assert!(
+                text.contains("forecast.declining"),
+                "the rule did not fire from the doctor run events: {text}"
+            );
+            return;
+        }
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        events_table(&db);
+        let writer = EventWriter::new(&db);
+        for health in [98, 98, 98, 98, 98, 98, 98, 92, 92, 80] {
+            let payload = format!(r#"{{"health":{health},"passed":1,"warnings":0,"failed":0}}"#);
+            writer.write("doctor", "run", "core doctor run", "ok", Some(&payload));
+        }
+        let ctx = scratch_ctx(db);
+        let fired: Vec<String> = evaluate_all(&ctx).into_iter().map(|r| r.rule_id).collect();
+        println!("{}", fired.join(","));
+    }
+
+    #[test]
+    fn int393_f0015_a_flat_history_does_not_fire() {
+        assert!(forecast_declining_for(&[98; 10]).is_none());
+    }
+
+    #[test]
+    fn int393_f0015_three_runs_do_not_fire() {
+        assert!(forecast_declining_for(&[80, 80, 80]).is_none());
+    }
+
+    #[test]
+    fn int393_f0015_a_rising_history_does_not_fire() {
+        assert!(forecast_declining_for(&[98, 98, 98, 80, 80, 80, 70, 70, 70, 70]).is_none());
     }
 }

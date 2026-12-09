@@ -3013,3 +3013,28 @@ mod int392_cat_bypass_tests {
         assert_eq!(e.expand_aliases("cat file > out"), "cat file > out");
     }
 }
+
+#[cfg(test)]
+mod int393_shown_tests {
+    use super::shown_value;
+
+    #[test]
+    fn int393_f0130_the_echo_masks_a_secret_shaped_value() {
+        let token = "ghp_0123456789abcdefghijklmnop";
+        assert_eq!(shown_value("FOO", token), "***");
+        assert_eq!(
+            shown_value("FOO", "X-Api-Key: abc123def456"),
+            "X-Api-Key: ***"
+        );
+    }
+
+    #[test]
+    fn int393_f0130_the_echo_still_masks_a_secret_name() {
+        assert_eq!(shown_value("MY_TOKEN", "x"), "***");
+    }
+
+    #[test]
+    fn int393_f0130_the_echo_leaves_a_plain_value() {
+        assert_eq!(shown_value("PATH", "/usr/bin"), "/usr/bin");
+    }
+}

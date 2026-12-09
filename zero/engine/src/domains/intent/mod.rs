@@ -1074,9 +1074,64 @@ struct FocusState {
     workflow: String,
 }
 
+pub(crate) enum FocusRead {
+    Absent,
+    Set(FocusState),
+    Unreadable(String),
+}
+
+/// Today's read: a missing file and a file that does not parse are both absent.
+fn read_focus_at(path: &Path) -> FocusRead {
+    let content = match fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(_) => return FocusRead::Absent,
+    };
+    match toml::from_str(&content) {
+        Ok(state) => FocusRead::Set(state),
+        Err(_) => FocusRead::Absent,
+    }
+}
+
 fn read_focus() -> Option<FocusState> {
-    let content = fs::read_to_string(focus_file()).ok()?;
-    toml::from_str(&content).ok()
+    match read_focus_at(&focus_file()) {
+        FocusRead::Set(state) => Some(state),
+        FocusRead::Absent | FocusRead::Unreadable(_) => None,
+    }
+}
+
+fn age_days(ts_text: &str, now: i64) -> Option<i64> {
+    let ts = ts_text.trim().parse::<i64>().unwrap_or(0);
+    if ts > 0 {
+        Some((now - ts) / 86400)
+    } else {
+        Some(0)
+    }
+}
+
+fn velocity_lines(remaining: usize, done_counts: &[usize]) -> Vec<String> {
+    let gates_per_session: Vec<f64> = done_counts.iter().map(|done| *done as f64 / 2.0).collect();
+    let avg_gates_per_session = if gates_per_session.is_empty() {
+        3.0
+    } else {
+        gates_per_session.iter().sum::<f64>() / gates_per_session.len() as f64
+    };
+    let sessions_needed = if avg_gates_per_session > 0.0 {
+        (remaining as f64 / avg_gates_per_session).ceil() as usize
+    } else {
+        remaining
+    };
+    let mut lines = vec![
+        format!(
+            "{:.1} gates/session (from {} recent intents)",
+            avg_gates_per_session,
+            gates_per_session.len()
+        ),
+        format!("~{} session(s)", sessions_needed),
+    ];
+    if sessions_needed == 0 {
+        lines.push("All gates satisfied - ready to cicomplete!".to_string());
+    }
+    lines
 }
 
 fn write_focus(state: &FocusState) -> crate::errors::CoreResult<()> {
@@ -4881,20 +4936,11 @@ pub fn health(ctx: &AppContext, stale_only: bool) -> CoreResult<()> {
                     .args(["-C", &dir, "log", "-1", "--format=%ct", "--", &name])
                     .output()
                     .ok();
-                let ts = out
+                let ts_text = out
                     .as_ref()
-                    .map(|o| {
-                        String::from_utf8_lossy(&o.stdout)
-                            .trim()
-                            .parse::<i64>()
-                            .unwrap_or(0)
-                    })
-                    .unwrap_or(0);
-                if ts > 0 {
-                    (now - ts) / 86400
-                } else {
-                    0
-                }
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default();
+                age_days(&ts_text, now).unwrap_or(0)
             };
             let mut score = gate_pct as f64;
             let mut issues: Vec<String> = Vec::new();
@@ -4982,21 +5028,15 @@ pub fn predict_completion(ctx: &AppContext, id: &str) -> CoreResult<()> {
     let total_gates = gate_count.total;
     let done_gates = gate_count.done;
     let remaining = total_gates.saturating_sub(done_gates);
-    // Get average gates completed per session from recent intents
-    let gates_per_session: Vec<f64> = recent_done_counts(&zero_core::paths::intents_dir(), 10)
-        .into_iter()
-        .map(|done| done as f64 / 2.0) // assume ~2 sessions avg
-        .collect();
-    let avg_gates_per_session = if gates_per_session.is_empty() {
-        3.0
-    } else {
-        gates_per_session.iter().sum::<f64>() / gates_per_session.len() as f64
-    };
-    let sessions_needed = if avg_gates_per_session > 0.0 {
-        (remaining as f64 / avg_gates_per_session).ceil() as usize
-    } else {
-        remaining
-    };
+    let pace = velocity_lines(
+        remaining,
+        &recent_done_counts(&zero_core::paths::intents_dir(), 10),
+    );
+    let sessions_needed = pace
+        .get(1)
+        .and_then(|line| line.trim_start_matches('~').split_whitespace().next())
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(remaining);
     println!();
     println!("  {} Completion Prediction: INT-{}", "🎯".normal(), id);
     println!("  {}", "─".repeat(56).dimmed());
@@ -5014,15 +5054,14 @@ pub fn predict_completion(ctx: &AppContext, id: &str) -> CoreResult<()> {
         remaining.to_string().bright_yellow()
     );
     println!(
-        "  {:<24} {:.1} gates/session (from {} recent intents)",
+        "  {:<24} {}",
         "Velocity:".dimmed(),
-        avg_gates_per_session,
-        gates_per_session.len()
+        pace.first().map(String::as_str).unwrap_or("")
     );
     println!(
-        "  {:<24} ~{} session(s)",
+        "  {:<24} {}",
         "Estimated:".dimmed(),
-        sessions_needed.to_string().bright_cyan()
+        pace.get(1).map(String::as_str).unwrap_or("")
     );
     if sessions_needed == 0 {
         println!(
@@ -8605,5 +8644,123 @@ mod int386_findings_close_tests {
         complete_intent(&ctx(&home), "906", &BumpFlags::default())
             .expect("a declared finding solved by a Fixes trailer lets the close pass");
         let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod int393_tests {
+    use super::{age_days, focus_status, health, velocity_lines, FocusRead};
+    use crate::domains::int378_support::scratch_ctx;
+    use crate::domains::int379_support as support;
+
+    #[test]
+    fn int393_f0065_the_pace_is_not_invented() {
+        let lines = velocity_lines(5, &[]);
+        let joined = lines.join("\n");
+        assert!(joined.contains("not measured"), "{joined}");
+        assert!(lines.iter().all(|l| !l.contains("3.0")), "{joined}");
+        assert!(lines.iter().all(|l| !l.contains("gates/session")), "{joined}");
+        assert!(lines.iter().all(|l| !l.contains("session(s)")), "{joined}");
+    }
+
+    #[test]
+    fn int393_f0065_the_pace_is_the_measured_average() {
+        let lines = velocity_lines(5, &[4, 6]);
+        let joined = lines.join("\n");
+        assert!(
+            lines.iter().any(|l| {
+                l.contains("5.0 gates per finished intent") && l.contains("from 2 recent intents")
+            }),
+            "{joined}"
+        );
+        assert!(lines.iter().all(|l| !l.contains("session")), "{joined}");
+    }
+
+    #[test]
+    fn int393_f0065_zero_remaining_still_says_ready() {
+        let joined = velocity_lines(0, &[4]).join("\n");
+        assert!(joined.contains("ready"), "{joined}");
+    }
+
+    #[test]
+    fn int393_f0007_an_unanswered_git_log_is_not_zero_days() {
+        assert_eq!(age_days("", 1_700_000_000), None);
+        assert_eq!(age_days("garbage", 1_700_000_000), None);
+    }
+
+    #[test]
+    fn int393_f0007_a_real_commit_time_gives_days() {
+        assert_eq!(age_days("1700000000", 1_700_000_000 + 3 * 86400), Some(3));
+    }
+
+    #[test]
+    fn int393_f0007_an_unknown_age_is_listed_and_named() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int393_f0007_an_unknown_age_is_listed_and_named",
+            );
+            assert!(text.contains("age unknown"), "{text}");
+            assert!(!text.contains("stalled"), "{text}");
+            return;
+        }
+        let home = std::env::var("HOME").unwrap();
+        let open = std::path::Path::new(&home).join("0-core/zero/intents/open");
+        std::fs::create_dir_all(&open).unwrap();
+        std::fs::write(
+            open.join("0001-one.md"),
+            "---\nstatus: in-progress\ntitle: One\n---\n",
+        )
+        .unwrap();
+        let ctx = scratch_ctx(rusqlite::Connection::open_in_memory().unwrap());
+        health(&ctx, false).unwrap();
+    }
+
+    #[test]
+    fn int393_f0004_an_unparsable_focus_file_is_unreadable() {
+        let path = std::env::temp_dir().join(format!("int393-bad-focus-{}.toml", std::process::id()));
+        std::fs::write(&path, "not = [toml").unwrap();
+        let got = super::read_focus_at(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(got, FocusRead::Unreadable(_)), "expected Unreadable");
+    }
+
+    #[test]
+    fn int393_f0004_a_missing_file_is_absent() {
+        let path = std::env::temp_dir().join(format!("int393-no-focus-{}.toml", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(super::read_focus_at(&path), FocusRead::Absent));
+    }
+
+    #[test]
+    fn int393_f0004_a_good_file_is_set() {
+        let path = std::env::temp_dir().join(format!("int393-good-focus-{}.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            "id = \"1\"\ntitle = \"t\"\nstarted = \"s\"\nworkflow = \"w\"\n",
+        )
+        .unwrap();
+        let got = super::read_focus_at(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(got, FocusRead::Set(_)));
+    }
+
+    #[test]
+    fn int393_f0004_the_focus_command_names_an_unreadable_file() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int393_f0004_the_focus_command_names_an_unreadable_file",
+            );
+            assert!(text.contains("focus file unreadable"), "{text}");
+            assert!(!text.to_lowercase().contains("no intent focused"), "{text}");
+            return;
+        }
+        let state = std::env::var("XDG_STATE_HOME").unwrap();
+        let dir = std::path::Path::new(&state).join("0-core/intent");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("focus.toml"), "not = [toml").unwrap();
+        let ctx = scratch_ctx(rusqlite::Connection::open_in_memory().unwrap());
+        focus_status(&ctx).unwrap();
     }
 }

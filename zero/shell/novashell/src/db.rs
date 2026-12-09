@@ -610,6 +610,13 @@ pub(crate) fn repair_recorded_rows(conn: &Connection) -> rusqlite::Result<Option
     Ok(Some(counts))
 }
 
+/// Stub: the v2 repair does not run yet. J2 redacts the new shapes.
+pub(crate) fn repair_recorded_rows_v2(
+    _conn: &Connection,
+) -> rusqlite::Result<Option<RepairCounts>> {
+    Ok(None)
+}
+
 /// Finding 9: nsh_sessions keeps a JSON list of recent commands and a JSON map of env values.
 fn redact_sessions(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<usize> {
     let rows: Vec<(i64, Option<String>, Option<String>)> = {
@@ -1861,5 +1868,171 @@ mod int380_events_listing_tests {
             2,
             "the limit applies"
         );
+    }
+}
+
+#[cfg(test)]
+mod int393_tests {
+    use super::{redact_secrets, repair_recorded_rows, repair_recorded_rows_v2, StateDb};
+
+    fn redacted(text: &str) -> String {
+        redact_secrets(text).into_owned()
+    }
+
+    #[test]
+    fn int393_f0130_an_api_key_header_is_redacted() {
+        assert_eq!(
+            redacted("curl -H 'X-Api-Key: abc123def456' https://example.com"),
+            "curl -H 'X-Api-Key: ***' https://example.com"
+        );
+        assert_eq!(
+            redacted("curl -H 'X-Auth-Token: zzz999'"),
+            "curl -H 'X-Auth-Token: ***'"
+        );
+        assert_eq!(
+            redacted("curl -H 'Proxy-Authorization: Bearer zzz999'"),
+            "curl -H 'Proxy-Authorization: Bearer ***'"
+        );
+    }
+
+    #[test]
+    fn int393_f0130_a_known_token_prefix_is_redacted_anywhere() {
+        let ghp = "ghp_0123456789abcdefghijklmnop";
+        assert_eq!(redacted(&format!("echo {ghp}")), "echo ***");
+        assert_eq!(redacted(&format!("x={ghp} y")), "x=*** y");
+        for token in [
+            "github_pat_0123456789",
+            "glpat-0123456789abcd",
+            "xoxb-0123456789abcde",
+            "sk_live_0123456789ab",
+            "AKIA0123456789ABCD",
+        ] {
+            assert!(token.len() >= 20, "{token} {}", token.len());
+            assert_eq!(redacted(&format!("x={token} y")), "x=*** y", "{token}");
+        }
+    }
+
+    #[test]
+    fn int393_f0130_repair_v2_redacts_old_rows_once() {
+        let db = StateDb::open_in_memory().unwrap();
+        let token = "ghp_0123456789abcdefghijklmnop";
+        db.conn
+            .execute(
+                "INSERT OR REPLACE INTO shell_state (key, value) VALUES ('recorded_rows_repair_v1', '1')",
+                [],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO shell_history (command, timestamp) VALUES (?1, 1)",
+                [token],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO command_execution (session_id, execution_id, typed_text, executed_text, execution_state, started_at) VALUES ('s', 1, ?1, ?1, 'done', 1)",
+                [token],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO shell_state (key, value) VALUES ('note', ?1)",
+                [token],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO command_snapshots (name, timestamp, command) VALUES ('n', 1, ?1)",
+                [token],
+            )
+            .unwrap();
+        let before: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM shell_history_audit", [], |r| r.get(0))
+            .unwrap();
+        let counts = repair_recorded_rows_v2(&db.conn).unwrap().expect("v2 runs");
+        assert!(counts.history_redacted >= 1);
+        assert!(counts.audit_redacted >= 1);
+        assert!(counts.executions_redacted >= 1);
+        assert!(counts.state_redacted >= 1);
+        assert!(counts.snapshots_redacted >= 1);
+        let after: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM shell_history_audit", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(before, after);
+        let stored: String = db
+            .conn
+            .query_row("SELECT command FROM shell_history", [], |r| r.get(0))
+            .unwrap();
+        assert!(!stored.contains(token), "{stored}");
+        assert_eq!(repair_recorded_rows_v2(&db.conn).unwrap(), None);
+    }
+
+    #[test]
+    fn int393_f0130_a_row_written_after_v2_is_redacted_at_write() {
+        let db = StateDb::open_in_memory().unwrap();
+        let token = "ghp_0123456789abcdefghijklmnop";
+        db.save_history_entry(&format!("echo {token}")).unwrap();
+        let history: String = db
+            .conn
+            .query_row("SELECT command FROM shell_history", [], |r| r.get(0))
+            .unwrap();
+        let audit: String = db
+            .conn
+            .query_row("SELECT command FROM shell_history_audit", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(history, "echo ***");
+        assert_eq!(audit, "echo ***");
+    }
+
+    #[test]
+    fn int393_f0130_ordinary_words_are_untouched() {
+        for line in [
+            "git commit -m 'fix token handling'",
+            "echo skeleton-key",
+            "ls sk-learn-notes",
+            "echo ghp_short",
+            "cat key.txt",
+            "echo AKIA",
+            "curl -H 'Accept: text/html'",
+        ] {
+            assert_eq!(redacted(line), line, "{line}");
+        }
+    }
+
+    #[test]
+    fn int393_f0130_the_audit_table_stays_immutable() {
+        let db = StateDb::open_in_memory().unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO shell_history (command, timestamp) VALUES ('echo hi', 1)",
+                [],
+            )
+            .unwrap();
+        repair_recorded_rows(&db.conn).unwrap();
+        let update = db
+            .conn
+            .execute("UPDATE shell_history_audit SET command = 'changed'", []);
+        let update_err = update.expect_err("an audit update aborts").to_string();
+        assert!(update_err.contains("updates not permitted"), "{update_err}");
+        let delete = db.conn.execute("DELETE FROM shell_history_audit", []);
+        let delete_err = delete.expect_err("an audit delete aborts").to_string();
+        assert!(delete_err.contains("deletes not permitted"), "{delete_err}");
+    }
+
+    #[test]
+    fn int393_f0130_existing_shapes_still_redact() {
+        assert_eq!(redacted("curl --token sekrit"), "curl --token ***");
+        assert_eq!(
+            redacted("https://user:pass@example.com/a"),
+            "https://***@example.com/a"
+        );
+        assert_eq!(
+            redacted("Authorization: Bearer sekrit"),
+            "Authorization: Bearer ***"
+        );
+        assert_eq!(redacted("API_KEY=sekrit"), "API_KEY=***");
+        assert_eq!(redacted("let MY_TOKEN = sekrit"), "let MY_TOKEN = ***");
     }
 }

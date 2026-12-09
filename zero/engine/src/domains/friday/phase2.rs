@@ -808,6 +808,14 @@ pub fn resolve_contradictions(ctx: &AppContext) -> CoreResult<()> {
     println!();
     Ok(())
 }
+/// The two floored forecast numbers the screen prints. Identical to the lines
+/// that used to sit in health_forecast.
+fn forecast_estimate(current: Option<i64>, risk_score: f64) -> (Option<i64>, Option<i64>) {
+    let short = current.map(|c| (c as f64 - (risk_score * 5.0)).max(90.0) as i64);
+    let long = current.map(|c| (c as f64 - (risk_score * 10.0)).max(85.0) as i64);
+    (short, long)
+}
+
 /// INT-219 -- Predictive health trajectory 24-72h
 pub fn health_forecast(ctx: &AppContext) -> CoreResult<()> {
     ensure_tables(ctx)?;
@@ -870,8 +878,7 @@ pub fn health_forecast(ctx: &AppContext) -> CoreResult<()> {
         0.0
     }) + (if days_since_deploy > 7 { 0.15 } else { 0.0 });
     // INT-265: an unknown current health gives an unknown forecast, not one projected from 100.
-    let forecast_24h = current_health.map(|c| (c as f64 - (risk_score * 5.0)).max(90.0) as i64);
-    let forecast_72h = current_health.map(|c| (c as f64 - (risk_score * 10.0)).max(85.0) as i64);
+    let (forecast_24h, forecast_72h) = forecast_estimate(current_health, risk_score);
     println!(
         "  {:<30} {}",
         "Current health:".dimmed(),
@@ -1370,5 +1377,26 @@ mod tests {
                 ),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod int393_tests {
+    use super::forecast_estimate;
+
+    #[test]
+    fn int393_f0205_a_low_health_is_not_floored() {
+        assert_eq!(forecast_estimate(Some(40), 0.0), (Some(40), Some(40)));
+        assert_eq!(forecast_estimate(Some(40), 0.65), (Some(36), Some(33)));
+    }
+
+    #[test]
+    fn int393_f0205_a_full_health_is_unchanged() {
+        assert_eq!(forecast_estimate(Some(100), 0.0), (Some(100), Some(100)));
+    }
+
+    #[test]
+    fn int393_f0205_unknown_stays_unknown() {
+        assert_eq!(forecast_estimate(None, 0.5), (None, None));
     }
 }

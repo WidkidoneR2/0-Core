@@ -2818,3 +2818,90 @@ mod int378_friday_state_tests {
         assert_eq!(n, 1);
     }
 }
+
+/// The intent text the draft screen writes. The date and the confidence line
+/// are still the literals the caller uses today.
+fn draft_intent_text(
+    intent_id: u32,
+    date: &str,
+    title: &str,
+    tags: &str,
+    rationale: &str,
+    proposal: &str,
+    pattern_count: i64,
+    obs_count: i64,
+    vocab_count: i64,
+) -> String {
+    let _ = (date, pattern_count, obs_count, vocab_count);
+    format!(
+        "---\nid: {intent_id:04}\ntitle: {title}\ndate: 2026-04-15\ntags: [{tags}]\nstatus: proposed\n---\n\n## Rationale\n{rationale}\n\n## Proposal\n{proposal}\n\nFriday's confidence: 80%\n"
+    )
+}
+
+/// The draft file name. Identical to the slug the caller builds today.
+fn draft_filename(intent_id: u32, title: &str) -> String {
+    let slug: String = title
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect();
+    let slug = slug
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    format!("{}-{}.md", intent_id, crate::domains::clip(&slug, 60))
+}
+
+/// Stub: the draft number is still the literal the caller uses today.
+fn next_draft_number(_intents_dir: &std::path::Path) -> u32 {
+    231
+}
+
+#[cfg(test)]
+mod int393_tests {
+    use super::{draft_filename, draft_intent_text, next_draft_number};
+    use crate::domains::int379_support as support;
+
+    #[test]
+    fn int393_f0174_the_draft_has_no_literal_date_or_confidence() {
+        let text = draft_intent_text(412, "2026-12-08", "t", "a", "r", "p", 1, 2, 3);
+        assert!(text.contains("date: 2026-12-08"), "{text}");
+        assert!(!text.contains("2026-04-15"), "{text}");
+        assert!(!text.contains("confidence"), "{text}");
+    }
+
+    #[test]
+    fn int393_f0174_the_number_comes_from_the_ledger() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int393_f0174_the_number_comes_from_the_ledger",
+            );
+            assert!(
+                text.contains("next=10"),
+                "the next number was not 10: {text}"
+            );
+            return;
+        }
+        let home = std::env::var("HOME").unwrap();
+        let base = std::path::Path::new(&home).join("0-core/zero/intents");
+        std::fs::create_dir_all(base.join("open")).unwrap();
+        std::fs::write(base.join("open/0007-a.md"), "# a\n").unwrap();
+        std::fs::write(
+            base.join("closed.tsv"),
+            "009\tcomplete\t2026-01-01\tabc123\ttitle\n",
+        )
+        .unwrap();
+        println!("next={}", next_draft_number(&base));
+    }
+
+    #[test]
+    fn int393_f0174_a_multibyte_title_does_not_panic() {
+        let ch = char::from_u32(0x00E9).unwrap();
+        let title: String = std::iter::repeat(ch).take(80).collect();
+        let name = draft_filename(5, &title);
+        assert!(name.len() <= 255, "name is {} bytes", name.len());
+        assert!(name.ends_with(".md"), "{name}");
+    }
+}

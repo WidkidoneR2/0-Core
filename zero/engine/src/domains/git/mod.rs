@@ -334,3 +334,93 @@ mod int380_payload_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod int393_tests {
+    use super::{log_cmd, risk, status};
+    use crate::domains::int378_support::scratch_ctx;
+    use crate::domains::int379_support as support;
+
+    fn empty_path() {
+        let dir = std::env::temp_dir().join(format!("int393-nopath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("PATH", &dir);
+    }
+
+    fn repo() {
+        std::env::set_var("PATH", "/usr/bin:/bin");
+        let dir = std::env::temp_dir().join(format!("int393-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "t@example.com"][..],
+            &["config", "user.name", "t"][..],
+            &["commit", "--allow-empty", "-q", "-m", "one"][..],
+        ] {
+            let st = std::process::Command::new("git")
+                .args(args)
+                .status()
+                .expect("git starts");
+            assert!(st.success(), "git {args:?}");
+        }
+    }
+
+    #[test]
+    fn int393_f0006_a_missing_git_is_named_not_clean() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int393_f0006_a_missing_git_is_named_not_clean",
+            );
+            assert!(text.contains("git could not run"), "{text}");
+            assert!(!text.contains("Not in a git repository"), "{text}");
+            assert!(!text.to_lowercase().contains("clean"), "{text}");
+            return;
+        }
+        empty_path();
+        let ctx = scratch_ctx(rusqlite::Connection::open_in_memory().unwrap());
+        status(&ctx).unwrap();
+    }
+
+    #[test]
+    fn int393_f0006_a_missing_git_is_named_for_risk_and_log() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int393_f0006_a_missing_git_is_named_for_risk_and_log",
+            );
+            assert!(text.contains("git could not run"), "{text}");
+            return;
+        }
+        empty_path();
+        let ctx = scratch_ctx(rusqlite::Connection::open_in_memory().unwrap());
+        risk(&ctx).unwrap();
+        log_cmd(&ctx, 5).unwrap();
+    }
+
+    #[test]
+    fn int393_f0006_a_real_repo_still_reports() {
+        if !support::in_child() {
+            let text = support::run_child(module_path!(), "int393_f0006_a_real_repo_still_reports");
+            assert!(text.contains("Branch:"), "{text}");
+            assert!(!text.contains("git could not run"), "{text}");
+            return;
+        }
+        repo();
+        let ctx = scratch_ctx(rusqlite::Connection::open_in_memory().unwrap());
+        status(&ctx).unwrap();
+    }
+
+    #[test]
+    fn int393_f0009_the_module_has_no_dead_code_allow() {
+        let src = include_str!("mod.rs");
+        assert!(
+            !src.lines()
+                .any(|line| line.starts_with("#![allow(dead_code)]")),
+            "git/mod.rs still allows dead_code"
+        );
+    }
+}
