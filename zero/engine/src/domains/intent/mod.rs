@@ -1067,7 +1067,7 @@ fn focus_file() -> PathBuf {
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-struct FocusState {
+pub(crate) struct FocusState {
     id: String,
     title: String,
     started: String,
@@ -1080,15 +1080,16 @@ pub(crate) enum FocusRead {
     Unreadable(String),
 }
 
-/// Today's read: a missing file and a file that does not parse are both absent.
+/// A missing file is absent. A file that cannot be read or parsed is unreadable.
 fn read_focus_at(path: &Path) -> FocusRead {
     let content = match fs::read_to_string(path) {
         Ok(c) => c,
-        Err(_) => return FocusRead::Absent,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return FocusRead::Absent,
+        Err(e) => return FocusRead::Unreadable(e.to_string()),
     };
-    match toml::from_str(&content) {
+    match toml::from_str::<FocusState>(&content) {
         Ok(state) => FocusRead::Set(state),
-        Err(_) => FocusRead::Absent,
+        Err(e) => FocusRead::Unreadable(e.to_string()),
     }
 }
 
@@ -1160,6 +1161,10 @@ pub fn focus(ctx: &AppContext, id: &str) -> CoreResult<()> {
         ],
     )?;
 
+    if let FocusRead::Unreadable(reason) = read_focus_at(&focus_file()) {
+        println!("  {} focus file unreadable: {reason}", "✗".bright_red());
+    }
+
     let intents = load_all(ctx);
     let intent = intents
         .iter()
@@ -1230,8 +1235,11 @@ pub fn focus_status(ctx: &AppContext) -> CoreResult<()> {
     ctx.capabilities
         .require("intent", &[Capability::FilesystemReadHome])?;
 
-    match read_focus() {
-        None => {
+    match read_focus_at(&focus_file()) {
+        FocusRead::Unreadable(reason) => {
+            println!("  {} focus file unreadable: {reason}", "✗".bright_red());
+        }
+        FocusRead::Absent => {
             println!("  {} No intent focused", "○".dimmed());
             println!(
                 "  {} Use {} to set focus",
@@ -1239,7 +1247,7 @@ pub fn focus_status(ctx: &AppContext) -> CoreResult<()> {
                 "core intent focus <id>".bright_cyan()
             );
         }
-        Some(state) => {
+        FocusRead::Set(state) => {
             println!("{}", "🎯 Current Focus".bold());
             println!("{}", "━".repeat(50).dimmed());
             println!("  {} {}", "ID:      ".dimmed(), state.id.bright_white());
