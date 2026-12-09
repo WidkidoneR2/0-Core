@@ -214,7 +214,9 @@ fn header_secret_at(input: &str, i: usize) -> Option<SecretSpan> {
     if j == i || j >= bytes.len() || bytes[j] != b':' {
         return None;
     }
-    if !name_has_secret_segment(&input[i..j]) {
+    let name = &input[i..j];
+    // An HTTP header name has a hyphen. A bare word such as key or token is not one.
+    if !name.contains('-') || !name_has_secret_segment(name) {
         return None;
     }
     let first_at = skip_ascii_ws(input, j + 1);
@@ -2011,6 +2013,35 @@ mod int393_tests {
 
     fn redacted(text: &str) -> String {
         redact_secrets(text).into_owned()
+    }
+
+    #[test]
+    fn int393_f0130_a_plain_word_with_a_colon_is_untouched() {
+        for line in [
+            "echo \"key: hello world\"",
+            "git commit -m \"fix: token: handling\"",
+            "echo \"Status: ok\"",
+            "echo \"auth: none\"",
+            "export ZZ=key:abc",
+        ] {
+            assert_eq!(redacted(line), line, "{line}");
+        }
+    }
+
+    #[test]
+    fn int393_f0130_the_three_headers_still_redact() {
+        assert_eq!(
+            redacted("curl -H 'X-Api-Key: abc123def456' https://example.com"),
+            "curl -H 'X-Api-Key: ***' https://example.com"
+        );
+        assert_eq!(
+            redacted("curl -H 'X-Auth-Token: zzz999'"),
+            "curl -H 'X-Auth-Token: ***'"
+        );
+        assert_eq!(
+            redacted("curl -H 'Proxy-Authorization: Bearer zzz999'"),
+            "curl -H 'Proxy-Authorization: Bearer ***'"
+        );
     }
 
     #[test]

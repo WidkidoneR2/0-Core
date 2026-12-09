@@ -3043,4 +3043,9 @@ mod int393_shown_tests {
     fn int393_f0130_the_echo_leaves_a_plain_value() {
         assert_eq!(shown_value("PATH", "/usr/bin"), "/usr/bin");
     }
+
+    #[test]
+    fn int393_f0130_the_echo_leaves_key_colon_value() {
+        assert_eq!(shown_value("ZZ", "key:abc"), "key:abc");
+    }
 }
