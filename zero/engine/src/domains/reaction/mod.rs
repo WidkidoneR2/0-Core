@@ -160,7 +160,7 @@ fn record_fired(ctx: &AppContext, rule_id: &str, message: &str, context: &str) -
 
 // ── Rule evaluators ───────────────────────────────────────────────────────────
 
-struct Reaction {
+pub(crate) struct Reaction {
     rule_id: String,
     message: String,
     context: String,
@@ -301,24 +301,9 @@ fn eval_intent_overflow(_ctx: &AppContext) -> Option<Reaction> {
     }
 }
 
-/// Stub: the rule cannot fire from a run history yet. J5 reads the doctor runs.
-pub(crate) fn forecast_declining_for(_runs: &[i64]) -> Option<Reaction> {
-    None
-}
-
-fn eval_forecast_declining(_ctx: &AppContext) -> Option<Reaction> {
-    // Read forecast from cache file
-    let cache = zero_core::paths::forecast_cache();
-    let text = std::fs::read_to_string(&cache).ok()?;
-    // Look for trend value
-    let trend: f64 = text
-        .lines()
-        .find(|l| l.contains("trend:"))?
-        .split(':')
-        .nth(1)?
-        .trim()
-        .parse()
-        .ok()?;
+/// Fires when the doctor run trend is below -1.5. The text is the rule's existing wording.
+pub(crate) fn forecast_declining_for(runs: &[i64]) -> Option<Reaction> {
+    let trend = crate::domains::doctor::run_trend(runs)?;
     if trend < -1.5 {
         Some(Reaction {
             rule_id: "forecast.declining".into(),
@@ -333,6 +318,20 @@ fn eval_forecast_declining(_ctx: &AppContext) -> Option<Reaction> {
     } else {
         None
     }
+}
+
+fn eval_forecast_declining(ctx: &AppContext) -> Option<Reaction> {
+    let mut stmt = ctx
+        .runtime
+        .db
+        .prepare(
+            "SELECT payload FROM events WHERE domain='doctor' AND action='run' ORDER BY id DESC LIMIT 10",
+        )
+        .ok()?;
+    let rows = stmt.query_map([], |r| r.get::<_, Option<String>>(0)).ok()?;
+    let payloads: Vec<Option<String>> = rows.filter_map(|r| r.ok()).collect();
+    let (runs, _) = crate::domains::doctor::run_healths(&payloads);
+    forecast_declining_for(&runs)
 }
 
 // ── Evaluate all rules ────────────────────────────────────────────────────────
