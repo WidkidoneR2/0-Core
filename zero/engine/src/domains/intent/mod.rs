@@ -1100,11 +1100,11 @@ fn read_focus() -> Option<FocusState> {
 }
 
 fn age_days(ts_text: &str, now: i64) -> Option<i64> {
-    let ts = ts_text.trim().parse::<i64>().unwrap_or(0);
+    let ts = ts_text.trim().parse::<i64>().ok()?;
     if ts > 0 {
         Some((now - ts) / 86400)
     } else {
-        Some(0)
+        None
     }
 }
 
@@ -4928,7 +4928,7 @@ pub fn health(ctx: &AppContext, stale_only: bool) -> CoreResult<()> {
             let total_gates = gate_count.total;
             let done_gates = gate_count.done;
             let gate_pct = (done_gates * 100).checked_div(total_gates).unwrap_or(0);
-            let days_since: i64 = {
+            let days_since = {
                 let out = std::process::Command::new("git")
                     .args(["-C", &dir, "log", "-1", "--format=%ct", "--", &name])
                     .output()
@@ -4937,16 +4937,23 @@ pub fn health(ctx: &AppContext, stale_only: bool) -> CoreResult<()> {
                     .as_ref()
                     .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                     .unwrap_or_default();
-                age_days(&ts_text, now).unwrap_or(0)
+                age_days(&ts_text, now)
             };
             let mut score = gate_pct as f64;
             let mut issues: Vec<String> = Vec::new();
-            if days_since > 14 {
-                score -= 20.0;
-                issues.push(format!("stalled {} days", days_since));
+            match days_since {
+                Some(days) if days > 14 => {
+                    score -= 20.0;
+                    issues.push(format!("stalled {} days", days));
+                }
+                None => {
+                    issues.push("age unknown (git gave no commit time)".to_string());
+                }
+                Some(_) => {}
             }
             score = score.clamp(0.0, 100.0);
-            if !stale_only || days_since > 14 {
+            let unknown = days_since.is_none();
+            if !stale_only || unknown || days_since.unwrap_or(0) > 14 {
                 intents.push((
                     id,
                     title,
