@@ -1109,26 +1109,23 @@ fn age_days(ts_text: &str, now: i64) -> Option<i64> {
 }
 
 fn velocity_lines(remaining: usize, done_counts: &[usize]) -> Vec<String> {
-    let gates_per_session: Vec<f64> = done_counts.iter().map(|done| *done as f64 / 2.0).collect();
-    let avg_gates_per_session = if gates_per_session.is_empty() {
-        3.0
+    let mut lines = if done_counts.is_empty() {
+        vec![
+            "not measured".to_string(),
+            "not measured (no per-session record)".to_string(),
+        ]
     } else {
-        gates_per_session.iter().sum::<f64>() / gates_per_session.len() as f64
+        let avg = done_counts.iter().sum::<usize>() as f64 / done_counts.len() as f64;
+        vec![
+            format!(
+                "{:.1} gates per finished intent (from {} recent intents)",
+                avg,
+                done_counts.len()
+            ),
+            "not measured".to_string(),
+        ]
     };
-    let sessions_needed = if avg_gates_per_session > 0.0 {
-        (remaining as f64 / avg_gates_per_session).ceil() as usize
-    } else {
-        remaining
-    };
-    let mut lines = vec![
-        format!(
-            "{:.1} gates/session (from {} recent intents)",
-            avg_gates_per_session,
-            gates_per_session.len()
-        ),
-        format!("~{} session(s)", sessions_needed),
-    ];
-    if sessions_needed == 0 {
+    if remaining == 0 {
         lines.push("All gates satisfied - ready to cicomplete!".to_string());
     }
     lines
