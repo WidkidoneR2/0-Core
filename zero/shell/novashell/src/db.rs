@@ -191,6 +191,97 @@ fn secret_at(input: &str, i: usize) -> Option<SecretSpan> {
         .or_else(|| env_assignment_at(input, i))
         .or_else(|| let_assignment_at(input, i))
         .or_else(|| url_userinfo_at(input, i))
+        .or_else(|| header_secret_at(input, i))
+        .or_else(|| token_prefix_at(input, i))
+}
+
+/// A header whose name has a secret segment, then a value. Bearer, Basic and Token
+/// stay, the same way authorization_at keeps a scheme word.
+fn header_secret_at(input: &str, i: usize) -> Option<SecretSpan> {
+    if !at_boundary(input, i, is_name_byte) {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    if i >= bytes.len() || !bytes[i].is_ascii_alphabetic() {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < bytes.len()
+        && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'_')
+    {
+        j += 1;
+    }
+    if j == i || j >= bytes.len() || bytes[j] != b':' {
+        return None;
+    }
+    if !name_has_secret_segment(&input[i..j]) {
+        return None;
+    }
+    let first_at = skip_ascii_ws(input, j + 1);
+    let first = read_value(input, first_at)?;
+    if bytes.get(first_at).copied() == Some(b'\'') || bytes.get(first_at).copied() == Some(b'"') {
+        return Some(first);
+    }
+    let scheme = &input[first.start..first.end];
+    let keeps_scheme = scheme.eq_ignore_ascii_case("bearer")
+        || scheme.eq_ignore_ascii_case("basic")
+        || scheme.eq_ignore_ascii_case("token");
+    if keeps_scheme {
+        let second_at = skip_ascii_ws(input, first.end);
+        if let Some(second) = read_value(input, second_at) {
+            return Some(second);
+        }
+    }
+    Some(first)
+}
+
+fn is_token_word_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'-' || c == b'_'
+}
+
+/// A whole word that starts with a known token prefix, 20 characters or more.
+/// AKIA is the same rule: 16 capitals or digits after the four letters.
+fn token_prefix_at(input: &str, i: usize) -> Option<SecretSpan> {
+    if !at_boundary(input, i, is_token_word_byte) {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    if i >= bytes.len() {
+        return None;
+    }
+    let mut end = i;
+    while end < bytes.len() && is_token_word_byte(bytes[end]) {
+        end += 1;
+    }
+    if end - i < 20 {
+        return None;
+    }
+    let word = &input[i..end];
+    const PREFIXES: &[&str] = &[
+        "github_pat_",
+        "sk_live_",
+        "sk-live-",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "ghu_",
+    ];
+    if PREFIXES.iter().any(|prefix| word.starts_with(prefix)) {
+        return Some(SecretSpan { start: i, end });
+    }
+    if let Some(rest) = word.strip_prefix("AKIA") {
+        if rest.len() >= 16
+            && rest
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        {
+            return Some(SecretSpan { start: i, end });
+        }
+    }
+    None
 }
 
 /// Finding 9: `let NAME = value` is nsh's spaced assignment, which env_assignment_at cannot see
@@ -440,6 +531,9 @@ fn utf8_len_at(input: &str, i: usize) -> usize {
 /// value is what the repair changed, so a person can read it afterwards.
 pub(crate) const RECORDED_ROWS_REPAIR_KEY: &str = "recorded_rows_repair_v1";
 
+/// The second repair: the same columns, for the header and token-prefix shapes.
+pub(crate) const RECORDED_ROWS_REPAIR_V2: &str = "recorded_rows_repair_v2";
+
 /// The audit table's update guard, recreated byte for byte after the repair lifts it.
 const AUDIT_NO_UPDATE_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS trg_audit_no_update
             BEFORE UPDATE ON shell_history_audit
@@ -492,7 +586,11 @@ impl RepairCounts {
 /// A cheap SQL pre-filter for text that could hold a shape redact_secrets knows. Rows it lets
 /// through are then judged by redact_secrets itself; a row it skips holds none of the shapes.
 const MAY_HOLD_SECRET: &str = "(COL LIKE '%=%' OR COL LIKE '%--%' OR COL LIKE '%://%@%' \
-     OR COL LIKE '%authorization%' OR COL LIKE '%let %')";
+     OR COL LIKE '%authorization%' OR COL LIKE '%let %' OR COL LIKE '%:%' \
+     OR COL LIKE '%ghp_%' OR COL LIKE '%gho_%' OR COL LIKE '%ghs_%' OR COL LIKE '%ghu_%' \
+     OR COL LIKE '%github_pat_%' OR COL LIKE '%glpat-%' OR COL LIKE '%xoxb-%' \
+     OR COL LIKE '%xoxp-%' OR COL LIKE '%sk_live_%' OR COL LIKE '%sk-live-%' \
+     OR COL LIKE '%AKIA%')";
 
 fn may_hold_secret(col: &str) -> String {
     MAY_HOLD_SECRET.replace("COL", col)
@@ -610,11 +708,39 @@ pub(crate) fn repair_recorded_rows(conn: &Connection) -> rusqlite::Result<Option
     Ok(Some(counts))
 }
 
-/// Stub: the v2 repair does not run yet. J2 redacts the new shapes.
-pub(crate) fn repair_recorded_rows_v2(
-    _conn: &Connection,
-) -> rusqlite::Result<Option<RepairCounts>> {
-    Ok(None)
+/// The header and token-prefix shapes, applied once to rows v1 already covered.
+/// The audit update guard is dropped and recreated in the same transaction.
+/// Audit rows are redacted, never deleted. None once the key is set.
+pub(crate) fn repair_recorded_rows_v2(conn: &Connection) -> rusqlite::Result<Option<RepairCounts>> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let done: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM shell_state WHERE key = ?1",
+        [RECORDED_ROWS_REPAIR_V2],
+        |r| r.get(0),
+    )?;
+    if done > 0 {
+        return Ok(None);
+    }
+    let mut counts = RepairCounts {
+        history_redacted: redact_column(&tx, "shell_history", "command", "")?,
+        ..RepairCounts::default()
+    };
+    tx.execute_batch("DROP TRIGGER IF EXISTS trg_audit_no_update;")?;
+    counts.audit_redacted = redact_column(&tx, "shell_history_audit", "command", "")?;
+    tx.execute_batch(AUDIT_NO_UPDATE_TRIGGER)?;
+    counts.executions_redacted = redact_column(&tx, "command_execution", "typed_text", "")?
+        + redact_column(&tx, "command_execution", "executed_text", "")?;
+    counts.state_redacted = redact_column(&tx, "shell_state", "value", "")?;
+    counts.snapshots_redacted = redact_column(&tx, "command_snapshots", "command", "")?;
+    if table_exists(&tx, "nsh_sessions")? {
+        counts.sessions_redacted = redact_sessions(&tx)?;
+    }
+    tx.execute(
+        "INSERT INTO shell_state (key, value) VALUES (?1, ?2)",
+        rusqlite::params![RECORDED_ROWS_REPAIR_V2, counts.summary()],
+    )?;
+    tx.commit()?;
+    Ok(Some(counts))
 }
 
 /// Finding 9: nsh_sessions keeps a JSON list of recent commands and a JSON map of env values.
@@ -874,6 +1000,14 @@ impl StateDb {
                 level: crate::observe::Level::Debug,
                 target: crate::observe::Target::Boot,
                 message: "recorded rows repair not applied",
+                fields: &[("error", e.to_string())],
+            });
+        }
+        if let Err(e) = repair_recorded_rows_v2(&conn) {
+            crate::observe::emit(crate::observe::Event {
+                level: crate::observe::Level::Debug,
+                target: crate::observe::Target::Boot,
+                message: "recorded rows repair v2 not applied",
                 fields: &[("error", e.to_string())],
             });
         }
@@ -1905,7 +2039,7 @@ mod int393_tests {
             "glpat-0123456789abcd",
             "xoxb-0123456789abcde",
             "sk_live_0123456789ab",
-            "AKIA0123456789ABCD",
+            "AKIA0123456789ABCDEF",
         ] {
             assert!(token.len() >= 20, "{token} {}", token.len());
             assert_eq!(redacted(&format!("x={token} y")), "x=*** y", "{token}");
@@ -1919,6 +2053,13 @@ mod int393_tests {
         db.conn
             .execute(
                 "INSERT OR REPLACE INTO shell_state (key, value) VALUES ('recorded_rows_repair_v1', '1')",
+                [],
+            )
+            .unwrap();
+        // open already ran v2 on the empty database. These rows are the ones it did not see.
+        db.conn
+            .execute(
+                "DELETE FROM shell_state WHERE key = 'recorded_rows_repair_v2'",
                 [],
             )
             .unwrap();
