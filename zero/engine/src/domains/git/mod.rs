@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::app::context::AppContext;
 use crate::capabilities::Capability;
 use crate::errors::CoreResult;
@@ -19,21 +18,6 @@ fn git(args: &[&str]) -> Result<String, String> {
         } else {
             err
         })
-    }
-}
-
-fn git_err(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .args(args)
-        .output()
-        .map_err(|e| format!("git could not run: {e}"))?;
-    let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if output.status.success() {
-        Ok(err)
-    } else if err.is_empty() {
-        Err(format!("git exited {}", output.status))
-    } else {
-        Err(err)
     }
 }
 
