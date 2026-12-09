@@ -2819,11 +2819,7 @@ fn draft_filename(intent_id: u32, title: &str) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    format!(
-        "{:03}-{}.md",
-        intent_id,
-        crate::domains::clip(&slug, 60)
-    )
+    format!("{:03}-{}.md", intent_id, crate::domains::clip(&slug, 60))
 }
 
 /// One past the highest intent number on the shelf, from the intent domain's reader.

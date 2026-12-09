@@ -170,7 +170,7 @@ d is its own door. Run d separately.
   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   ✅ Passed:  28   ⚠️  Warnings: 0   ❌ Failed: 0   📊 Health: 100% (28 of 28 determinable)
   🔍 Integrity: 100%
-➡️   Forecast  24h: 100%  7d: 100%  trend: stable  (last 10 runs: newest 3 vs the 7 before)
+➡️   Forecast  short: 100%  long: 100%  trend: stable  (a projection from the run trend, not a time span; last 10 runs: newest 3 vs the 7 before)
   💚  Stable — no concerns
 ```
 

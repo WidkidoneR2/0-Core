@@ -8662,7 +8662,10 @@ mod int393_tests {
         let joined = lines.join("\n");
         assert!(joined.contains("not measured"), "{joined}");
         assert!(lines.iter().all(|l| !l.contains("3.0")), "{joined}");
-        assert!(lines.iter().all(|l| !l.contains("gates/session")), "{joined}");
+        assert!(
+            lines.iter().all(|l| !l.contains("gates/session")),
+            "{joined}"
+        );
         assert!(lines.iter().all(|l| !l.contains("session(s)")), "{joined}");
     }
 
@@ -8761,23 +8764,29 @@ mod int393_tests {
 
     #[test]
     fn int393_f0004_an_unparsable_focus_file_is_unreadable() {
-        let path = std::env::temp_dir().join(format!("int393-bad-focus-{}.toml", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("int393-bad-focus-{}.toml", std::process::id()));
         std::fs::write(&path, "not = [toml").unwrap();
         let got = super::read_focus_at(&path);
         let _ = std::fs::remove_file(&path);
-        assert!(matches!(got, FocusRead::Unreadable(_)), "expected Unreadable");
+        assert!(
+            matches!(got, FocusRead::Unreadable(_)),
+            "expected Unreadable"
+        );
     }
 
     #[test]
     fn int393_f0004_a_missing_file_is_absent() {
-        let path = std::env::temp_dir().join(format!("int393-no-focus-{}.toml", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("int393-no-focus-{}.toml", std::process::id()));
         let _ = std::fs::remove_file(&path);
         assert!(matches!(super::read_focus_at(&path), FocusRead::Absent));
     }
 
     #[test]
     fn int393_f0004_a_good_file_is_set() {
-        let path = std::env::temp_dir().join(format!("int393-good-focus-{}.toml", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("int393-good-focus-{}.toml", std::process::id()));
         std::fs::write(
             &path,
             "id = \"1\"\ntitle = \"t\"\nstarted = \"s\"\nworkflow = \"w\"\n",
