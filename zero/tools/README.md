@@ -10,7 +10,7 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`core`](../engine/) | 5.11.0 | The single Rust engine at the heart of Project 0 -- health, intent ledger, integrity, prediction, and Friday the reasoning layer, in one binary. |
+| [`core`](../engine/) | 5.12.0 | The single Rust engine at the heart of Project 0 -- health, intent ledger, integrity, prediction, and Friday the reasoning layer, in one binary. |
 | [`zero-daemon`](./zero-daemon/) | 5.0.2 | Background daemon for Project 0 operations |
 
 ## Development
@@ -18,13 +18,13 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 | Tool | Version | Description |
 |------|---------|-------------|
 | [`db-browse`](./db-browse/) | 2.2.0 | - |
-| [`nsh-test`](../shell/nsh-test/) | 2.4.2 | the NovaShell behaviour suite |
+| [`nsh-test`](../shell/nsh-test/) | 2.4.3 | the NovaShell behaviour suite |
 | [`ship`](./ship/) | 1.0.3 | Build the workspace and place binaries where PATH can see them |
 | [`teach`](./teach/) | 4.0.2 | Live system narrator — adapts to newcomer or expert |
 | [`zero-deadwood`](./zero-deadwood/) | 1.1.1 | - |
 | [`zero-gate`](./zero-gate/) | 0.3.0 | - |
 | [`zero-git`](./zero-git/) | 5.3.1 | Git governance for Project 0 -- guarded commits, health-aware verification, and intent-commit genealogy. |
-| [`zero-sandbox`](./zero-sandbox/) | 3.1.0 | Project 0's process boundary -- a policy engine with namespace isolation, so nothing runs unconfined without explicit authorization. |
+| [`zero-sandbox`](./zero-sandbox/) | 3.2.0 | Project 0's process boundary -- a policy engine with namespace isolation, so nothing runs unconfined without explicit authorization. |
 
 ## Documentation
 
@@ -51,7 +51,7 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`novashell`](../shell/novashell/) | 6.4.1 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
+| [`novashell`](../shell/novashell/) | 6.4.2 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
 
 ---
 

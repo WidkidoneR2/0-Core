@@ -5,7 +5,7 @@
 
 [[tool]]
 name = "core"
-version = "5.11.0"
+version = "5.12.0"
 category = "core"
 description = "Main engine — 15 domains, capability model"
 expected_usage = "high"
@@ -42,7 +42,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "zero-sandbox"
-version = "3.1.0"
+version = "3.2.0"
 category = "development"
 description = "Safe execution sandbox with session history"
 expected_usage = "medium"
@@ -51,7 +51,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh"
-version = "6.4.1"
+version = "6.4.2"
 category = "shell"
 description = "NovaShell -- the structured shell of Project 0. Package: novashell."
 expected_usage = "high"
@@ -285,7 +285,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "zero-doctor"
-version = "1.1.2"
+version = "1.2.0"
 category = "core"
 description = "The doctor engine library -- definition format, states, tiers, probe registry, validation; shared by core doctor and nsh doctor (lib, not a binary)"
 expected_usage = "medium"
@@ -322,7 +322,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh-test"
-version = "2.4.2"
+version = "2.4.3"
 category = "development"
 description = "the NovaShell behaviour suite"
 expected_usage = "medium"
