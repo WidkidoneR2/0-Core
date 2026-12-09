@@ -2803,7 +2803,7 @@ fn draft_intent_text(
     vocab_count: i64,
 ) -> String {
     format!(
-        "---\nid: {intent_id:04}\ntitle: \"{title}\"\nstatus: planned\ndate: {date}\ntags: [{tags}]\nauthor: friday\n---\n{rationale}\n{proposal}\nFriday observed this need from:\n- {pattern_count} patterns in friday_patterns\n- {obs_count} observations in friday_observations\n- Vocabulary: {vocab_count} named abstractions\nReviewed and approved by Christian\nImplementation complete\nFriday's proposal validated by outcome\n"
+        "---\nid: {intent_id:03}\ntitle: \"{title}\"\nstatus: planned\ndate: {date}\ntags: [{tags}]\nauthor: friday\n---\n{rationale}\n{proposal}\nFriday observed this need from:\n- {pattern_count} patterns in friday_patterns\n- {obs_count} observations in friday_observations\n- Vocabulary: {vocab_count} named abstractions\n## Success Criteria\n- [ ] Reviewed and approved by Christian\n- [ ] Implementation complete\n- [ ] Friday's proposal validated by outcome\n"
     )
 }
 
@@ -2819,7 +2819,11 @@ fn draft_filename(intent_id: u32, title: &str) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    format!("{}-{}.md", intent_id, crate::domains::clip(&slug, 60))
+    format!(
+        "{:03}-{}.md",
+        intent_id,
+        crate::domains::clip(&slug, 60)
+    )
 }
 
 /// One past the highest intent number on the shelf, from the intent domain's reader.
@@ -2863,6 +2867,23 @@ mod int393_tests {
         )
         .unwrap();
         println!("next={}", next_draft_number(&base));
+    }
+
+    #[test]
+    fn int393_f0174_the_draft_id_has_three_digits() {
+        let wide = draft_intent_text(412, "2026-12-08", "t", "a", "r", "p", 1, 2, 3);
+        assert!(wide.lines().any(|line| line == "id: 412"), "{wide}");
+        let narrow = draft_intent_text(41, "2026-12-08", "t", "a", "r", "p", 1, 2, 3);
+        assert!(narrow.lines().any(|line| line == "id: 041"), "{narrow}");
+        assert!(draft_filename(41, "t").starts_with("041-"));
+    }
+
+    #[test]
+    fn int393_f0174_the_draft_keeps_three_open_gates() {
+        let text = draft_intent_text(5, "2026-12-08", "t", "a", "r", "p", 1, 2, 3);
+        let got = crate::domains::intent::gates::count(&text);
+        assert_eq!(got.total, 3, "{text}");
+        assert_eq!(got.done, 0, "{text}");
     }
 
     #[test]
