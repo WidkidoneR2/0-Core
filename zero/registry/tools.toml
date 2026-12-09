@@ -5,7 +5,7 @@
 
 [[tool]]
 name = "core"
-version = "5.12.0"
+version = "5.13.0"
 category = "core"
 description = "Main engine — 15 domains, capability model"
 expected_usage = "high"
@@ -51,7 +51,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh"
-version = "6.4.2"
+version = "6.5.0"
 category = "shell"
 description = "NovaShell -- the structured shell of Project 0. Package: novashell."
 expected_usage = "high"
@@ -322,7 +322,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh-test"
-version = "2.4.3"
+version = "2.4.4"
 category = "development"
 description = "the NovaShell behaviour suite"
 expected_usage = "medium"
