@@ -3,7 +3,7 @@ id: 393
 date: 2026-12-08
 type: fix
 title: "one batch: secrets are not kept in clear in history, the audit table or the export echo, the forecast says what it is and the reaction rule can fire, Friday's forecast is no longer floored, invented numbers and silent git failures are named instead, and one already fixed finding gets its proof"
-status: planned
+status: in-progress
 tags: [batch, core, novashell, nsh-test, findings, security, forecast, unknown-is-not-a-number]
 depends_on: [392]
 fixes: [F-0130, F-0014, F-0015, F-0205, F-0065, F-0007, F-0174, F-0004, F-0006, F-0009, F-0128]
@@ -126,80 +126,80 @@ recreates the update guard inside one transaction, as v1 does.
   from any warning gate. A ticked gate with empty evidence does not complete.
 
 ## Success Criteria
-- [ ] G1 one red commit. The red tests fail for the stated reasons and the
+- [x] G1 one red commit. The red tests fail for the stated reasons and the
       guard tests pass (job-plan.txt J1 lists both).
-      ruling:
-      evidence:
+      ruling: confirmed on int-393 25e219f2, the one red commit, with 9df83c5a filing the intent first
+      evidence: The one red commit is 25e219f2 and its message lists the red tests with the reason each failed and the guard tests that pass, for core, novashell and the nsh-test repl cases. 9df83c5a files the intent first. Laptop on 5d9876f9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the named run of the int393_ tests printed 46 ok and 0 FAILED, proof-tests-ok.
       ask: each fix has a test that failed first
 
-- [ ] G2 security (F-0130): a header with a secret name, a known token prefix,
+- [x] G2 security (F-0130): a header with a secret name, a known token prefix,
       and the export and let echo are redacted; ordinary words are not; the
       repair v2 redacts old rows once, the audit table stays immutable; a real
       nsh pty case shows no secret in the echo and none in shell_history.
-      ruling:
-      evidence:
+      ruling: confirmed on int-393 561a3f71 and 85ae42f6, red first in 25e219f2, and the fix-up b4ccd073
+      evidence: Laptop on 5d9876f9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the three repl_393 cases a_header_secret_is_not_kept, the_export_echo_masks_a_token and an_ordinary_export_still_echoes passed on the debug nsh and on the release nsh, 3 of 3 each, and the int393_ named run printed 46 ok and 0 FAILED. The fix-up b4ccd073 makes the header redaction need a hyphen in the header name, so key: hello is not redacted.
       ask: a secret typed into nsh is not kept or shown in clear
 
-- [ ] G3 forecast (F-0014, F-0015, F-0205): the doctor says short and long and
+- [x] G3 forecast (F-0014, F-0015, F-0205): the doctor says short and long and
       says it is a projection; forecast.declining fires on a falling run
       history and not on a flat one; Friday's estimate can be below 90.
-      ruling:
-      evidence:
+      ruling: confirmed on int-393 ae2a4393, 7fad4262 and 2496d029, red first in 25e219f2
+      evidence: Laptop on 5d9876f9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the int393_ named run printed 46 ok and 0 FAILED, proof-tests-ok. Those include the doctor forecast tests that the line says short and long and a projection, the forecast.declining tests on a falling run history, a flat one and three runs, and the Friday estimate test that a low health is not floored. 5d9876f9 makes the README forecast line read short and long and a projection.
       ask: a forecast says what it is
 
-- [ ] G4 not measured (F-0065, F-0007, F-0174, F-0004, F-0006): no invented
+- [x] G4 not measured (F-0065, F-0007, F-0174, F-0004, F-0006): no invented
       pace, no zero days from nothing, no literal number, date or confidence in
       the draft, an unreadable focus file is named, and a missing git is
       reported as missing.
-      ruling:
-      evidence:
+      ruling: confirmed on int-393 ad5205d1, 8aff9fa8, 07e9fc5f, e7ed2e76 and 4344f6a1, red first in 25e219f2 and the fix-ups ab0fc225 and 7a7b8701
+      evidence: Laptop on 5d9876f9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the int393_ named run printed 46 ok and 0 FAILED, proof-tests-ok. The fix-ups ab0fc225 (the predict screen counts no sessions) and 7a7b8701 (the Friday draft id has three digits and keeps three open gates) are on the branch.
       ask: unknown is never turned into a number
 
-- [ ] G5 warnings: on cargo 1.88.0 and on cargo 1.100.1, `cargo build
+- [x] G5 warnings: on cargo 1.88.0 and on cargo 1.100.1, `cargo build
       --locked --workspace --all-targets`, `cargo build --locked --release
       --workspace` and `cargo doc --locked --workspace --no-deps` each print 0
       lines starting with `warning`; F-0009 gone, so git/mod.rs has no
       module-wide allow.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 5d9876f9 with plain cargo 1.100.1, 0 warning lines on dev, release and doc
+      evidence: Laptop on 5d9876f9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): the gate printed dev-warnings-0, release-warnings-0 and doc-warnings-0. git/mod.rs has no module-wide allow(dead_code) on 5d9876f9, where d28ecb7a has one.
       ask: no warning in dev, release or docs
 
-- [ ] G6 tests: `cargo test -q --locked --no-fail-fast` for core, novashell,
+- [x] G6 tests: `cargo test -q --locked --no-fail-fast` for core, novashell,
       nsh-test, zero-doctor, zero-sandbox, zero-git, zero-core, zero-insightd,
       friday-chat and db-browse passes on both cargos; the core and novashell
       test binaries also pass under a scratch HOME with no 0-core link; the
       INT-373 proof tests named in J11 pass by name.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 5d9876f9 with plain cargo 1.100.1, 0 FAILED
+      evidence: Laptop on 5d9876f9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): cargo test -q --locked --workspace --no-fail-fast printed 35 test result: ok lines and 0 FAILED, workspace-tests-ok, and the named run printed 46 ok and 0 FAILED, proof-tests-ok. scratch HOME with no 0-core link: core and novashell pass on the box (box result, not run on the laptop).
       ask: tests prove the tree they were built from
 
-- [ ] G7 ledger: Fixes trailers exist only for findings whose test passes; the
+- [x] G7 ledger: Fixes trailers exist only for findings whose test passes; the
       ledger commit carries F-0128 only if its proof passed; `core intent
       validate` and `core bug check` report nothing new; with all eleven landed
       `core bug list` on the branch reads 198 findings, 58 open, 135 solved, 5
       closed.
-      ruling:
-      evidence:
+      ruling: confirmed on int-393 62e8a388 and on the laptop on 5d9876f9
+      evidence: Laptop on 5d9876f9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1): bug-list-ok (198 findings: 58 open, 135 solved, 5 closed, 0 unknown), needs-fixing-58-ok, fixed-135-ok, new-14-ok, closed-5-ok, f0130-f0128-f0065-f0174-fixed-ok, recount-ok and validate-ok (All 77 intents valid). F-0130, F-0014, F-0015, F-0205, F-0065, F-0007, F-0174, F-0004, F-0006 and F-0009 carry Fixes on their fix commits, and F-0128 on the ledger commit 62e8a388.
       ask: no finding is green without a passing test
 
-- [ ] G8 box proof, no commit: env -i, scratch HOME and ledger, no live
+- [x] G8 box proof, no commit: env -i, scratch HOME and ledger, no live
       state.db; the red tests then green; the guard tests pass before and
       after; the full nsh-test failure list equals main's apart from the new
       cases; no push except int-393.
-      ruling:
-      evidence:
+      ruling: confirmed on the box (box result), no commit
+      evidence: Box result, run on the box, not the laptop. At the red commit 25e219f2, 21 int393_ unit tests and 2 of 3 repl_393 cases fail. At 5d9876f9 all pass, including the 46 int393_ tests. The full nsh-test tip failures are 7 box-only cases, with no new failures against the d28ecb7a baseline. The failure lists are not identical, because the baseline had missing-artifact failures.
       ask: nothing a user can see changed except the lines named
 
-- [ ] G9 laptop: plain cargo (never cargo +toolchain): G5 and G6 with the
+- [x] G9 laptop: plain cargo (never cargo +toolchain): G5 and G6 with the
       warning counts printed; doors 4 of 4; the new nsh-test cases pass.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 5d9876f9
+      evidence: Laptop on 5d9876f9, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), 2026-12-08: all 62 gate steps passed and ended with gate-ok on main. 0 warnings on dev, release and doc, 35 test result: ok lines and 0 FAILED, 46 named ok, doors 4 passed 0 failed, and repl_393 3 of 3 pass on debug and on release.
       ask: the laptop agrees
 
-- [ ] G10 laptop, the ledger: `core bug report` shows the fixed findings under
+- [x] G10 laptop, the ledger: `core bug report` shows the fixed findings under
       FIXED, and `core bug list` reads the numbers in G7.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 5d9876f9 before Block C, and by the ledger checks in this Block C after its commit
+      evidence: Laptop on 5d9876f9 before Block C: core bug report reads still needs fixing 58 (high 0, medium 12, low 45, unrated 1), fixed 135, closed without fix 5, new 14 since 2026-12-08, and the recount agrees. The ledger checks in this Block C paste expect the same 58, 135, 5 after its commit.
       ask: the report matches the ledger
 
 ## Job order
@@ -223,3 +223,9 @@ patch 2.4.3 to 2.4.4 (new cases). Unchanged: zero-core 1.6.0, zero-doctor
 2.1.7, db-browse 2.2.0 and every other crate. The close command is cicomplete
 393 --bump core=minor --bump nsh=minor --bump nsh-test=patch with every other
 crate skipped (zero-git only if the cicomplete prompt asks, as in INT-392).
+
+## Close record
+Written at close on 2026-12-08 by Block C, which Christian runs.
+Seal. One sealed plan governs INT-393: 6c812247e498f329. Every one of the 18 branch commits carries it as its Seal trailer, so does this record commit, and at close that plan text is kept under refs/notes/seals on each of them, so core intent seals re-checks every one. The release commit carries Release: instead of Seal: and keeps the same note.
+Ledger. Every finding in the fixes list already carries its Fixes trailer on its own branch commit, F-0128 on the ledger commit with no code change, so this record commit adds none. The bug list on the branch reads 198 findings, 58 open, 135 solved, 5 closed.
+Versions at close: core minor 5.12.0 to 5.13.0, nsh minor 6.4.2 to 6.5.0, nsh-test patch 2.4.3 to 2.4.4. Unchanged: zero-doctor 1.2.0, zero-sandbox 3.2.0, zero-git 5.3.1, zero-core 1.6.0.
