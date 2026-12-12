@@ -235,18 +235,24 @@ fn under(path: &str, dir: &str) -> bool {
     path == dir || path.starts_with(&format!("{dir}/"))
 }
 
+/// Stub: inherited git variables stay on the command. J2 removes them.
+pub(crate) fn scrub_git_env(_cmd: &mut std::process::Command) {}
+
+fn git_log_command(repo: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(repo).args([
+        "-c",
+        "color.ui=false",
+        "--no-pager",
+        "log",
+        "--name-only",
+        "--pretty=format:%x1e%ct%n%s%n%b%n%x1f",
+    ]);
+    cmd
+}
+
 fn read_commits(repo: &Path) -> Result<Vec<Commit>, String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "-c",
-            "color.ui=false",
-            "--no-pager",
-            "log",
-            "--name-only",
-            "--pretty=format:%x1e%ct%n%s%n%b%n%x1f",
-        ])
+    let out = git_log_command(repo)
         .output()
         .map_err(|e| format!("git log could not run: {e}"))?;
     if !out.status.success() {
@@ -530,7 +536,9 @@ mod int316 {
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
+        let mut cmd = std::process::Command::new("git");
+        super::scrub_git_env(&mut cmd);
+        let status = cmd
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "test")
@@ -744,5 +752,124 @@ mod int316 {
             !line.is_empty() && !line.contains('✦'),
             "a tool with no crate and no intent commits must not spark (no registry mtime, no binary date); got {line:?} in {text:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod int394_tests {
+    use super::{git_log_command, render_map, scrub_git_env};
+    use crate::domains::int379_support as support;
+    use std::ffi::OsString;
+
+    fn removed(cmd: &std::process::Command, name: &str) -> bool {
+        cmd.get_envs().any(|(key, val)| key == OsString::from(name) && val.is_none())
+    }
+
+    #[test]
+    fn int394_f0206_the_map_read_clears_inherited_git_variables() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int394_f0206_the_map_read_clears_inherited_git_variables",
+            );
+            assert!(text.contains("every git variable was removed"), "{text}");
+            return;
+        }
+        let names = [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR",
+            "GIT_NAMESPACE",
+            "GIT_PREFIX",
+        ];
+        for name in names {
+            std::env::set_var(name, "/nonexistent");
+            let cmd = git_log_command(std::path::Path::new("/tmp"));
+            assert!(removed(&cmd, name), "{name} was not removed");
+            std::env::remove_var(name);
+        }
+        println!("every git variable was removed");
+    }
+
+    #[test]
+    fn int394_f0206_scrub_removes_every_inherited_git_variable() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int394_f0206_scrub_removes_every_inherited_git_variable",
+            );
+            assert!(text.contains("scrubbed"), "{text}");
+            return;
+        }
+        std::env::set_var("GIT_DIR", "/nonexistent");
+        std::env::set_var("GIT_FOO", "1");
+        std::env::set_var("PATH", "/usr/bin:/bin");
+        let mut cmd = std::process::Command::new("git");
+        scrub_git_env(&mut cmd);
+        assert!(removed(&cmd, "GIT_DIR"), "GIT_DIR was not removed");
+        assert!(removed(&cmd, "GIT_FOO"), "GIT_FOO was not removed");
+        assert!(!removed(&cmd, "PATH"), "PATH was removed");
+        println!("scrubbed");
+    }
+
+    #[test]
+    fn int394_f0206_render_map_ignores_a_git_dir_from_the_caller() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int394_f0206_render_map_ignores_a_git_dir_from_the_caller",
+            );
+            assert!(text.contains("no spark"), "{text}");
+            return;
+        }
+        std::env::set_var("PATH", "/usr/bin:/bin");
+        let decoy = std::env::temp_dir().join(format!("int394-decoy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&decoy);
+        std::fs::create_dir_all(decoy.join("bin")).unwrap();
+        std::fs::write(decoy.join("bin/cargo-cache"), "bin\n").unwrap();
+        let git = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&decoy)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .status()
+                .unwrap();
+            assert!(st.success(), "{args:?}");
+        };
+        git(&["init"]);
+        git(&["add", "."]);
+        git(&["commit", "-m", "registry: cargo-cache has no crate"]);
+        let target = std::env::temp_dir().join(format!("int394-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::create_dir_all(target.join("registry")).unwrap();
+        std::fs::write(
+            target.join("registry/tools.toml"),
+            "[[tool]]\nname = \"cargo-cache\"\n",
+        )
+        .unwrap();
+        std::env::set_var("GIT_DIR", decoy.join(".git"));
+        let text = render_map(&target);
+        let line = text.lines().find(|l| l.contains("cargo-cache")).unwrap_or("");
+        println!("line={line:?} map={text:?}");
+        assert!(!line.is_empty() && !line.contains('\u{2726}'), "spark on {line:?}");
+        println!("no spark");
+        let _ = std::fs::remove_dir_all(&decoy);
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn int394_f0206_a_failed_git_log_is_printed() {
+        let dir = std::env::temp_dir().join(format!("int394-norepo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = render_map(&dir);
+        assert!(text.contains("git log"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -11295,6 +11295,16 @@ fn observe_patterns(db: &StateDb) -> CommandResult {
     }
 }
 
+/// Failures in the window. Today this is the shell_history failure_log query.
+fn recent_failure_count(conn: &rusqlite::Connection, since: i64) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM shell_history WHERE command LIKE 'failure_log_%' AND timestamp > ?1",
+        [since],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
 fn observe_causality(db: &StateDb) -> CommandResult {
     let mut output = String::new();
     output.push_str("\n  Causality Analysis\n");
@@ -11347,16 +11357,14 @@ fn observe_causality(db: &StateDb) -> CommandResult {
         output.push_str("  → Commit frequency stable\n\n");
     }
 
-    // Failure causality
-    let recent_failures: i64 = db.conn.query_row(
-        "SELECT COUNT(*) FROM shell_history WHERE command LIKE 'failure_log_%' AND timestamp > ?1",
-        rusqlite::params![
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64).unwrap_or(0) - 3600
-        ],
-        |r| r.get(0)
-    ).unwrap_or(0);
+    // Failure causality. The window is one hour of unix seconds, the same unit
+    // shell_history.timestamp and command_execution.started_at use.
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+        - 3600;
+    let recent_failures = recent_failure_count(&db.conn, since);
 
     if recent_failures >= 3 {
         output.push_str(&format!("  → {} failures in last hour\n", recent_failures));
@@ -18086,5 +18094,67 @@ mod int391_checkpoint_tests {
         assert!(text.contains("80%") && text.contains("90%"), "{text}");
         assert!(text.contains("2 checks") || text.contains("(2"), "{text}");
         assert!(!text.contains("95"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod int394_tests {
+    use super::recent_failure_count;
+
+    fn db() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS command_execution (
+                session_id      TEXT    NOT NULL,
+                execution_id    INTEGER NOT NULL,
+                typed_text      TEXT    NOT NULL,
+                executed_text   TEXT,
+                execution_state TEXT    NOT NULL,
+                exit_code       INTEGER,
+                duration_ms     INTEGER,
+                started_at      INTEGER NOT NULL,
+                finished_at     INTEGER,
+                cwd             TEXT,
+                intent_id       TEXT,
+                PRIMARY KEY (session_id, execution_id)
+            );",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn row(conn: &rusqlite::Connection, id: i64, exit_code: Option<i64>, started: i64) {
+        conn.execute(
+            "INSERT INTO command_execution (session_id, execution_id, typed_text, execution_state, exit_code, started_at) VALUES ('s', ?1, 'cmd', 'done', ?2, ?3)",
+            rusqlite::params![id, exit_code, started],
+        )
+        .unwrap();
+    }
+
+    fn now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    }
+
+    #[test]
+    fn int394_f0139_failures_are_counted_from_command_execution() {
+        let conn = db();
+        let t = now();
+        row(&conn, 1, Some(1), t - 10);
+        row(&conn, 2, Some(1), t - 20);
+        row(&conn, 3, Some(1), t - 30);
+        row(&conn, 4, Some(0), t - 40);
+        row(&conn, 5, None, t - 50);
+        assert_eq!(recent_failure_count(&conn, t - 3600), 3);
+    }
+
+    #[test]
+    fn int394_f0139_an_old_failure_is_not_counted() {
+        let conn = db();
+        let t = now();
+        row(&conn, 1, Some(1), t - 7200);
+        assert_eq!(recent_failure_count(&conn, t - 3600), 0);
     }
 }

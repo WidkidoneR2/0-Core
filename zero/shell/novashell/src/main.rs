@@ -3792,12 +3792,13 @@ fn repl_main() -> Result<()> {
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
             let session = std::env::var("NSH_SESSION_ID").unwrap_or_else(|_| "unknown".to_string());
-            let _ = engine.db().conn.execute(
-                "INSERT INTO term_commands (session_id, working_dir, exit_code, duration_ms, command) \
-                 SELECT ?, ?, ?, ?, command FROM shell_history WHERE command NOT LIKE 'TIMING:%' ORDER BY id DESC LIMIT 1",
-                rusqlite::params![session, cwd,
-                    engine.last_exit().unwrap_or(0),
-                    elapsed.map(|e| e as i64).unwrap_or(0)],
+            let _ = record_term_command(
+                &engine.db().conn,
+                &session,
+                &cwd,
+                elapsed.is_some(),
+                engine.last_exit(),
+                elapsed.map(|e| e as i64),
             );
         }
         // INT-296: OSC 133 D -- command end with exit code
@@ -4894,6 +4895,23 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
 /// ⚠️ INT-201: lifted out of the postexec tail so its inputs are STATED rather than ambient.
 /// The dedupe set is session state and belongs to the REPL, not to execution -- a `-c` caller
 /// must never reach this. The INT-296 citation is pre-migration and is kept verbatim.
+/// Today's prompt row: always inserted, unknown exit stored as 0.
+fn record_term_command(
+    conn: &rusqlite::Connection,
+    session: &str,
+    cwd: &str,
+    ran: bool,
+    exit: Option<i32>,
+    elapsed_ms: Option<i64>,
+) -> rusqlite::Result<usize> {
+    let _ = ran;
+    conn.execute(
+        "INSERT INTO term_commands (session_id, working_dir, exit_code, duration_ms, command) \
+         SELECT ?, ?, ?, ?, command FROM shell_history WHERE command NOT LIKE 'TIMING:%' ORDER BY id DESC LIMIT 1",
+        rusqlite::params![session, cwd, exit.unwrap_or(0), elapsed_ms.unwrap_or(0)],
+    )
+}
+
 fn friday_failure_hint(
     engine: &engine::Engine,
     base_cmd: &str,
@@ -6738,5 +6756,79 @@ mod int392_yazi_tests {
         let _ = std::fs::remove_file(&planted);
         let _ = std::fs::remove_dir_all(&victim);
         super::yazi_cwd_clear(&got);
+    }
+}
+
+#[cfg(test)]
+mod int394_term_tests {
+    use super::record_term_command;
+
+    fn db() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE shell_history (id INTEGER PRIMARY KEY, command TEXT, timestamp INTEGER);
+             CREATE TABLE term_commands (
+                id INTEGER PRIMARY KEY,
+                session_id TEXT,
+                working_dir TEXT,
+                exit_code INTEGER,
+                duration_ms INTEGER,
+                command TEXT
+             );
+             INSERT INTO shell_history (command, timestamp) VALUES ('echo hi', 1);",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn stored(conn: &rusqlite::Connection) -> (i64, Option<i32>, Option<String>) {
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM term_commands", [], |r| r.get(0))
+            .unwrap();
+        if n == 0 {
+            return (0, None, None);
+        }
+        let (code, cmd): (Option<i32>, String) = conn
+            .query_row(
+                "SELECT exit_code, command FROM term_commands",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        (n, code, Some(cmd))
+    }
+
+    #[test]
+    fn int394_f0141_no_row_when_no_command_ran() {
+        let conn = db();
+        let n = record_term_command(&conn, "s", "/tmp", false, None, None).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(stored(&conn).0, 0);
+    }
+
+    #[test]
+    fn int394_f0141_an_unknown_exit_is_null() {
+        let conn = db();
+        record_term_command(&conn, "s", "/tmp", true, None, Some(4)).unwrap();
+        let (n, code, cmd) = stored(&conn);
+        assert_eq!(n, 1);
+        assert_eq!(code, None, "stored {code:?} for {cmd:?}");
+    }
+
+    #[test]
+    fn int394_f0141_a_real_exit_is_kept() {
+        let conn = db();
+        record_term_command(&conn, "s", "/tmp", true, Some(3), Some(4)).unwrap();
+        let (n, code, cmd) = stored(&conn);
+        assert_eq!(n, 1);
+        assert_eq!(code, Some(3));
+        assert_eq!(cmd.as_deref(), Some("echo hi"));
+    }
+
+    #[test]
+    fn int394_f0141_zero_is_still_zero() {
+        let conn = db();
+        record_term_command(&conn, "s", "/tmp", true, Some(0), Some(4)).unwrap();
+        assert_eq!(stored(&conn).1, Some(0));
     }
 }

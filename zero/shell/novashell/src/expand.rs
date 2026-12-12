@@ -209,9 +209,8 @@ fn find_heredoc_intro_inner(s: &str) -> Option<(usize, String, bool)> {
     None
 }
 
-pub fn is_complete_command(buf: &str) -> (bool, &'static str) {
-    let cleaned: String = buf
-        .lines()
+fn strip_unquoted_comments(buf: &str) -> String {
+    buf.lines()
         .map(|l| {
             let mut in_s = false;
             let mut in_d = false;
@@ -242,7 +241,11 @@ pub fn is_complete_command(buf: &str) -> (bool, &'static str) {
             }
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+pub fn is_complete_command(buf: &str) -> (bool, &'static str) {
+    let cleaned: String = strip_unquoted_comments(buf);
 
     // Heredoc check FIRST. If unclosed, return incomplete. If closed, strip body so
     // other checkers do not parse heredoc content as shell syntax.
@@ -1260,5 +1263,40 @@ mod brace_quote_tests {
         let s = "echo \"{a..b}\" {x..z}";
         let want = "echo \"{a..b}\" x y z";
         assert_eq!(expand_braces(s), want);
+    }
+}
+
+#[cfg(test)]
+mod int394_tests {
+    use super::{is_complete_command, strip_unquoted_comments};
+
+    #[test]
+    fn int394_f0095_a_single_quoted_backslash_is_complete() {
+        let (done, why) = is_complete_command("echo 'x\\'");
+        assert!(done, "{why}");
+    }
+
+    #[test]
+    fn int394_f0095_a_hash_after_a_single_quoted_backslash_is_a_comment() {
+        assert_eq!(
+            strip_unquoted_comments("echo 'a\\' # note"),
+            "echo 'a\\'"
+        );
+    }
+
+    #[test]
+    fn int394_f0095_a_double_quoted_backslash_still_escapes() {
+        let (open, why) = is_complete_command("echo \"x\\\"");
+        assert!(!open, "{why}");
+        let (done, why) = is_complete_command("echo \"x\\\"\"");
+        assert!(done, "{why}");
+    }
+
+    #[test]
+    fn int394_f0095_a_backslash_outside_quotes_still_escapes() {
+        let (done, why) = is_complete_command("echo \\'");
+        assert!(done, "{why}");
+        let (open, why) = is_complete_command("echo a\\");
+        assert!(!open, "{why}");
     }
 }

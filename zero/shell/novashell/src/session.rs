@@ -245,18 +245,8 @@ pub fn render(mem: &SessionMemory, core_root: &str, db: &crate::db::StateDb) -> 
     )
 }
 
-pub fn render_with_health(
-    mem: &SessionMemory,
-    core_root: &str,
-    _db: &crate::db::StateDb,
-    health: Option<u32>,
-) -> String {
-    let mut lines: Vec<String> = vec![];
-    let intents = active_intents(core_root);
-    let mode = detect_mode_with_health(mem, core_root, intents.len(), health);
-
-    // Mode-aware welcome message
-    let welcome = match &mode {
+pub(crate) fn mode_welcome_text(mode: &ShellMode, mem: &SessionMemory) -> String {
+    match mode {
         ShellMode::Recovery => format!(
             "  {} {}",
             "⚕".yellow(),
@@ -328,7 +318,20 @@ pub fn render_with_health(
                 )
             }
         }
-    };
+    }
+}
+
+pub fn render_with_health(
+    mem: &SessionMemory,
+    core_root: &str,
+    _db: &crate::db::StateDb,
+    health: Option<u32>,
+) -> String {
+    let mut lines: Vec<String> = vec![];
+    let intents = active_intents(core_root);
+    let mode = detect_mode_with_health(mem, core_root, intents.len(), health);
+
+    let welcome = mode_welcome_text(&mode, mem);
     lines.push(welcome);
 
     // Active intents
@@ -546,5 +549,121 @@ mod int388_session_tests {
             ShellMode::Recovery,
             "unknown health was Recovery"
         );
+    }
+}
+
+#[cfg(test)]
+mod int394_tests {
+    use super::{mode_welcome_text, render_momentum, Momentum, SessionMemory, ShellMode};
+
+    fn plain(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\u{1b}' {
+                if chars.next() == Some('[') {
+                    for next in chars.by_ref() {
+                        if next.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            out.push(ch);
+        }
+        out
+    }
+
+    fn after_icon(s: &str) -> String {
+        let text = plain(s);
+        let trimmed = text.trim();
+        trimmed
+            .split_once(' ')
+            .map(|(_, rest)| rest.trim().to_string())
+            .unwrap_or_default()
+    }
+
+    fn mem_with(last: u64, current: u64) -> SessionMemory {
+        SessionMemory {
+            last_commit_count: last,
+            current_commit_count: current,
+            last_intent: None,
+            last_session_ts: None,
+        }
+    }
+
+    #[test]
+    fn int394_f0207_no_intent_in_progress_is_not_called_complete() {
+        let text = mode_welcome_text(&ShellMode::Milestone, &mem_with(0, 0));
+        let plain = plain(&text);
+        assert!(!plain.contains("complete"), "{plain}");
+        assert!(!plain.contains("grows"), "{plain}");
+    }
+
+    #[test]
+    fn int394_f0207_milestone_says_what_was_measured() {
+        let text = mode_welcome_text(&ShellMode::Milestone, &mem_with(0, 0));
+        assert_eq!(after_icon(&text), "No intent is in progress.");
+    }
+
+    #[test]
+    fn int394_f0208_streak_does_not_praise() {
+        let text = mode_welcome_text(&ShellMode::Streak, &mem_with(0, 7));
+        let body = after_icon(&text);
+        assert!(!body.contains("growing"), "{body}");
+        assert!(!body.contains("Strong"), "{body}");
+        assert!(body.contains('7'), "{body}");
+        assert_eq!(body, "7 commits since the last session.");
+    }
+
+    #[test]
+    fn int394_f0208_momentum_does_not_praise() {
+        let text = render_momentum(&Momentum {
+            feat_commits_today: 6,
+            total_commits_today: 6,
+            total_commits_week: 25,
+        })
+        .unwrap_or_default();
+        let body = plain(&text);
+        assert!(body.contains("25 commits this week"), "{body}");
+        assert!(body.contains("6 feat commits today"), "{body}");
+        assert!(!body.contains("growing fast"), "{body}");
+        assert!(!body.contains("strong build session"), "{body}");
+    }
+
+    #[test]
+    fn int394_f0208_momentum_thresholds_are_unchanged() {
+        assert!(render_momentum(&Momentum {
+            feat_commits_today: 0,
+            total_commits_today: 0,
+            total_commits_week: 30,
+        })
+        .is_none());
+        let week = plain(
+            &render_momentum(&Momentum {
+                feat_commits_today: 0,
+                total_commits_today: 1,
+                total_commits_week: 12,
+            })
+            .unwrap_or_default(),
+        );
+        assert!(week.contains("12 commits this week"), "{week}");
+        let feat = plain(
+            &render_momentum(&Momentum {
+                feat_commits_today: 3,
+                total_commits_today: 3,
+                total_commits_week: 3,
+            })
+            .unwrap_or_default(),
+        );
+        assert!(feat.contains("3 feat commits today"), "{feat}");
+        let mem = mem_with(0, 0);
+        let recovery = plain(&mode_welcome_text(&ShellMode::Recovery, &mem));
+        assert!(recovery.contains("Health advisory"), "{recovery}");
+        let idle = plain(&mode_welcome_text(&ShellMode::Idle, &mem));
+        assert!(idle.contains("Welcome back."), "{idle}");
+        let focused = plain(&mode_welcome_text(&ShellMode::Focused, &mem));
+        assert!(focused.contains("Welcome back."), "{focused}");
     }
 }

@@ -939,3 +939,22 @@ mod colour_tests {
         assert!(wrong.is_empty(), "builtins not coloured native: {wrong:?}");
     }
 }
+
+#[cfg(test)]
+mod int394_tests {
+    use super::ShellHelper;
+    use crate::db::StateDb;
+
+    #[test]
+    fn int394_f0064_the_completions_know_gates() {
+        let db = StateDb::open_in_memory().unwrap();
+        let helper = ShellHelper::new(&db);
+        let (_, cands) = helper.completions_for("core intent ");
+        assert!(
+            cands.iter().any(|c| c == "core intent gates"),
+            "{cands:?}"
+        );
+        assert!(cands.iter().any(|c| c == "core intent auto-link"));
+        assert!(cands.iter().any(|c| c == "core intent validate"));
+    }
+}

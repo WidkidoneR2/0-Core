@@ -8816,3 +8816,16 @@ mod int393_tests {
         focus_status(&ctx).unwrap();
     }
 }
+
+#[cfg(test)]
+mod int394_tests {
+    #[test]
+    fn int394_f0003_intent_mod_has_no_module_wide_dead_code_allow() {
+        let src = include_str!("mod.rs");
+        let first = src.lines().next().unwrap_or("");
+        assert!(
+            !first.contains("allow(dead_code)"),
+            "the module allow is still the first line: {first}"
+        );
+    }
+}
