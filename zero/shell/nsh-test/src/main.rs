@@ -8335,6 +8335,19 @@ print('CLASS-DONE')"##;
             }
         },
     ));
+    results.push(test(
+        "repl_394_a_single_quoted_backslash_runs",
+        Category::Repl,
+        || {
+            let out = repl::run_repl_lines(&["echo 'x\\'"])?;
+            let text = out.join("\n");
+            if text.contains("x\\") && !text.contains("  ... ") {
+                Ok(())
+            } else {
+                Err(format!("a single-quoted backslash did not run: {text}"))
+            }
+        },
+    ));
     apply_wait_groups(&mut results);
     results
 }
@@ -9458,8 +9471,8 @@ mod int374_g1_tests {
         );
         assert_eq!(
             got.len(),
-            342,
-            "expected 342 registered cases, got {}",
+            343,
+            "expected 343 registered cases, got {}",
             got.len()
         );
         assert_eq!(got, locked);
