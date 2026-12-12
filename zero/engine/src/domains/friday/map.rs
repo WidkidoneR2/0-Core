@@ -235,11 +235,18 @@ fn under(path: &str, dir: &str) -> bool {
     path == dir || path.starts_with(&format!("{dir}/"))
 }
 
-/// Stub: inherited git variables stay on the command. J2 removes them.
-pub(crate) fn scrub_git_env(_cmd: &mut std::process::Command) {}
+/// Drop every inherited GIT_ variable so git reads the repo it was given.
+pub(crate) fn scrub_git_env(cmd: &mut std::process::Command) {
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+}
 
 fn git_log_command(repo: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
+    scrub_git_env(&mut cmd);
     cmd.arg("-C").arg(repo).args([
         "-c",
         "color.ui=false",
