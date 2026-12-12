@@ -3,7 +3,7 @@ id: 394
 date: 2026-12-11
 type: fix
 title: "one batch: the welcome banner stops claiming complete and growing, two tests and nsh -c stop leaking into the real repo and into stdout, the terminal record stops inventing exit codes, the observe failure count reads the right table, and small leftovers are closed"
-status: planned
+status: in-progress
 tags: [batch, core, novashell, nsh-test, zero-doctor, findings, banner, unknown-is-not-a-number, flaky-test]
 depends_on: [393]
 fixes: [F-0206, F-0207, F-0208, F-0209, F-0003, F-0105, F-0141, F-0095, F-0139, F-0064]
@@ -107,74 +107,74 @@ the path it was given; no guard in trace.rs is deleted or wired.
   from any warning gate. A ticked gate with empty evidence does not complete.
 
 ## Success Criteria
-- [ ] G1 one red commit. The red tests fail for the stated reasons and the
+- [x] G1 one red commit. The red tests fail for the stated reasons and the
       guard tests pass (job-plan.txt J1 lists both).
-      ruling:
-      evidence:
+      ruling: confirmed on int-394 db0ae2cb, the J1 red commit, and dc520385, the fix-up red commit, with e708adac filing the intent first. Two red commits, not one, recorded at close, not yet ruled by Christian
+      evidence: The J1 red commit db0ae2cb fails the red tests for the stated reasons while the guard tests pass, and e708adac files the intent first. At the fix-up red commit dc520385, 3 tests fail as its message states, the core and novashell GIT_DIR helper tests and the F-0095 doubled backslash case, and 6 pass. With the scrub made a no-op on the box, the render_map GIT_DIR test fails. Laptop on 63077ec4, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), the named run printed proof-tests-29-ok and proof-tests-0-failed.
       ask: each fix has a test that failed first
 
-- [ ] G2 tests stop leaking (F-0206, F-0209): the map read and its test helper
+- [x] G2 tests stop leaking (F-0206, F-0209): the map read and its test helper
       scrub GIT_ variables, a GIT_DIR pointing elsewhere changes nothing; the
       zero-doctor test reads the tree it is built from.
-      ruling:
-      evidence:
+      ruling: confirmed on int-394 83c3e6e2 and 8745b14e, red first in db0ae2cb, and the fix-ups 44e22e08, 701ea178, bd67d372, 813b6d48, 0bcac455, 3607c85e, 65e9cd6e and 63077ec4, red first in dc520385
+      evidence: Laptop on 63077ec4, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), with GIT_DIR set to a scratch decoy repo, cargo test for core, novashell, nsh-test and zero-doctor printed gitdir-tests-ok, and the decoy HEAD, refs and config before and after matched, gitdir-decoy-unchanged. The named run printed f0206-proof-4-ok and f0210-proof-2-ok. Box result, real pre-push hook from a linked worktree of a scratch clone, its config, refs and HEAD stayed unchanged, where 207e448a and main d5aee4ee changed them. zero-doctor reads the tree it is built from.
       ask: a test cannot touch the repo of the person who runs it
 
-- [ ] G3 banner (F-0207, F-0208): no in-progress intent prints the plain
+- [x] G3 banner (F-0207, F-0208): no in-progress intent prints the plain
       statement, no hype phrase is printed, the numbers still are.
-      ruling:
-      evidence:
+      ruling: confirmed on int-394 820222b9 and 512e8534, red first in db0ae2cb
+      evidence: Laptop on 63077ec4, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), the named run of the int394_ tests printed proof-tests-29-ok and proof-tests-0-failed. Those include the int394_f0207 tests that no in-progress intent is not called complete and the milestone says what was measured, and the int394_f0208 tests that a streak, momentum and thresholds print no praise.
       ask: the banner says only what was measured
 
-- [ ] G4 nsh (F-0105, F-0095, F-0064): nsh -c keeps the chain lines off stdout;
+- [x] G4 nsh (F-0105, F-0095, F-0064): nsh -c keeps the chain lines off stdout;
       a single-quoted backslash line runs; the completions know gates.
-      ruling:
-      evidence:
+      ruling: confirmed on int-394 a7d500ec, b49cde1c, 17430b0a, 9bf49fac and c736cb07, red first in db0ae2cb, and the fix-up 0bd04a8e, red first in dc520385
+      evidence: Laptop on 63077ec4, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), the named run printed proof-tests-29-ok, f0095-proof-6-ok and f0095-doubled-backslash-ok. repl_394_a_single_quoted_backslash_runs passed on the debug nsh, repl-394-1-pass-debug, and on the release nsh, repl-394-1-pass-release.
       ask: stdout is the program, and quotes mean what bash means
 
-- [ ] G5 records (F-0141, F-0139): no row without a command, unknown exit is
+- [x] G5 records (F-0141, F-0139): no row without a command, unknown exit is
       NULL; the observe failure count reads command_execution.
-      ruling:
-      evidence:
+      ruling: confirmed on int-394 4544cf1c and d0cdc88e, red first in db0ae2cb
+      evidence: Laptop on 63077ec4, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), the named run printed proof-tests-29-ok and proof-tests-0-failed. Those include the int394_f0141 terminal row tests, no row when no command ran and an unknown exit is null, and the int394_f0139 tests that failures are counted from command execution.
       ask: unknown is never turned into a number
 
-- [ ] G6 F-0003: line 1 of intent/mod.rs has no allow; the dead items are gone
+- [x] G6 F-0003: line 1 of intent/mod.rs has no allow; the dead items are gone
       or carry one item-level allow with a reason (trace.rs only).
-      ruling:
-      evidence:
+      ruling: confirmed on int-394 5b6bb2e6, red first in db0ae2cb
+      evidence: Laptop on 63077ec4, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), the named run printed proof-tests-29-ok and proof-tests-0-failed, which includes int394_f0003. intent/mod.rs has no module-wide dead_code allow on 63077ec4, where d5aee4ee has one, and the four trace.rs guards carry item-level allows.
       ask: nothing in the intent module hides unused code
 
-- [ ] G7 warnings: on cargo 1.88.0 and on cargo 1.100.1, `cargo build
+- [x] G7 warnings: on cargo 1.88.0 and on cargo 1.100.1, `cargo build
       --locked --workspace --all-targets`, `cargo build --locked --release
       --workspace` and `cargo doc --locked --workspace --no-deps` each print 0
       lines starting with `warning`.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 63077ec4 with plain cargo 1.100.1, 0 warning lines on dev, release and doc, and on the box with cargo 1.88.0 and 1.100.1
+      evidence: Laptop on 63077ec4, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), the gate printed dev-warnings-0, release-warnings-0 and doc-warnings-0. Box result, cargo 1.88.0 and 1.100.1, the same three builds printed 0 warning lines, all locked.
       ask: no warning in dev, release or docs
 
-- [ ] G8 tests: `cargo test -q --locked --no-fail-fast` for core, novashell,
+- [x] G8 tests: `cargo test -q --locked --no-fail-fast` for core, novashell,
       nsh-test, zero-doctor, zero-sandbox, zero-git, zero-core, zero-insightd,
       friday-chat and db-browse passes on both cargos; the core and novashell
       test binaries also pass under a scratch HOME with no 0-core link, and the
       core and zero-doctor tests also pass with GIT_DIR set to another repo.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 63077ec4 with plain cargo 1.100.1, 0 FAILED, and on the box with cargo 1.88.0 and 1.100.1, with the fix-up 0afece6b restoring the bug check tests
+      evidence: Laptop on 63077ec4, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), cargo test -q --locked --workspace --no-fail-fast printed 40 test result: ok lines and 0 FAILED, workspace-tests-ok, and the named run printed 29 ok and 0 FAILED. The GIT_DIR run of core, novashell, nsh-test and zero-doctor printed gitdir-tests-ok. Box result, cargo 1.88.0 and 1.100.1, the ten crates printed 1440 passed and 0 FAILED, and nsh-test with the cat alias to bat had 11 box-only failures, none new against main d5aee4ee.
       ask: tests prove the tree they were built from
 
-- [ ] G9 ledger and box proof, no commit: Fixes trailers only for findings
+- [x] G9 ledger and box proof, no commit: Fixes trailers only for findings
       whose test passes; core intent validate and core bug check report nothing
       new; with all ten landed core bug list on the branch reads 202 findings,
       52 open, 145 solved, 5 closed; env -i, scratch HOME and ledger, no live
       state.db; no push except int-394.
-      ruling:
-      evidence:
+      ruling: confirmed on int-394 8f0c137c and by the box proof, no commit
+      evidence: Box proof, no commit. core bug list on the branch reads 203 findings, 52 open, 146 solved, 5 closed, 0 unknown, and core intent validate reads All 77 intents valid. Laptop on 63077ec4, bug-list-ok, needs-fixing-52-ok, fixed-146-ok, new-19-ok, closed-5-ok, eleven-fixed-ok, recount-ok and validate-ok. F-0210 was filed by 44e22e08 and fixed by bd67d372, and each of the eleven findings carries Fixes on its fix commit.
       ask: no finding is green without a passing test
 
-- [ ] G10 laptop: plain cargo (never cargo +toolchain): G7 and G8 with the
+- [x] G10 laptop: plain cargo (never cargo +toolchain): G7 and G8 with the
       warning counts printed; doors 4 of 4; the new nsh-test case passes; and
       `core bug report` shows the ten under FIXED.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on 63077ec4 before Block C, and by the ledger checks in this Block C after its commit
+      evidence: Laptop on 63077ec4, plain cargo 1.100.1 (Arch rust 1:1.100.1-1), 2026-12-12, all 91 gate steps passed and ended with gate-ok on main, in 146.2s. 0 warnings on dev, release and doc, 40 test result: ok lines and 0 FAILED, 29 named ok, gitdir-tests-ok and gitdir-decoy-unchanged, doors 4 passed 0 failed, and repl_394 passed on debug and on release. core bug report read still needs fixing 52 (high 0, medium 12, low 39, unrated 1), fixed 146, closed without fix 5, new 19 since 2026-12-08.
       ask: the laptop agrees
 
 ## Job order
@@ -197,3 +197,10 @@ changes a test only: skipped at the close unless Christian asks for 1.2.1.
 Unchanged: zero-core, zero-sandbox, zero-git, zero-insightd, friday-chat,
 db-browse. The close command is cicomplete 394 --bump core=patch --bump nsh=minor
 --bump nsh-test=patch with every other crate skipped.
+
+## Close record
+Written at close by Block C, which Christian runs.
+Seal. One sealed plan governs INT-394: 0cca668e74ee2d72. Every one of the 27 branch commits carries it as its Seal trailer, so does this record commit, and at close that plan text is kept under refs/notes/seals on each of them, so core intent seals re-checks every one. The release commit carries Release: instead of Seal: and keeps the same note.
+Ledger. Every finding in the fixes list carries its Fixes trailer on its own branch commit, so this record commit adds none. F-0210 was filed during the batch by 44e22e08 and fixed in it. The bug list on the branch reads 203 findings, 52 open, 146 solved, 5 closed.
+Scope beyond the sealed plan, recorded at close, not yet ruled by Christian: the fix-up scrubs inherited GIT_ variables from every core git call that names its repo, from the zero-core ledger archive read, and from the whole nsh-test process at start.
+Versions at close: core patch 5.13.0 to 5.13.1, nsh minor 6.5.0 to 6.6.0, nsh-test patch 2.4.4 to 2.4.5, zero-core patch 1.6.0 to 1.6.1 (its ledger archive read now drops inherited GIT_ variables, ruled by Christian). Skipped: zero-doctor 1.2.0 (test code only). Unchanged: zero-sandbox 3.2.0, zero-git 5.3.1.
