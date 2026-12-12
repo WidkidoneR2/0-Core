@@ -2919,7 +2919,17 @@ fn write_versions(
                     rel: p.rel.clone(),
                     new: new.clone(),
                 });
-                sync_lock(ctx, &full, &new);
+                if let Err(e) = sync_lock(ctx, &full, &p.tool, &new) {
+                    let changed: Vec<&str> = written.iter().map(String::as_str).collect();
+                    let reason = format!("bump failed for {}: {}", p.tool, e);
+                    stop_close(
+                        changed.is_empty(),
+                        &reason,
+                        &changed,
+                        &format!("cicomplete {id}"),
+                    );
+                    return Err(crate::errors::CoreError::Reported(e));
+                }
             }
             Err(failed) => {
                 let (e, from) = match failed {
@@ -3290,8 +3300,9 @@ fn bump_one(
 }
 
 /// INT-125: keep Cargo.lock in step with a bump. The cargo package name comes from the crate's
-/// own Cargo.toml, not the tool id.
-fn sync_lock(ctx: &AppContext, toml: &std::path::Path, new: &str) {
+/// own Cargo.toml, not the tool id. A missing name, a failed update, or no cargo stops the close
+/// and names `tool`.
+fn sync_lock(ctx: &AppContext, toml: &std::path::Path, tool: &str, new: &str) -> Result<(), String> {
     let pkg = std::fs::read_to_string(toml).ok().and_then(|c| {
         c.lines()
             .find(|l| l.trim_start().starts_with("name = "))
@@ -3303,29 +3314,31 @@ fn sync_lock(ctx: &AppContext, toml: &std::path::Path, new: &str) {
             })
     });
     let Some(pkg) = pkg else {
-        return;
+        return Err(format!(
+            "{tool}: Cargo.toml has no name line, so Cargo.lock was not synced"
+        ));
     };
     let lock = std::process::Command::new("cargo")
         .args(["update", "-p", &pkg, "--precise", new])
         .current_dir(&ctx.core_root)
         .output();
     match lock {
-        Ok(o) if o.status.success() => println!(
-            "      {} Cargo.lock synced ({} {})",
-            "\u{2713}".green(),
-            pkg.dimmed(),
-            new.dimmed()
-        ),
-        Ok(o) => println!(
-            "      {} Cargo.lock sync skipped: {}",
-            "\u{26a0}".yellow(),
-            String::from_utf8_lossy(&o.stderr).trim().dimmed()
-        ),
-        Err(e) => println!(
-            "      {} cargo not available for lock sync: {}",
-            "\u{26a0}".yellow(),
-            e.to_string().dimmed()
-        ),
+        Ok(o) if o.status.success() => {
+            println!(
+                "      {} Cargo.lock synced ({} {})",
+                "\u{2713}".green(),
+                pkg.dimmed(),
+                new.dimmed()
+            );
+            Ok(())
+        }
+        Ok(o) => Err(format!(
+            "{tool}: cargo update failed, so Cargo.lock was not synced: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
+        Err(e) => Err(format!(
+            "{tool}: cargo is not available, so Cargo.lock was not synced: {e}"
+        )),
     }
 }
 
