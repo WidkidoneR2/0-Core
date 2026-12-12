@@ -12,6 +12,17 @@ mod repl;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+/// A git command that reads the checkout it is given, not an inherited GIT_DIR.
+fn git_cmd() -> Command {
+    let mut cmd = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[allow(dead_code)]
 enum Category {
@@ -2350,7 +2361,7 @@ print('CLASS-DONE')"##;
                 .map(|(f, s)| (f.to_string(), s.to_string()))
                 .collect();
             let root = std::path::Path::new(&home()).join("0-core");
-            let out = Command::new("git")
+            let out = git_cmd()
                 .arg("-C")
                 .arg(&root)
                 .args(["ls-files", "-z", "--", "*.rs"])
@@ -2545,7 +2556,7 @@ print('CLASS-DONE')"##;
             // Ruled history by Christian 2026-10-01: a release record and the incident log.
             let history: Vec<&str> = vec!["zero/meta/releases/", "zero/meta/INCIDENTS.md"];
             let root = std::path::Path::new(&home()).join("0-core");
-            let out = Command::new("git")
+            let out = git_cmd()
                 .arg("-C")
                 .arg(&root)
                 .args(["ls-files", "-z"])
@@ -3597,7 +3608,7 @@ print('CLASS-DONE')"##;
             // globs and placeholders are not repo claims. There is no exemption list: a doc that
             // cites a dead path is fixed, not excused. docs/public/ is generated from docs/.
             let root = std::path::Path::new(&home()).join("0-core");
-            let out = Command::new("git")
+            let out = git_cmd()
                 .arg("-C")
                 .arg(&root)
                 .args(["ls-files", "-z"])
@@ -3844,7 +3855,7 @@ print('CLASS-DONE')"##;
             // not exist. Untracked entries count (--others --exclude-standard), so a new directory
             // is caught before it is committed; ignored ones such as target/ do not.
             let root = std::path::Path::new(&home()).join("0-core");
-            let out = Command::new("git")
+            let out = git_cmd()
                 .arg("-C")
                 .arg(&root)
                 .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
@@ -7800,7 +7811,7 @@ print('CLASS-DONE')"##;
                 })
                 .collect();
             let token = format!("ghp_{}", tail);
-            let git = |args: &[&str]| Command::new("git").args(args).current_dir(&dir).output();
+            let git = |args: &[&str]| git_cmd().args(args).current_dir(&dir).output();
             let ready = git(&["init", "-q"])
                 .map(|o| o.status.success())
                 .unwrap_or(false)
@@ -8400,7 +8411,7 @@ fn store_results(results: &[TestResult]) {
         eprintln!("  ⚠️  could not open state.db -- results not stored");
         return;
     };
-    let commit = std::process::Command::new("git")
+    let commit = git_cmd()
         .args(["-C", &core_root(), "rev-parse", "--short", "HEAD"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())

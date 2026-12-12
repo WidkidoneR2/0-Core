@@ -344,11 +344,22 @@ pub fn historical_id_from_path(path: &str) -> Option<u32> {
     }
 }
 
+/// A git command that reads the repo it is given, not the caller's GIT_DIR.
+fn git_scrubbed() -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd
+}
+
 /// Ids git has stored under `zero/intents/<folder>/` for one of `folders`.
 /// None when git cannot answer, so the caller does not invent an empty archive.
 pub fn git_ids_in(folders: &[&str]) -> Option<std::collections::HashSet<String>> {
     let repo = crate::paths::core_dir();
-    let out = std::process::Command::new("git")
+    let out = git_scrubbed()
         .args([
             "-C",
             repo.to_string_lossy().as_ref(),
@@ -919,7 +930,7 @@ mod tests {
             "--",
         ];
         args.extend(specs);
-        let output = match std::process::Command::new("git").args(&args).output() {
+        let output = match super::git_scrubbed().args(&args).output() {
             Ok(output) => output,
             Err(err) => {
                 eprintln!("historical-ids drift: git could not be started ({err}), skipped");
