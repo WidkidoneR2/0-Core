@@ -513,15 +513,16 @@ mod tests {
         // HOME is process-global. The count runs in a child so a parallel test
         // that reads the real checkout does not see this shelf.
         if std::env::var_os("NSH_WELCOME_LEDGER_CHILD").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
                 .args([
                     "core_integration::tests::welcome_counts_follow_the_ledger_and_absence_is_unknown",
                     "--exact",
                     "--test-threads=1",
                 ])
-                .env("NSH_WELCOME_LEDGER_CHILD", "1")
-                .status()
-                .unwrap();
+                .env("NSH_WELCOME_LEDGER_CHILD", "1");
+            crate::test_git::drop_git_env(&mut child);
+            let status = child.status().unwrap();
             assert!(status.success());
             return;
         }

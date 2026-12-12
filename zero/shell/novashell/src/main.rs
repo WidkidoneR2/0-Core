@@ -6657,8 +6657,26 @@ mod int388_welcome_tests {
         dir
     }
 
+    fn cleared(test: &str) -> bool {
+        if std::env::var_os("NSH_NO_GIT_ENV").is_some() {
+            return false;
+        }
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([test, "--exact", "--test-threads=1"]);
+        crate::test_git::drop_git_env(&mut cmd);
+        cmd.env("NSH_NO_GIT_ENV", "1");
+        let status = cmd.status().unwrap();
+        assert!(status.success(), "{test} child {status}");
+        true
+    }
+
     #[test]
     fn git_stdout_is_none_when_the_directory_does_not_exist() {
+        if cleared(
+            "int388_welcome_tests::git_stdout_is_none_when_the_directory_does_not_exist",
+        ) {
+            return;
+        }
         let missing =
             std::env::temp_dir().join(format!("nsh-git-missing-{}-absent", std::process::id()));
         let _ = std::fs::remove_dir_all(&missing);
@@ -6670,6 +6688,9 @@ mod int388_welcome_tests {
 
     #[test]
     fn git_stdout_is_none_for_a_directory_that_is_not_a_repo() {
+        if cleared("int388_welcome_tests::git_stdout_is_none_for_a_directory_that_is_not_a_repo") {
+            return;
+        }
         let dir = scratch_dir("plain");
         let got = super::git_stdout(dir.to_str().unwrap(), &["status", "--porcelain"]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -6678,8 +6699,11 @@ mod int388_welcome_tests {
 
     #[test]
     fn git_stdout_is_empty_for_a_fresh_repository() {
+        if cleared("int388_welcome_tests::git_stdout_is_empty_for_a_fresh_repository") {
+            return;
+        }
         let dir = scratch_dir("repo");
-        let init = std::process::Command::new("git")
+        let init = crate::test_git::git()
             .args(["init", "-q"])
             .arg(&dir)
             .status()

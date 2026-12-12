@@ -17754,15 +17754,16 @@ mod ledger_reader_tests {
     #[test]
     fn the_intents_table_reads_the_open_shelf() {
         if std::env::var_os("NSH_INTENTS_TABLE_CHILD").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
                 .args([
                     "commands::ledger_reader_tests::the_intents_table_reads_the_open_shelf",
                     "--exact",
                     "--test-threads=1",
                 ])
-                .env("NSH_INTENTS_TABLE_CHILD", "1")
-                .status()
-                .unwrap();
+                .env("NSH_INTENTS_TABLE_CHILD", "1");
+            crate::test_git::drop_git_env(&mut child);
+            let status = child.status().unwrap();
             assert!(status.success());
             return;
         }

@@ -507,7 +507,7 @@ mod line1_tests {
             .unwrap()
             .join("empty-template");
         std::fs::create_dir_all(&template).unwrap();
-        let st = std::process::Command::new("git")
+        let st = crate::test_git::git()
             .args(args)
             .current_dir(repo)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -652,7 +652,8 @@ mod line1_tests {
                 .as_nanos()
         ));
         let exe = std::env::current_exe().unwrap();
-        let status = std::process::Command::new(&exe)
+        let mut child = std::process::Command::new(&exe);
+        child
             .args([
                 "prompt::line1_tests::prompt_line1_matches_the_recorded_output",
                 "--exact",
@@ -660,9 +661,9 @@ mod line1_tests {
                 "--nocapture",
             ])
             .env("NSH_PROMPT_LINE1_CHILD", "1")
-            .env("NSH_PROMPT_LINE1_OUT", &out)
-            .status()
-            .unwrap();
+            .env("NSH_PROMPT_LINE1_OUT", &out);
+        crate::test_git::drop_git_env(&mut child);
+        let status = child.status().unwrap();
         assert!(status.success(), "child exit {status}");
         let got = std::fs::read_to_string(&out).unwrap();
         let _ = std::fs::remove_file(&out);

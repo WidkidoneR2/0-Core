@@ -1,13 +1,28 @@
-//! The one git command the novashell tests share. K2 leaves it as a plain git command.
+//! The one git command the novashell tests share. It scrubs inherited GIT_ variables first.
 
 #[cfg(test)]
 pub(crate) fn git() -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
     cmd.env("GIT_AUTHOR_NAME", "test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com");
     cmd
+}
+
+/// Remove every inherited GIT_ variable from a child that runs production git.
+#[cfg(test)]
+pub(crate) fn drop_git_env(cmd: &mut std::process::Command) {
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -17,17 +32,8 @@ mod tests {
     use std::process::Command;
 
     fn scrubbed(dir: &Path) -> Command {
-        let mut cmd = Command::new("git");
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_") {
-                cmd.env_remove(key);
-            }
-        }
-        cmd.current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com");
+        let mut cmd = git();
+        cmd.current_dir(dir);
         cmd
     }
 
