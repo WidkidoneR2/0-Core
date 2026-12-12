@@ -127,6 +127,7 @@ impl<'a> ShellHelper<'a> {
                 "core intent drift",
                 "core intent start",
                 "core intent complete",
+                "core intent gates",
                 "core intent new",
                 "core intent new --smart",
                 "core intent add",
