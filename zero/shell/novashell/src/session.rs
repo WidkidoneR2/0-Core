@@ -169,7 +169,7 @@ pub enum ShellMode {
     Recovery,  // health < 95% — calm, methodical
     Streak,    // 5+ commits since last session — encouraging
     Idle,      // 2+ days away — gentle reorientation
-    Milestone, // 0 in-progress intents — something just completed
+    Milestone, // 0 in-progress intents
     Focused,   // normal, active work session
 }
 
@@ -216,7 +216,7 @@ pub fn detect_mode_with_health(
         return ShellMode::Streak;
     }
 
-    // Milestone — no active intents (something just completed)
+    // Milestone — 0 in-progress intents
     if active_count == 0 && mem.last_commit_count > 0 {
         return ShellMode::Milestone;
     }
@@ -276,7 +276,7 @@ pub(crate) fn mode_welcome_text(mode: &ShellMode, mem: &SessionMemory) -> String
         ShellMode::Milestone => format!(
             "  {} {}",
             sc_bold(255, 230, 50, "✦"),
-            sc_bold(255, 215, 0, "All intents complete. What grows next?")
+            sc_bold(255, 215, 0, "No intent is in progress.")
         ),
         ShellMode::Focused => {
             if let Some(hours) = mem.hours_since() {
