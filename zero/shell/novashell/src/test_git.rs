@@ -70,8 +70,16 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let decoy = std::env::temp_dir().join(format!("nsh-int394-decoy-{}", nanos));
-        let temp = std::env::temp_dir().join(format!("nsh-int394-temp-{}", nanos));
+        let decoy = std::env::temp_dir().join(format!(
+            "nsh-int394-decoy-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        let temp = std::env::temp_dir().join(format!(
+            "nsh-int394-temp-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         let _ = std::fs::remove_dir_all(&decoy);
         let _ = std::fs::remove_dir_all(&temp);
         std::fs::create_dir_all(&decoy).unwrap();

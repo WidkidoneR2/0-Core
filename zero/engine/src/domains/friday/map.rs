@@ -848,8 +848,14 @@ mod int394_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let decoy = std::env::temp_dir().join(format!("int394-decoy-{nanos}"));
-        let target = std::env::temp_dir().join(format!("int394-target-{nanos}"));
+        let decoy = std::env::temp_dir().join(format!(
+            "int394-decoy-{}-{nanos}",
+            std::process::id()
+        ));
+        let target = std::env::temp_dir().join(format!(
+            "int394-target-{}-{nanos}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&decoy);
         let _ = std::fs::remove_dir_all(&target);
         write_cargo_cache_tree(&decoy);
@@ -910,8 +916,14 @@ mod int394_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let decoy = std::env::temp_dir().join(format!("int394-gitdir-{nanos}"));
-        let temp = std::env::temp_dir().join(format!("int394-temp-{nanos}"));
+        let decoy = std::env::temp_dir().join(format!(
+            "int394-gitdir-{}-{nanos}",
+            std::process::id()
+        ));
+        let temp = std::env::temp_dir().join(format!(
+            "int394-temp-{}-{nanos}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&decoy);
         let _ = std::fs::remove_dir_all(&temp);
         std::fs::create_dir_all(&decoy).unwrap();
