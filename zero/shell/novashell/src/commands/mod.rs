@@ -11314,7 +11314,7 @@ fn observe_causality(db: &StateDb) -> CommandResult {
     let recent_commits: i64 = db
         .conn
         .query_row(
-            "SELECT COUNT(*) FROM shell_history WHERE command LIKE 'fg commit%' AND timestamp > ?1",
+            "SELECT COUNT(*) FROM shell_history WHERE (command LIKE 'fg commit%' OR command LIKE 'git commit%') AND timestamp > ?1",
             rusqlite::params![{
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -11327,7 +11327,7 @@ fn observe_causality(db: &StateDb) -> CommandResult {
         .unwrap_or(0);
 
     let prev_commits: i64 = db.conn.query_row(
-        "SELECT COUNT(*) FROM shell_history WHERE command LIKE 'fg commit%' AND timestamp BETWEEN ?1 AND ?2",
+        "SELECT COUNT(*) FROM shell_history WHERE (command LIKE 'fg commit%' OR command LIKE 'git commit%') AND timestamp BETWEEN ?1 AND ?2",
         rusqlite::params![
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -11458,7 +11458,7 @@ fn observe_phase(db: &StateDb) -> CommandResult {
     let commit_count: i64 = db
         .conn
         .query_row(
-            "SELECT COUNT(*) FROM shell_history WHERE command LIKE 'fg commit%' AND timestamp > ?1",
+            "SELECT COUNT(*) FROM shell_history WHERE (command LIKE 'fg commit%' OR command LIKE 'git commit%') AND timestamp > ?1",
             rusqlite::params![now - 3600],
             |r| r.get(0),
         )
@@ -11488,7 +11488,7 @@ fn observe_phase(db: &StateDb) -> CommandResult {
         (
             "Commit Phase",
             "Focus: wrapping up changes",
-            "Expect: fg commit, gp, d in sequence",
+            "Expect: git commit, gp, d in sequence",
         )
     } else if intent_count >= 1 {
         (
