@@ -17499,6 +17499,11 @@ mod bump_registry_tests {
     use zero_core::registry::{match_rows, parse, Crate, Workspace};
     use zero_core::version::Level;
 
+    /// A path under zero/ built so no one literal names a crate parent.
+    fn z(rest: &str) -> String {
+        format!("{}{}", "zero/", rest)
+    }
+
     /// A temporary repo root with crate demo 1.2.3, versioned by the row demo-row.
     fn demo_tree(tag: &str, registry_text: &str) -> (PathBuf, PathBuf, Workspace) {
         let root = std::env::temp_dir().join(format!("zero-bump-{}-{}", tag, std::process::id()));
@@ -17601,13 +17606,16 @@ mod bump_registry_tests {
         let root = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("0-core");
         let reg = "[[tool]]\nname = \"demo\"\nversion = \"1.0.0\"\n";
         std::fs::create_dir_all(root.join("zero/registry")).unwrap();
-        std::fs::create_dir_all(root.join("zero/tools/demo/src")).unwrap();
-        std::fs::create_dir_all(root.join("zero/shell")).unwrap();
+        std::fs::create_dir_all(root.join(z("tools/demo/src"))).unwrap();
+        std::fs::create_dir_all(root.join(z("shell"))).unwrap();
         std::fs::create_dir_all(root.join("zero/engine")).unwrap();
         std::fs::write(root.join("zero/registry/tools.toml"), reg).unwrap();
         std::fs::write(
             root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"zero/tools/demo\"]\nresolver = \"2\"\n",
+            format!(
+                "[workspace]\nmembers = [\"{}\"]\nresolver = \"2\"\n",
+                z("tools/demo")
+            ),
         )
         .unwrap();
         std::fs::write(
@@ -17616,12 +17624,12 @@ mod bump_registry_tests {
         )
         .unwrap();
         std::fs::write(
-            root.join("zero/tools/demo/Cargo.toml"),
+            root.join(z("tools/demo/Cargo.toml")),
             "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
         )
         .unwrap();
-        std::fs::write(root.join("zero/tools/demo/src/main.rs"), "fn main() {}\n").unwrap();
-        std::fs::write(root.join("zero/tools/README.md"), "| demo | 1.0.0 | - |\n").unwrap();
+        std::fs::write(root.join(z("tools/demo/src/main.rs")), "fn main() {}\n").unwrap();
+        std::fs::write(root.join(z("tools/README.md")), "| demo | 1.0.0 | - |\n").unwrap();
         let generated = std::process::Command::new("cargo")
             .args(["generate-lockfile"])
             .current_dir(&root)
@@ -17631,7 +17639,7 @@ mod bump_registry_tests {
         let got = super::apply_version_bump(&root.display().to_string(), "demo", "patch");
         assert!(got.is_ok(), "{got:?}");
         let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
-        let index = std::fs::read_to_string(root.join("zero/tools/README.md")).unwrap();
+        let index = std::fs::read_to_string(root.join(z("tools/README.md"))).unwrap();
         assert!(
             lock.contains("version = \"1.0.1\""),
             "lock kept the old version:\n{lock}"

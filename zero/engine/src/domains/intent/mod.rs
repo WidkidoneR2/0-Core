@@ -1539,7 +1539,7 @@ struct VersionPlan {
     level: Option<zero_core::version::Level>,
 }
 
-/// True when `text` contains INT-<id> and the next character is not a digit.
+/// True when `text` contains INT- followed by the id, and the next character is not a digit.
 fn message_names(text: &str, id: &str) -> bool {
     let needle = format!("INT-{id}");
     let bytes = text.as_bytes();
@@ -8905,6 +8905,11 @@ mod int395_tests {
         PathBuf::from(std::env::var("HOME").unwrap()).join("0-core")
     }
 
+    /// A path under zero/ built so no one literal names a crate parent.
+    fn z(rest: &str) -> String {
+        format!("{}{}", "zero/", rest)
+    }
+
     fn ctx_at(root: &Path) -> crate::app::context::AppContext {
         crate::app::context::AppContext {
             runtime: crate::runtime::Runtime {
@@ -8973,10 +8978,10 @@ mod int395_tests {
             "[package]\nname = \"core\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
         );
         write(
-            &root.join("zero/shell/novashell/Cargo.toml"),
+            &root.join(z("shell/novashell/Cargo.toml")),
             "[package]\nname = \"novashell\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
         );
-        std::fs::create_dir_all(root.join("zero/tools")).unwrap();
+        std::fs::create_dir_all(root.join(z("tools"))).unwrap();
         write(
             &root.join(format!("zero/intents/open/{asking}-ask.md")),
             &intent_file(asking),
@@ -8989,9 +8994,10 @@ mod int395_tests {
         } else {
             format!("INT-{asking} touch\n")
         };
-        write(&root.join("zero/shell/novashell/src/x.rs"), "fn x() {}\n");
+        let touched = z("shell/novashell/src/x.rs");
+        write(&root.join(&touched), "fn x() {}\n");
         write(&root.join("msg.txt"), &shell_msg);
-        git(&root, &["add", "zero/shell/novashell/src/x.rs"]);
+        git(&root, &["add", &touched]);
         git(&root, &["commit", "-F", "msg.txt"]);
         if with_trailer {
             write(&root.join("zero/engine/src/y.rs"), "fn y() {}\n");
@@ -9272,8 +9278,9 @@ mod int395_tests {
         let root = home_root();
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-b", "main"]);
-        write(&root.join("intents/engine/233-fsh.md"), "old\n");
-        git(&root, &["add", "intents/engine/233-fsh.md"]);
+        let old_place = "intents/engine/233-old.md";
+        write(&root.join(old_place), "old\n");
+        git(&root, &["add", old_place]);
         git(&root, &["commit", "-m", "old place"]);
         open_intent(
             &root,

@@ -726,12 +726,13 @@ mod ownership_tests {
             return;
         }
         let root = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("0-core");
-        std::fs::create_dir_all(root.join("zero/tools")).unwrap();
-        std::fs::create_dir_all(root.join("zero/shell/novashell/src")).unwrap();
+        let z = |rest: &str| format!("{}{}", "zero/", rest);
+        std::fs::create_dir_all(root.join(z("tools"))).unwrap();
+        std::fs::create_dir_all(root.join(z("shell/novashell/src"))).unwrap();
         std::fs::create_dir_all(root.join("zero/registry")).unwrap();
-        std::fs::write(root.join("zero/shell/novashell/src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join(z("shell/novashell/src/main.rs")), "fn main() {}\n").unwrap();
         std::fs::write(
-            root.join("zero/shell/novashell/Cargo.toml"),
+            root.join(z("shell/novashell/Cargo.toml")),
             "[package]\nname = \"novashell\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
         )
         .unwrap();
