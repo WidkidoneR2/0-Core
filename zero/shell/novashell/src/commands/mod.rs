@@ -17578,8 +17578,19 @@ mod bump_registry_tests {
             let home = base.join("home");
             std::fs::create_dir_all(home.join("state")).unwrap();
             let exe = std::env::current_exe().unwrap();
-            let debug = exe.parent().and_then(|p| p.parent()).unwrap();
-            let path_env = format!("{}:/usr/local/cargo/bin:/usr/bin:/bin", debug.display());
+            let mut bins = String::new();
+            if let Ok(dir) = std::env::var("CARGO_TARGET_DIR") {
+                bins.push_str(&dir);
+                bins.push_str("/debug:");
+            }
+            let mut dir = exe.parent().map(|p| p.to_path_buf());
+            for _ in 0..6 {
+                let Some(here) = dir else { break };
+                bins.push_str(&here.display().to_string());
+                bins.push(':');
+                dir = here.parent().map(|p| p.to_path_buf());
+            }
+            let path_env = format!("{bins}/usr/local/cargo/bin:/usr/bin:/bin");
             let filter_mod = module_path!().split_once("::").map(|p| p.1).unwrap_or("");
             let filter = format!(
                 "{filter_mod}::int395_f0051_bump_versions_syncs_the_lock_and_the_index"
