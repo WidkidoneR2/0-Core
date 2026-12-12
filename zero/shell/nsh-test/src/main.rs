@@ -8695,6 +8695,16 @@ fn release_is_newer_and_differs(built: &std::path::Path, tested: &std::path::Pat
 
 // INT-256-EXEMPT: INT-219. Exits 2 with its own hook ON PURPOSE -- a truncated test run must not read as a complete one, and 141 would claim we died of SIGPIPE when we caught EPIPE and chose to stop.
 fn main() {
+    // A pre-push hook from a linked worktree exports GIT_DIR. The cases that
+    // run git name their own directory, and must not write the hook's repo.
+    let git_keys: Vec<_> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| key.to_string_lossy().starts_with("GIT_"))
+        .collect();
+    for key in git_keys {
+        std::env::remove_var(key);
+    }
+
     // A closed stdout must not look like a finished run. Exit 2, not a signal claim.
     {
         let prior = std::panic::take_hook();
