@@ -906,14 +906,13 @@ fn run_session_full(
     let hangup = HANGUP_ENDING.with(|c| c.get());
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_reader = stop.clone();
-    if hangup {
-        // INT-290: the shell must not inherit the master. openpty leaves it open across exec, so a
-        // shell holding its own master keeps the pty alive and no close is ever a hang-up. Measured
-        // 2026-10-17: without this, nsh ran to the harness deadline and was killed (signal 9).
-        let master_fd = std::os::fd::AsRawFd::as_raw_fd(&pty.master);
-        unsafe {
-            nix::libc::fcntl(master_fd, nix::libc::F_SETFD, nix::libc::FD_CLOEXEC);
-        }
+    // The shell must not inherit the master. openpty leaves it open across exec, so a
+    // shell holding its own master keeps the pty alive. Hang-up mode needs that close.
+    // Every other owned session needs it too, or the command holds the master.
+    // Measured 2026-10-17: without this, nsh ran to the harness deadline and was killed (signal 9).
+    let master_fd = std::os::fd::AsRawFd::as_raw_fd(&pty.master);
+    unsafe {
+        nix::libc::fcntl(master_fd, nix::libc::F_SETFD, nix::libc::FD_CLOEXEC);
     }
     let mut cmd = session_command();
     own_terminal(&mut cmd, terminal);
