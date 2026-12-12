@@ -17,10 +17,31 @@ fn shown(p: &std::path::Path) -> String {
 /// The catalog's link to a tool, relative to the catalog itself (the tools directory): ./name/
 /// for a crate there, up and across for one under another parent. Registry name core is the
 /// engine (INT-267 step 2a).
+/// The directory the catalog links to. core is the engine. A registry name whose crate is a
+/// different folder links to that folder. Anything else links by its own name.
+fn linked_dir(name: &str) -> String {
+    if name == "core" {
+        return "engine".to_string();
+    }
+    if zero_core::paths::crate_dir(name).is_some() {
+        return name.to_string();
+    }
+    let mut folders: Vec<String> = read_registry()
+        .into_iter()
+        .filter(|r| r.name == name)
+        .filter_map(|r| r.krate)
+        .collect();
+    if folders.len() == 1 {
+        folders.pop().unwrap()
+    } else {
+        name.to_string()
+    }
+}
+
 fn index_link(name: &str) -> String {
     let index_dir = zero_core::paths::tools_dir();
-    let dir_name = if name == "core" { "engine" } else { name };
-    match zero_core::paths::crate_dir(dir_name) {
+    let dir_name = linked_dir(name);
+    match zero_core::paths::crate_dir(&dir_name) {
         Some(dir) if dir.parent() == Some(index_dir.as_path()) => format!("./{}/", dir_name),
         Some(dir) => match index_dir.parent().and_then(|z| dir.strip_prefix(z).ok()) {
             Some(rel) => format!("../{}/", rel.display()),
@@ -103,6 +124,21 @@ fn read_registry() -> Vec<zero_core::registry::Row> {
     }
 }
 
+/// The registry row name when exactly one row's crate is this folder. Otherwise None, and the
+/// caller keeps the name it already has.
+fn registry_row_name(rows: &[zero_core::registry::Row], folder: &str) -> Option<String> {
+    let mut found: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.krate.as_deref() == Some(folder))
+        .map(|r| r.name.as_str())
+        .collect();
+    if found.len() == 1 {
+        Some(found.pop().unwrap().to_string())
+    } else {
+        None
+    }
+}
+
 /// Enrich a ToolMeta from the registry row that names it.
 fn enrich_from_registry(rows: &[zero_core::registry::Row], m: &mut ToolMeta) {
     if let Some(row) = rows.iter().find(|r| r.name == m.name) {
@@ -136,6 +172,11 @@ pub fn gather_all() -> Vec<ToolMeta> {
                 continue;
             }
             if let Some(mut m) = parse_cargo(&cargo) {
+                if let Some(folder) = p.file_name().and_then(|s| s.to_str()) {
+                    if let Some(name) = registry_row_name(&registry, folder) {
+                        m.name = name;
+                    }
+                }
                 enrich_from_registry(&registry, &mut m);
                 metas.push(m);
             }
@@ -146,6 +187,9 @@ pub fn gather_all() -> Vec<ToolMeta> {
     let engine_cargo = zero_core::paths::core_dir().join("zero/engine/Cargo.toml");
     if engine_cargo.exists() {
         if let Some(mut m) = parse_cargo(&engine_cargo) {
+            if let Some(name) = registry_row_name(&registry, "engine") {
+                m.name = name;
+            }
             enrich_from_registry(&registry, &mut m);
             metas.push(m);
         }
@@ -702,7 +746,7 @@ mod ownership_tests {
             "the row is not named nsh:\n{index}"
         );
         assert!(
-            !index.contains("novashell"),
+            !index.contains("[`novashell`]"),
             "the row is still named novashell:\n{index}"
         );
     }

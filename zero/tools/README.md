@@ -47,11 +47,11 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 |------|---------|-------------|
 | [`zero-gen`](./zero-gen/) | 1.0.2 | - |
 
-## Uncategorized
+## Shell
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`novashell`](../shell/novashell/) | 6.6.0 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
+| [`nsh`](../shell/novashell/) | 6.6.0 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
 
 ---
 
