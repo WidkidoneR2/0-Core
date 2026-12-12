@@ -410,7 +410,7 @@ mod int393_tests {
             &["config", "user.name", "t"][..],
             &["commit", "--allow-empty", "-q", "-m", "one"][..],
         ] {
-            let st = std::process::Command::new("git")
+            let st = crate::git_env::git()
                 .args(args)
                 .status()
                 .expect("git starts");

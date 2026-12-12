@@ -581,7 +581,7 @@ mod int315 {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let run = |args: &[&str]| {
-            let status = std::process::Command::new("git")
+            let status = crate::git_env::git()
                 .args(args)
                 .current_dir(&dir)
                 .env("GIT_AUTHOR_NAME", "test")

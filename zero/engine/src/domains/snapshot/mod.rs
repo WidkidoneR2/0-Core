@@ -69,7 +69,7 @@ fn gather_snapshot_data(ctx: &AppContext) -> SnapshotData {
         .to_string();
 
     // Commit count
-    let commit_count = std::process::Command::new("git")
+    let commit_count = crate::git_env::git_scrubbed()
         .args(["-C", core_root, "rev-list", "--count", "HEAD"])
         .output()
         .ok()
@@ -163,7 +163,7 @@ fn gather_snapshot_data(ctx: &AppContext) -> SnapshotData {
     };
 
     // Git remote
-    let git_remote = std::process::Command::new("git")
+    let git_remote = crate::git_env::git_scrubbed()
         .args(["-C", core_root, "remote", "get-url", "origin"])
         .output()
         .ok()

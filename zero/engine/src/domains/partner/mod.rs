@@ -598,7 +598,7 @@ fn growth(ctx: &AppContext) -> CoreResult<()> {
     let complete_count = zero_core::ledger::with_status("complete").len();
 
     let commits = {
-        std::process::Command::new("git")
+        crate::git_env::git_scrubbed()
             .args(["-C", &ctx.core_root, "rev-list", "--count", "HEAD"])
             .output()
             .map(|o| {

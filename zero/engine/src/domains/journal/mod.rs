@@ -226,7 +226,7 @@ pub fn session_start(ctx: &AppContext) -> CoreResult<()> {
     }
     // Count commits today via git log (most accurate)
     let core_root_path = std::path::PathBuf::from(&ctx.core_root);
-    let commits_today: i64 = std::process::Command::new("git")
+    let commits_today: i64 = crate::git_env::git_scrubbed()
         .args([
             "-C",
             core_root_path.to_str().unwrap_or("."),

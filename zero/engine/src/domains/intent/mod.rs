@@ -641,7 +641,7 @@ fn intent_id_from_history_path(path: &str) -> Option<String> {
 /// so the caller skips the archive and does not invent ids.
 fn archived_intent_ids() -> Option<std::collections::HashSet<String>> {
     let repo = zero_core::paths::core_dir();
-    let out = std::process::Command::new("git")
+    let out = crate::git_env::git_scrubbed()
         .args([
             "-C",
             repo.to_string_lossy().as_ref(),
@@ -1266,7 +1266,7 @@ pub fn drift(ctx: &AppContext) -> CoreResult<()> {
     };
 
     // Read recent git commits to check drift
-    let output = std::process::Command::new("git")
+    let output = crate::git_env::git_scrubbed()
         .args([
             "-C",
             dirs::home_dir()
@@ -1583,7 +1583,7 @@ fn intent_git_log(
 ) -> Result<std::process::Output, String> {
     let started = effective_since(core_root, id, started);
     let select = intent_log_args(id, &started)?;
-    std::process::Command::new("git")
+    crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(core_root)
         .arg("log")
@@ -1612,7 +1612,7 @@ fn effective_since(core_root: &str, id: &str, frontmatter: &str) -> String {
 /// generation's `zero/intents/open/{id}-*.md`. None when no such add exists.
 fn intent_file_added(core_root: &str, id: &str) -> Option<String> {
     let spec = format!(":(glob)zero/intents/open/{id}-*.md");
-    let out = std::process::Command::new("git")
+    let out = crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(core_root)
         .args(["log", "--diff-filter=A", "--format=%aI", "--"])
@@ -2063,13 +2063,12 @@ mod int273_tests {
 mod f0049_f0050_tests {
     use super::*;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static N: AtomicUsize = AtomicUsize::new(0);
 
     fn git(dir: &Path, args: &[&str], date: &str) {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -2705,8 +2704,12 @@ fn close_file_with(
 }
 
 fn git_output(git: &str, repo: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    std::process::Command::new(git)
-        .arg("-C")
+    let mut cmd = if git == "git" {
+        crate::git_env::git_scrubbed()
+    } else {
+        std::process::Command::new(git)
+    };
+    cmd.arg("-C")
         .arg(repo)
         .args(args)
         .output()
@@ -3690,7 +3693,7 @@ pub fn complete_intent(
                 println!("    {} {} is now ready to start", "◦".bright_green(), u);
             }
         }
-        let commits = std::process::Command::new("git")
+        let commits = crate::git_env::git_scrubbed()
             .args([
                 "-C",
                 &ctx.core_root,
@@ -4094,7 +4097,7 @@ pub fn note(
     }
     let bytes = fs::read(plan).map_err(crate::errors::CoreError::Io)?;
     let commit = commit.unwrap_or("HEAD");
-    let verify = std::process::Command::new("git")
+    let verify = crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(repo)
         .args([
@@ -4110,7 +4113,7 @@ pub fn note(
             "commit not found: {commit}"
         )));
     }
-    let added = std::process::Command::new("git")
+    let added = crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(repo)
         .args(["notes", "--ref=seals", "add", "--no-stripspace", "-F"])
@@ -4911,7 +4914,7 @@ pub fn health(ctx: &AppContext, stale_only: bool) -> CoreResult<()> {
             let done_gates = gate_count.done;
             let gate_pct = (done_gates * 100).checked_div(total_gates).unwrap_or(0);
             let days_since = {
-                let out = std::process::Command::new("git")
+                let out = crate::git_env::git_scrubbed()
                     .args(["-C", &dir, "log", "-1", "--format=%ct", "--", &name])
                     .output()
                     .ok();
@@ -5219,7 +5222,7 @@ pub fn story(ctx: &AppContext, id: &str) -> CoreResult<()> {
     let total_gates = gate_count.total;
     let done_gates = gate_count.done;
     // Get git commits touching this intent
-    let commit_log = std::process::Command::new("git")
+    let commit_log = crate::git_env::git_scrubbed()
         .args([
             "-C",
             &ctx.core_root,
@@ -6403,10 +6406,8 @@ mod f0002_tests {
 #[cfg(test)]
 mod depends_on_archive_tests {
     use super::intent_id_from_history_path;
-    use std::process::Command;
-
     fn git(repo: &std::path::Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .current_dir(repo)
             .args(["-c", "user.email=test@example.com", "-c", "user.name=test"])
             .args(args)
@@ -6741,7 +6742,7 @@ mod add_and_note_tests {
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
-        let out = std::process::Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -6771,7 +6772,7 @@ mod add_and_note_tests {
         std::fs::write(&plan, bytes).unwrap();
         let seal = note(&dir, &plan, None).expect("note stored");
         assert_eq!(seal, seal_digest(bytes));
-        let shown = std::process::Command::new("git")
+        let shown = crate::git_env::git()
             .args([
                 "-C",
                 dir.to_str().unwrap(),
@@ -6806,7 +6807,7 @@ mod add_and_note_tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("commit"), "{err}");
-        let listed = std::process::Command::new("git")
+        let listed = crate::git_env::git()
             .args(["-C", dir.to_str().unwrap(), "notes", "--ref=seals", "list"])
             .output()
             .unwrap();
@@ -6855,8 +6856,6 @@ mod read_open_tests {
 mod int320_close_tests {
     use super::{close_file, close_file_with, completion_commit_message, CloseOutcome};
     use std::path::Path;
-    use std::process::Command;
-
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "int320-close-{name}-{}-{}",
@@ -6872,7 +6871,7 @@ mod int320_close_tests {
     }
 
     fn git(repo: &Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -6912,7 +6911,7 @@ mod int320_close_tests {
         git(&repo, &["add", &rel]);
         git(&repo, &["commit", "-q", "-m", "add 318"]);
         let head = String::from_utf8(
-            Command::new("git")
+            crate::git_env::git()
                 .args(["-C", repo.to_str().unwrap(), "rev-parse", "HEAD"])
                 .output()
                 .unwrap()
@@ -6930,7 +6929,7 @@ mod int320_close_tests {
                 assert_eq!(last_commit, head);
                 assert_eq!(rel_path, rel);
                 assert!(!file.exists(), "the intent file is removed");
-                let staged = Command::new("git")
+                let staged = crate::git_env::git()
                     .args([
                         "-C",
                         repo.to_str().unwrap(),
@@ -6983,7 +6982,7 @@ mod int320_close_tests {
             !repo.join("zero/intents/closed.tsv").exists(),
             "nothing was written"
         );
-        let staged = Command::new("git")
+        let staged = crate::git_env::git()
             .args([
                 "-C",
                 repo.to_str().unwrap(),
@@ -7102,8 +7101,6 @@ mod int320_close_tests {
 mod cancel_closes_like_complete_tests {
     use super::{cancel_intent, close_file};
     use std::path::Path;
-    use std::process::Command;
-
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "int321-cancel-{name}-{}-{}",
@@ -7119,7 +7116,7 @@ mod cancel_closes_like_complete_tests {
     }
 
     fn git(repo: &Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -7193,7 +7190,7 @@ mod cancel_closes_like_complete_tests {
     }
 
     fn head(repo: &Path) -> String {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .args(["-C", repo.to_str().unwrap(), "rev-parse", "HEAD"])
             .output()
             .unwrap();
@@ -7232,7 +7229,7 @@ mod cancel_closes_like_complete_tests {
             !path.exists(),
             "cancel must remove the open file, same as complete"
         );
-        let staged = Command::new("git")
+        let staged = crate::git_env::git()
             .args([
                 "-C",
                 repo.to_str().unwrap(),
@@ -7270,7 +7267,7 @@ mod cancel_closes_like_complete_tests {
             !repo.join("zero/intents/closed.tsv").exists(),
             "an unknown last commit writes no closed.tsv row"
         );
-        let staged = Command::new("git")
+        let staged = crate::git_env::git()
             .args([
                 "-C",
                 repo.to_str().unwrap(),
@@ -7385,8 +7382,6 @@ mod cancel_closes_like_complete_tests {
 mod int359_park_tests {
     use super::{park_commit_message, park_intent, set_frontmatter_status};
     use std::path::Path;
-    use std::process::Command;
-
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "int359-park-{name}-{}-{}",
@@ -7402,7 +7397,7 @@ mod int359_park_tests {
     }
 
     fn git(repo: &Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -7474,7 +7469,7 @@ mod int359_park_tests {
     }
 
     fn head(repo: &Path) -> String {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .args(["-C", repo.to_str().unwrap(), "rev-parse", "HEAD"])
             .output()
             .unwrap();
@@ -7689,11 +7684,11 @@ mod int359_park_tests {
             park_intent(&ctx(&repo), "312", "taking a break").expect("park")
         });
         let after_head = head(&repo);
-        let staged = Command::new("git")
+        let staged = crate::git_env::git()
             .args(["-C", repo.to_str().unwrap(), "diff", "--cached", "--name-only"])
             .output()
             .unwrap();
-        let diff = Command::new("git")
+        let diff = crate::git_env::git()
             .args(["-C", repo.to_str().unwrap(), "diff", "-U0", "--", &rel])
             .output()
             .unwrap();
@@ -7780,8 +7775,6 @@ mod int331_closed_deps_and_readonly_list {
     use super::{list, start, CANCELLED_DEP_NOTE};
     use crate::capabilities::Capability;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
-
     struct HoldEnv {
         slots: Vec<(&'static str, Option<String>)>,
     }
@@ -7831,7 +7824,7 @@ mod int331_closed_deps_and_readonly_list {
     }
 
     fn git(repo: &Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(repo)
             .args([
@@ -8242,8 +8235,6 @@ mod int386_findings_close_tests {
     use super::BumpFlags;
     use crate::app::context::AppContext;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
-
     struct HoldEnv {
         slots: Vec<(&'static str, Option<String>)>,
     }
@@ -8315,7 +8306,7 @@ mod int386_findings_close_tests {
     }
 
     fn git(repo: &Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -8507,7 +8498,7 @@ mod int386_findings_close_tests {
             ],
         );
         let sha = {
-            let out = Command::new("git")
+            let out = crate::git_env::git()
                 .args(["-C", repo.to_str().unwrap(), "rev-parse", "HEAD"])
                 .output()
                 .unwrap();

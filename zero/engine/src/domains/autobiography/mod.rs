@@ -90,7 +90,7 @@ pub fn narrate(ctx: &AppContext, version_filter: Option<&str>) -> CoreResult<()>
     // "?" rather than "" or 0 when git cannot answer: an unknown says so instead of passing for a value.
     // It says COULD NOT DETERMINE, which is different from zero and different from
     // a line that was never printed.
-    let total_commits: String = std::process::Command::new("git")
+    let total_commits: String = crate::git_env::git_scrubbed()
         .args([
             "-C",
             &zero_core::paths::core_dir().to_string_lossy(),

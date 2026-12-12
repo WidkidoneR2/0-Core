@@ -6,7 +6,6 @@
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::Command;
 
 /// JSON for `core intent list --json`, plus the warnings that belong on stderr.
 pub struct Built {
@@ -357,7 +356,7 @@ fn unreadable_warnings(dir: &Path) -> Vec<String> {
 /// the same rule as `zero_core::ledger::completed_ids`, against a chosen repo so a
 /// test does not ask the live checkout.
 fn archived_complete_ids(repo: &Path) -> Option<HashSet<String>> {
-    let out = Command::new("git")
+    let out = crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(repo)
         .args([
@@ -403,7 +402,7 @@ fn complete_history_id(path: &str) -> Option<String> {
 }
 
 fn tree_answers(repo: &Path) -> (Option<bool>, Option<bool>) {
-    let clean = match Command::new("git")
+    let clean = match crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(repo)
         .args(["status", "--porcelain"])
@@ -414,7 +413,7 @@ fn tree_answers(repo: &Path) -> (Option<bool>, Option<bool>) {
             .map(|text| text.lines().all(|line| line.trim().is_empty())),
         _ => None,
     };
-    let pushed = match Command::new("git")
+    let pushed = match crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(repo)
         .args(["rev-list", "--count", "origin/main..HEAD"])
@@ -518,8 +517,6 @@ mod tests {
     use std::collections::BTreeSet;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
-
     struct Scratch(PathBuf);
     impl Drop for Scratch {
         fn drop(&mut self) {
@@ -579,7 +576,7 @@ mod tests {
     }
 
     fn git(repo: &Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(repo)
             .args([
@@ -1041,7 +1038,7 @@ mod tests {
         git(&repo, &["add", "zero/intents/open/8-gone.md"]);
         git(&repo, &["commit", "-q", "-m", "close 8"]);
         let hash = String::from_utf8(
-            Command::new("git")
+            crate::git_env::git()
                 .arg("-C")
                 .arg(&repo)
                 .args(["rev-parse", "HEAD"])

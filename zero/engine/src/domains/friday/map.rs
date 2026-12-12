@@ -235,18 +235,8 @@ fn under(path: &str, dir: &str) -> bool {
     path == dir || path.starts_with(&format!("{dir}/"))
 }
 
-/// Drop every inherited GIT_ variable so git reads the repo it was given.
-pub(crate) fn scrub_git_env(cmd: &mut std::process::Command) {
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            cmd.env_remove(key);
-        }
-    }
-}
-
 fn git_log_command(repo: &Path) -> std::process::Command {
-    let mut cmd = std::process::Command::new("git");
-    scrub_git_env(&mut cmd);
+    let mut cmd = crate::git_env::git_scrubbed();
     cmd.arg("-C").arg(repo).args([
         "-c",
         "color.ui=false",
@@ -543,15 +533,9 @@ mod int316 {
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {
-        let mut cmd = std::process::Command::new("git");
-        super::scrub_git_env(&mut cmd);
-        let status = cmd
+        let status = crate::git_env::git()
             .args(args)
             .current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
             .status()
             .unwrap();
         assert!(status.success(), "{args:?}");
@@ -764,7 +748,7 @@ mod int316 {
 
 #[cfg(test)]
 mod int394_tests {
-    use super::{git_log_command, render_map, scrub_git_env};
+    use super::{git_log_command, render_map};
     use crate::domains::int379_support as support;
     use std::ffi::OsString;
 
@@ -816,7 +800,7 @@ mod int394_tests {
         std::env::set_var("GIT_FOO", "1");
         std::env::set_var("PATH", "/usr/bin:/bin");
         let mut cmd = std::process::Command::new("git");
-        scrub_git_env(&mut cmd);
+        crate::git_env::scrub_git_env(&mut cmd);
         assert!(removed(&cmd, "GIT_DIR"), "GIT_DIR was not removed");
         assert!(removed(&cmd, "GIT_FOO"), "GIT_FOO was not removed");
         assert!(!removed(&cmd, "PATH"), "PATH was removed");
@@ -824,13 +808,8 @@ mod int394_tests {
     }
 
     fn scrubbed(dir: &std::path::Path) -> std::process::Command {
-        let mut cmd = std::process::Command::new("git");
-        super::scrub_git_env(&mut cmd);
-        cmd.current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com");
+        let mut cmd = crate::git_env::git();
+        cmd.current_dir(dir);
         cmd
     }
 

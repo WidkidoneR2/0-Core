@@ -329,7 +329,7 @@ pub fn suggest(ctx: &AppContext) -> CoreResult<()> {
 
     let mut cli_churn: Vec<(String, usize)> = vec![];
     for file in &cli_files {
-        let output = std::process::Command::new("git")
+        let output = crate::git_env::git_scrubbed()
             .args([
                 "-C",
                 &ctx.core_root,
@@ -567,7 +567,7 @@ pub fn evolve_propose(ctx: &AppContext) -> CoreResult<()> {
     let mut high_churn = 0usize;
     let mut total_churn = 0usize;
     for file in &cli_files {
-        let output = std::process::Command::new("git")
+        let output = crate::git_env::git_scrubbed()
             .args([
                 "-C",
                 &ctx.core_root,

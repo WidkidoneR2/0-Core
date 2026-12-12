@@ -47,7 +47,7 @@ fn read_version() -> String {
 }
 
 fn read_git_head() -> String {
-    let output = std::process::Command::new("git")
+    let output = crate::git_env::git_scrubbed()
         .args([
             "-C",
             dirs::home_dir()

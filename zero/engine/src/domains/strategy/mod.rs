@@ -74,7 +74,7 @@ fn get_in_progress_intents(_ctx: &AppContext) -> Vec<String> {
 }
 
 fn get_recent_commits(ctx: &AppContext) -> u64 {
-    std::process::Command::new("git")
+    crate::git_env::git_scrubbed()
         .args(["-C", &ctx.core_root, "rev-list", "--count", "HEAD"])
         .output()
         .ok()

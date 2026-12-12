@@ -28,7 +28,12 @@ fn run(program: &str, core_root: &str, args: &[&str]) -> Result<String, String> 
 /// could-not-run answer without touching the real git. INT-274: stdout comes back as bytes,
 /// because a seal is a hash of exact bytes and a lossy decode could change them.
 fn run_bytes(program: &str, core_root: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new(program)
+    let mut cmd = if program == "git" {
+        crate::git_env::git_scrubbed()
+    } else {
+        Command::new(program)
+    };
+    let out = cmd
         .arg("-C")
         .arg(core_root)
         .args(args)
@@ -1328,7 +1333,7 @@ mod seals_tests {
     }
 
     fn git(dir: &str, args: &[&str]) {
-        let st = std::process::Command::new("git")
+        let st = crate::git_env::git()
             .arg("-C")
             .arg(dir)
             .args([
@@ -1478,7 +1483,7 @@ mod seals_tests {
     }
 
     fn git_out(dir: &str, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -1993,7 +1998,7 @@ mod g5_seal_guard_tests {
     }
 
     fn git(dir: &str, args: &[&str]) {
-        let st = Command::new("git")
+        let st = crate::git_env::git()
             .arg("-C")
             .arg(dir)
             .args([
@@ -2013,7 +2018,7 @@ mod g5_seal_guard_tests {
     }
 
     fn git_out(dir: &str, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -2274,8 +2279,6 @@ mod g5_seal_guard_tests {
 mod g4_trace_by_seal_tests {
     use super::{check_commit_seal, seal_commits, seal_digest, seal_notes, SealCheck};
     use std::path::{Path, PathBuf};
-    use std::process::Command;
-
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -2284,7 +2287,7 @@ mod g4_trace_by_seal_tests {
     }
 
     fn git(dir: &str, args: &[&str]) {
-        let st = Command::new("git")
+        let st = crate::git_env::git()
             .arg("-C")
             .arg(dir)
             .args([
@@ -2304,7 +2307,7 @@ mod g4_trace_by_seal_tests {
     }
 
     fn git_out(dir: &str, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -2416,10 +2419,8 @@ mod g4_trace_by_seal_tests {
 
 #[cfg(test)]
 mod int320_trace_tests {
-    use std::process::Command;
-
     fn git(repo: &std::path::Path, args: &[&str]) {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .arg("-C")
             .arg(repo)
             .args(args)
@@ -2464,7 +2465,7 @@ mod int320_trace_tests {
         git(&repo, &["add", "zero/intents"]);
         git(&repo, &["commit", "-q", "-m", "add 318"]);
         let hash = String::from_utf8(
-            Command::new("git")
+            crate::git_env::git()
                 .args(["-C", repo.to_str().unwrap(), "rev-parse", "HEAD"])
                 .output()
                 .unwrap()
@@ -2510,7 +2511,7 @@ mod int320_trace_tests {
         git(&repo, &["config", "user.name", "test"]);
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
         let hash = String::from_utf8(
-            Command::new("git")
+            crate::git_env::git()
                 .args(["-C", repo.to_str().unwrap(), "rev-parse", "HEAD"])
                 .output()
                 .unwrap()

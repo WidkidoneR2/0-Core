@@ -303,7 +303,7 @@ fn get_rust_version() -> String {
 }
 
 fn get_git_remote(core_root: &str) -> String {
-    Command::new("git")
+    crate::git_env::git_scrubbed()
         .args(["-C", core_root, "remote", "get-url", "origin"])
         .output()
         .ok()
@@ -313,7 +313,7 @@ fn get_git_remote(core_root: &str) -> String {
 }
 
 fn get_commit_count(core_root: &str) -> usize {
-    Command::new("git")
+    crate::git_env::git_scrubbed()
         .args(["-C", core_root, "rev-list", "--count", "HEAD"])
         .output()
         .ok()

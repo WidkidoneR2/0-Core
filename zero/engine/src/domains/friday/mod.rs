@@ -2047,7 +2047,7 @@ mod seed_count_tests {
         )
         .unwrap();
         let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
+            let output = crate::git_env::git()
                 .args(args)
                 .current_dir(&repo)
                 .env("GIT_AUTHOR_NAME", "test")
@@ -2103,7 +2103,7 @@ mod voice_tests {
         let repo = dir.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
+            let status = crate::git_env::git()
                 .args(args)
                 .current_dir(&repo)
                 .env("GIT_AUTHOR_NAME", "test")
@@ -2235,7 +2235,7 @@ mod int315 {
     /// The milestone reads git, so the fixture is a real history. commit_patterns
     /// stays at one row: a count taken from that table cannot reach 2000.
     fn seed_commits(repo: &std::path::Path, n: u32) {
-        let status = std::process::Command::new("git")
+        let status = crate::git_env::git()
             .args(["init"])
             .current_dir(repo)
             .status()
@@ -2254,7 +2254,7 @@ mod int315 {
                 "commit {branch}\nmark :{i}\nauthor Test <test@example.com> 1700000000 +0000\ncommitter Test <test@example.com> 1700000000 +0000\ndata 2\nx\n{from}\n"
             ));
         }
-        let mut child = std::process::Command::new("git")
+        let mut child = crate::git_env::git()
             .args(["fast-import", "--quiet"])
             .current_dir(repo)
             .stdin(std::process::Stdio::piped())
@@ -2559,7 +2559,7 @@ mod int316 {
     }
 
     fn seed_commits(repo: &std::path::Path, n: u32) {
-        let status = std::process::Command::new("git")
+        let status = crate::git_env::git()
             .args(["init"])
             .current_dir(repo)
             .status()
@@ -2578,7 +2578,7 @@ mod int316 {
                 "commit {branch}\nmark :{i}\nauthor Test <test@example.com> 1700000000 +0000\ncommitter Test <test@example.com> 1700000000 +0000\ndata 2\nx\n{from}\n"
             ));
         }
-        let mut child = std::process::Command::new("git")
+        let mut child = crate::git_env::git()
             .args(["fast-import", "--quiet"])
             .current_dir(repo)
             .stdin(std::process::Stdio::piped())

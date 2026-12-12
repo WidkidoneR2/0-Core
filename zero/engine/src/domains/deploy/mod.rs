@@ -61,7 +61,7 @@ pub fn check(ctx: &AppContext, tool: &str) -> CoreResult<()> {
         }
     }
     // Check for uncommitted changes
-    let git_status = std::process::Command::new("git")
+    let git_status = crate::git_env::git_scrubbed()
         .args(["-C", &ctx.core_root, "status", "--porcelain"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -130,7 +130,7 @@ pub fn record(
         .unwrap_or_default();
 
     // Read git hash
-    let commit = std::process::Command::new("git")
+    let commit = crate::git_env::git_scrubbed()
         .args(["-C", &ctx.core_root, "rev-parse", "--short", "HEAD"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())

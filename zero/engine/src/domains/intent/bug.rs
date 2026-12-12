@@ -3074,7 +3074,7 @@ mod bug_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str], when: &str| -> String {
-            let out = std::process::Command::new("git")
+            let out = crate::git_env::git()
                 .arg("-C")
                 .arg(&dir)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -3678,7 +3678,7 @@ mod int391_bug_report_tests {
         record("F-0001", "2026-11-01", "still open");
         record("F-0002", "2026-12-08", "now solved");
         let git = |args: &[&str], when: &str| {
-            let out = std::process::Command::new("git")
+            let out = crate::git_env::git()
                 .arg("-C")
                 .arg(&dir)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -3822,7 +3822,7 @@ mod int391_bug_report_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = crate::git_env::git()
                 .arg("-C")
                 .arg(&dir)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -3902,7 +3902,7 @@ mod int391_bug_report_tests {
         )
         .unwrap();
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = crate::git_env::git()
                 .arg("-C")
                 .arg(&dir)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t"])

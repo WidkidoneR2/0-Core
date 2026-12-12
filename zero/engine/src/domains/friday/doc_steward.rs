@@ -15,7 +15,7 @@ pub fn analyze_commit(ctx: &AppContext) -> CoreResult<()> {
     super::ensure_tables(ctx)?;
     let db = &ctx.runtime.db;
     // Get last commit hash and message
-    let git_output = std::process::Command::new("git")
+    let git_output = crate::git_env::git_scrubbed()
         .args(["-C", &ctx.core_root, "log", "-1", "--format=%H|%s|%b"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
@@ -39,7 +39,7 @@ pub fn analyze_commit(ctx: &AppContext) -> CoreResult<()> {
         return Ok(());
     }
     // Get diff stats
-    let diff_output = std::process::Command::new("git")
+    let diff_output = crate::git_env::git_scrubbed()
         .args(["-C", &ctx.core_root, "diff", "--name-only", "HEAD~1..HEAD"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())

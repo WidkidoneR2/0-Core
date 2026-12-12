@@ -89,7 +89,7 @@ fn get_tool_version(source: &Path) -> String {
 }
 
 fn current_commit() -> String {
-    Command::new("git")
+    crate::git_env::git_scrubbed()
         .args(["rev-parse", "--short", "HEAD"])
         .current_dir(paths::core_dir())
         .output()

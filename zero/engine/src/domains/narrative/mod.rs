@@ -7,8 +7,6 @@ use crate::app::context::AppContext;
 use crate::capabilities::Capability;
 use crate::errors::CoreResult;
 use colored::*;
-use std::process::Command;
-
 pub fn run(ctx: &AppContext, since: Option<&str>, intent: Option<&str>) -> CoreResult<()> {
     ctx.capabilities
         .require("narrative", &[Capability::FilesystemReadHome])?;
@@ -45,7 +43,7 @@ fn full_narrative(ctx: &AppContext, since: Option<&str>) -> CoreResult<()> {
     println!("  │  {}", "Chapter II — Growth".bright_white().bold());
     println!("  │");
 
-    let commit_count = Command::new("git")
+    let commit_count = crate::git_env::git_scrubbed()
         .args(["-C", core_root, "rev-list", "--count", "HEAD"])
         .output()
         .ok()
@@ -53,7 +51,7 @@ fn full_narrative(ctx: &AppContext, since: Option<&str>) -> CoreResult<()> {
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|| "?".to_string());
 
-    let first_commit_date = Command::new("git")
+    let first_commit_date = crate::git_env::git_scrubbed()
         .args([
             "-C",
             core_root,
@@ -284,7 +282,7 @@ fn intent_narrative(ctx: &AppContext, intent_id: &str) -> CoreResult<()> {
         println!("  │");
 
         // Show git commits referencing this intent
-        let log = Command::new("git")
+        let log = crate::git_env::git_scrubbed()
             .args([
                 "-C",
                 core_root,

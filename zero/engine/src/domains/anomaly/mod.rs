@@ -8,8 +8,6 @@ use crate::app::context::AppContext;
 use crate::capabilities::Capability;
 use crate::errors::CoreResult;
 use colored::*;
-use std::process::Command;
-
 #[derive(Debug)]
 struct Anomaly {
     description: String,
@@ -212,7 +210,7 @@ fn unintended_pathspecs() -> Vec<String> {
 
 fn detect_unintented_commits(core_root: &str) -> Vec<Anomaly> {
     let mut anomalies = Vec::new();
-    let output = Command::new("git")
+    let output = crate::git_env::git_scrubbed()
         .args([
             "-C",
             core_root,
@@ -259,7 +257,7 @@ fn detect_unintented_commits(core_root: &str) -> Vec<Anomaly> {
 
 fn detect_registry_anomalies(core_root: &str) -> Vec<Anomaly> {
     let mut anomalies = Vec::new();
-    let output = Command::new("git")
+    let output = crate::git_env::git_scrubbed()
         .args([
             "-C",
             core_root,

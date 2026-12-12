@@ -8,7 +8,7 @@ use crate::app::context::AppContext;
 
 /// `4` or `unknown`. A missing git is not a zero.
 pub fn commits_since_local_midnight(repo: &Path) -> String {
-    let out = std::process::Command::new("git")
+    let out = crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(repo)
         .args(["rev-list", "--count", "--since=midnight", "HEAD"])
@@ -28,7 +28,7 @@ pub fn commits_since_local_midnight(repo: &Path) -> String {
 
 /// Commits on `repo`, or nothing when git cannot be asked. A missing repo is not zero.
 pub(crate) fn git_commit_count(repo: &Path) -> Option<i64> {
-    let output = std::process::Command::new("git")
+    let output = crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(repo)
         .args(["rev-list", "--count", "HEAD"])
@@ -47,7 +47,7 @@ pub(crate) fn git_commit_count(repo: &Path) -> Option<i64> {
 /// Commits at or after `since_unix`, or nothing when git cannot be asked.
 pub(crate) fn git_commits_since(repo: &Path, since_unix: i64) -> Option<i64> {
     let since = format!("--since=@{since_unix}");
-    let output = std::process::Command::new("git")
+    let output = crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(repo)
         .args(["rev-list", "--count", since.as_str(), "HEAD"])
@@ -163,7 +163,7 @@ pub fn rank_plain(row: &RoomRank) -> String {
 }
 
 fn git_latest_ts(repo: &Path, args: &[String]) -> Option<i64> {
-    let output = std::process::Command::new("git")
+    let output = crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -421,7 +421,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         if with_commit {
             let run = |args: &[&str]| {
-                let status = std::process::Command::new("git")
+                let status = crate::git_env::git()
                     .args(args)
                     .current_dir(&dir)
                     .env("GIT_AUTHOR_NAME", "test")

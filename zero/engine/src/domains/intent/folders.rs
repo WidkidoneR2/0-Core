@@ -147,7 +147,7 @@ fn lifecycle_history_id(path: &str) -> Option<u32> {
 }
 
 fn git_stdout(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -331,7 +331,7 @@ mod tests {
         fs::create_dir_all(intents.join("complete")).unwrap();
         fs::write(intents.join("complete/319-old.md"), "old\n").unwrap();
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = crate::git_env::git()
                 .arg("-C")
                 .arg(&root)
                 .args(args)

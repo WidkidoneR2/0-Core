@@ -7,8 +7,6 @@ use crate::app::context::AppContext;
 use crate::capabilities::Capability;
 use crate::errors::CoreResult;
 use colored::*;
-use std::process::Command;
-
 // ── Tool Score ────────────────────────────────────────────────────────────────
 
 #[derive(Debug)]
@@ -132,7 +130,7 @@ fn score_tool(ctx: &AppContext, name: &str, core_root: &str) -> ToolScore {
 
     // ── Recency score (25%) — days since last git commit ──────────────────
     let (recency_score, last_commit_days) = {
-        let output = Command::new("git")
+        let output = crate::git_env::git_scrubbed()
             .args([
                 "-C",
                 core_root,
@@ -200,7 +198,7 @@ fn score_tool(ctx: &AppContext, name: &str, core_root: &str) -> ToolScore {
 
     // ── Version currency score (25%) ──────────────────────────────────────
     let version_score = {
-        let output = Command::new("git")
+        let output = crate::git_env::git_scrubbed()
             .args([
                 "-C",
                 core_root,
