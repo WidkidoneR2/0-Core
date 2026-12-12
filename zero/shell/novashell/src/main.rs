@@ -34,6 +34,8 @@ mod safety_guard;
 #[cfg(test)]
 mod test_env;
 #[cfg(test)]
+mod test_git;
+#[cfg(test)]
 mod tests;
 use colored::Colorize;
 mod completion;

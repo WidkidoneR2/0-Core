@@ -1296,4 +1296,21 @@ mod int394_tests {
         let (open, why) = is_complete_command("echo a\\");
         assert!(!open, "{why}");
     }
+
+    #[test]
+    fn int394_f0095_a_doubled_backslash_does_not_hide_a_quote() {
+        let (done, why) = is_complete_command("echo \\\\'a'");
+        assert!(done, "{why}");
+        assert_eq!(strip_unquoted_comments("echo \\\\'a' # n"), "echo \\\\'a'");
+        let (done, why) = is_complete_command("echo \\\\'a' [");
+        assert!(!done && why == "unclosed bracket", "{done} {why}");
+    }
+
+    #[test]
+    fn int394_f0095_three_backslashes_leave_the_quote_closed() {
+        let (done, why) = is_complete_command("echo \\\\\\'");
+        assert!(done, "{why}");
+        let (done, why) = is_complete_command("echo 'x\\'");
+        assert!(done, "{why}");
+    }
 }

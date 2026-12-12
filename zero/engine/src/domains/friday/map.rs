@@ -823,6 +823,37 @@ mod int394_tests {
         println!("scrubbed");
     }
 
+    fn scrubbed(dir: &std::path::Path) -> std::process::Command {
+        let mut cmd = std::process::Command::new("git");
+        super::scrub_git_env(&mut cmd);
+        cmd.current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com");
+        cmd
+    }
+
+    fn write_cargo_cache_tree(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir.join("registry")).unwrap();
+        std::fs::create_dir_all(dir.join("zero/cargo-cache/src")).unwrap();
+        std::fs::write(
+            dir.join("registry/tools.toml"),
+            "[[tool]]\nname = \"cargo-cache\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("zero/cargo-cache/Cargo.toml"),
+            "[package]\nname = \"cargo-cache\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("zero/cargo-cache/src/lib.rs"),
+            "fn cargo_cache() {}\n",
+        )
+        .unwrap();
+    }
+
     #[test]
     fn int394_f0206_render_map_ignores_a_git_dir_from_the_caller() {
         if !support::in_child() {
@@ -834,33 +865,40 @@ mod int394_tests {
             return;
         }
         std::env::set_var("PATH", "/usr/bin:/bin");
-        let decoy = std::env::temp_dir().join(format!("int394-decoy-{}", std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let decoy = std::env::temp_dir().join(format!("int394-decoy-{nanos}"));
+        let target = std::env::temp_dir().join(format!("int394-target-{nanos}"));
         let _ = std::fs::remove_dir_all(&decoy);
-        std::fs::create_dir_all(decoy.join("bin")).unwrap();
-        std::fs::write(decoy.join("bin/cargo-cache"), "bin\n").unwrap();
-        let git = |args: &[&str]| {
-            let st = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&decoy)
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@example.com")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@example.com")
-                .status()
-                .unwrap();
-            assert!(st.success(), "{args:?}");
-        };
-        git(&["init"]);
-        git(&["add", "."]);
-        git(&["commit", "-m", "registry: cargo-cache has no crate"]);
-        let target = std::env::temp_dir().join(format!("int394-target-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&target);
-        std::fs::create_dir_all(target.join("registry")).unwrap();
-        std::fs::write(
-            target.join("registry/tools.toml"),
-            "[[tool]]\nname = \"cargo-cache\"\n",
-        )
-        .unwrap();
+        write_cargo_cache_tree(&decoy);
+        write_cargo_cache_tree(&target);
+        assert!(scrubbed(&decoy).args(["init"]).status().unwrap().success());
+        assert!(scrubbed(&decoy)
+            .args(["add", "."])
+            .status()
+            .unwrap()
+            .success());
+        assert!(scrubbed(&decoy)
+            .args(["commit", "-m", "INT-310: touch the crate"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(scrubbed(&target).args(["init"]).status().unwrap().success());
+        assert!(scrubbed(&target)
+            .args(["add", "."])
+            .status()
+            .unwrap()
+            .success());
+        assert!(scrubbed(&target)
+            .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00")
+            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00")
+            .args(["commit", "-m", "old tree"])
+            .status()
+            .unwrap()
+            .success());
         std::env::set_var("GIT_DIR", decoy.join(".git"));
         let text = render_map(&target);
         let line = text
@@ -875,6 +913,87 @@ mod int394_tests {
         println!("no spark");
         let _ = std::fs::remove_dir_all(&decoy);
         let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn int394_f0210_a_test_git_helper_cannot_reach_an_inherited_git_dir() {
+        if !support::in_child() {
+            let text = support::run_child(
+                module_path!(),
+                "int394_f0210_a_test_git_helper_cannot_reach_an_inherited_git_dir",
+            );
+            assert!(text.contains("decoy unchanged"), "{text}");
+            assert!(text.contains("temp has a commit"), "{text}");
+            return;
+        }
+        std::env::set_var("PATH", "/usr/bin:/bin");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let decoy = std::env::temp_dir().join(format!("int394-gitdir-{nanos}"));
+        let temp = std::env::temp_dir().join(format!("int394-temp-{nanos}"));
+        let _ = std::fs::remove_dir_all(&decoy);
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::write(decoy.join("f"), "one\n").unwrap();
+        assert!(scrubbed(&decoy).args(["init"]).status().unwrap().success());
+        assert!(scrubbed(&decoy)
+            .args(["add", "f"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(scrubbed(&decoy)
+            .args(["commit", "-m", "one"])
+            .status()
+            .unwrap()
+            .success());
+        let read = |args: &[&str]| {
+            let out = scrubbed(&decoy).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let before = (
+            read(&["rev-parse", "HEAD"]),
+            read(&["for-each-ref"]),
+            read(&["count-objects", "-v"]),
+        );
+        std::env::set_var("GIT_DIR", decoy.join(".git"));
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::write(temp.join("a"), "a\n").unwrap();
+        assert!(crate::git_env::git()
+            .current_dir(&temp)
+            .args(["init"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(crate::git_env::git()
+            .current_dir(&temp)
+            .args(["add", "a"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(crate::git_env::git()
+            .current_dir(&temp)
+            .args(["commit", "-m", "temp"])
+            .status()
+            .unwrap()
+            .success());
+        let after = (
+            read(&["rev-parse", "HEAD"]),
+            read(&["for-each-ref"]),
+            read(&["count-objects", "-v"]),
+        );
+        assert_eq!(before, after, "the decoy changed");
+        let head = scrubbed(&temp)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(head.status.success(), "temp has no commit");
+        println!("decoy unchanged");
+        println!("temp has a commit");
+        let _ = std::fs::remove_dir_all(&decoy);
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod capabilities;
 mod cli;
 mod domains;
 mod errors;
+mod git_env;
 mod logging;
 mod runtime;
 
