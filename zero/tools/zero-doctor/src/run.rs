@@ -145,7 +145,8 @@ mod tests {
         // ⭐ DERIVED, NOT COPIED. Every outcome the quick scan produces must be one the
         // registry declared critical -- there is no second list it could disagree with.
         let text = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/doctor/checks.toml"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../registry/doctor/checks.toml"),
         )
         .expect("the check set is readable");
         let reg = Registry::parse(&text, "checks.toml").expect("it parses");

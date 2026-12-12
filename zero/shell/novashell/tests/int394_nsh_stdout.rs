@@ -56,7 +56,11 @@ fn run(line: &str) -> Ran {
 #[test]
 fn int394_f0105_three_commands_keep_stdout_clean() {
     let ran = run("echo a; echo b; echo c");
-    assert_eq!(ran.stdout, "a\nb\nc\n", "stdout {:?} stderr {:?}", ran.stdout, ran.stderr);
+    assert_eq!(
+        ran.stdout, "a\nb\nc\n",
+        "stdout {:?} stderr {:?}",
+        ran.stdout, ran.stderr
+    );
     assert!(ran.stderr.contains("[1/3]"), "{}", ran.stderr);
     assert!(ran.stderr.contains("[3/3]"), "{}", ran.stderr);
 }
@@ -64,7 +68,11 @@ fn int394_f0105_three_commands_keep_stdout_clean() {
 #[test]
 fn int394_f0105_a_skipped_part_is_marked_on_stderr() {
     let ran = run("false && echo x; echo y");
-    assert_eq!(ran.stdout, "y\n", "stdout {:?} stderr {:?}", ran.stdout, ran.stderr);
+    assert_eq!(
+        ran.stdout, "y\n",
+        "stdout {:?} stderr {:?}",
+        ran.stdout, ran.stderr
+    );
     assert!(ran.stderr.contains("skipped"), "{}", ran.stderr);
     assert!(!ran.stdout.contains("skipped"), "{}", ran.stdout);
 }

@@ -769,7 +769,8 @@ mod int394_tests {
     use std::ffi::OsString;
 
     fn removed(cmd: &std::process::Command, name: &str) -> bool {
-        cmd.get_envs().any(|(key, val)| key == OsString::from(name) && val.is_none())
+        cmd.get_envs()
+            .any(|(key, val)| key == OsString::from(name) && val.is_none())
     }
 
     #[test]
@@ -862,9 +863,15 @@ mod int394_tests {
         .unwrap();
         std::env::set_var("GIT_DIR", decoy.join(".git"));
         let text = render_map(&target);
-        let line = text.lines().find(|l| l.contains("cargo-cache")).unwrap_or("");
+        let line = text
+            .lines()
+            .find(|l| l.contains("cargo-cache"))
+            .unwrap_or("");
         println!("line={line:?} map={text:?}");
-        assert!(!line.is_empty() && !line.contains('\u{2726}'), "spark on {line:?}");
+        assert!(
+            !line.is_empty() && !line.contains('\u{2726}'),
+            "spark on {line:?}"
+        );
         println!("no spark");
         let _ = std::fs::remove_dir_all(&decoy);
         let _ = std::fs::remove_dir_all(&target);

@@ -1,8 +1,8 @@
 //! Run the real check set end to end. `cargo run -p zero-doctor --example run`
 
 fn main() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../registry/doctor/checks.toml");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/doctor/checks.toml");
     let reg = match zero_doctor::Registry::load(&path) {
         Ok(r) => r,
         Err(e) => {

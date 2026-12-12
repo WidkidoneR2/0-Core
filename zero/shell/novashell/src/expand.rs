@@ -1278,10 +1278,7 @@ mod int394_tests {
 
     #[test]
     fn int394_f0095_a_hash_after_a_single_quoted_backslash_is_a_comment() {
-        assert_eq!(
-            strip_unquoted_comments("echo 'a\\' # note"),
-            "echo 'a\\'"
-        );
+        assert_eq!(strip_unquoted_comments("echo 'a\\' # note"), "echo 'a\\'");
     }
 
     #[test]

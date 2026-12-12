@@ -6791,11 +6791,9 @@ mod int394_term_tests {
             return (0, None, None);
         }
         let (code, cmd): (Option<i32>, String) = conn
-            .query_row(
-                "SELECT exit_code, command FROM term_commands",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row("SELECT exit_code, command FROM term_commands", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         (n, code, Some(cmd))
     }

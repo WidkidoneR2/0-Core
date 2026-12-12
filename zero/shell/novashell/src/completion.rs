@@ -951,10 +951,7 @@ mod int394_tests {
         let db = StateDb::open_in_memory().unwrap();
         let helper = ShellHelper::new(&db);
         let (_, cands) = helper.completions_for("core intent ");
-        assert!(
-            cands.iter().any(|c| c == "core intent gates"),
-            "{cands:?}"
-        );
+        assert!(cands.iter().any(|c| c == "core intent gates"), "{cands:?}");
         assert!(cands.iter().any(|c| c == "core intent auto-link"));
         assert!(cands.iter().any(|c| c == "core intent validate"));
     }
