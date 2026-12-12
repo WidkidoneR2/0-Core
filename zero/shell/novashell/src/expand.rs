@@ -218,7 +218,7 @@ fn strip_unquoted_comments(buf: &str) -> String {
             let mut prev = '\0';
             let mut idx = None;
             for (i, ch) in l.char_indices() {
-                if prev == '\\' {
+                if prev == '\\' && !in_s {
                     prev = ch;
                     continue;
                 }
@@ -235,7 +235,7 @@ fn strip_unquoted_comments(buf: &str) -> String {
                 prev = ch;
             }
             if let Some(i) = idx {
-                l[..i].to_string()
+                l[..i].trim_end().to_string()
             } else {
                 l.to_string()
             }
@@ -301,7 +301,7 @@ pub fn is_complete_command(buf: &str) -> (bool, &'static str) {
     let mut in_d = false;
     let mut prev = '\0';
     for ch in cleaned.chars() {
-        if prev == '\\' {
+        if prev == '\\' && !in_s {
             prev = ch;
             continue;
         }
@@ -326,7 +326,7 @@ pub fn is_complete_command(buf: &str) -> (bool, &'static str) {
     let mut in_d2 = false;
     let mut prev2 = '\0';
     for ch in cleaned.chars() {
-        if prev2 == '\\' {
+        if prev2 == '\\' && !in_s2 {
             prev2 = ch;
             continue;
         }
