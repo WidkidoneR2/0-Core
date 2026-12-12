@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::app::context::AppContext;
 use crate::capabilities::Capability;
 use crate::errors::CoreResult;
@@ -226,34 +225,6 @@ pub(crate) fn is_index_frontmatter(content: &str) -> bool {
         .nth(1)
         .map(|fm| fm.lines().any(|l| l.trim() == "type: index"))
         .unwrap_or(false)
-}
-
-/// Display-only. `INT-310 2/5 gates`. cicomplete does not read this.
-pub fn gate_progress_line(id: &str, done: usize, total: usize) -> String {
-    format!("INT-{id} {done}/{total} gates")
-}
-
-/// One line per in-progress intent. Records stay out. Nothing is written.
-pub fn gate_progress_lines() -> Vec<String> {
-    let mut lines: Vec<String> = read_open()
-        .into_iter()
-        .filter(|row| row.intent.status == "in-progress")
-        .filter(|row| {
-            !crate::domains::intent::folders::RECORDS.contains(&row.intent.folder.as_str())
-        })
-        .map(|row| {
-            let total = row.gates.gates.len();
-            let done = row
-                .gates
-                .gates
-                .iter()
-                .filter(|gate| gate.state == gates::GateState::Done)
-                .count();
-            gate_progress_line(&row.intent.id, done, total)
-        })
-        .collect();
-    lines.sort();
-    lines
 }
 
 fn load_all(ctx: &AppContext) -> Vec<Intent> {
@@ -3788,12 +3759,6 @@ pub const TEMPLATES: &[(&str, &str, &str, &str)] = &[
     ("philosophy", "philosophy", "philosophy", "complete"),
 ];
 
-/// Delegates to `folders::next_number`, the ONE numberer: the lifecycle directories share a counter
-/// because a file MOVES between them (decisions/137), and each record directory owns its own.
-fn next_id(category: &str) -> u32 {
-    folders::next_number(&zero_core::paths::intents_dir(), category)
-}
-
 /// Chronological history. Ported from rust-tools/intent's cmd_timeline, which walked eight
 /// folders and omitted `in-progress` -- it never once showed an active intent. load_all()
 /// walks all nine.
@@ -6852,12 +6817,7 @@ mod add_and_note_tests {
 
 #[cfg(test)]
 mod read_open_tests {
-    use super::{gate_progress_line, read_open};
-
-    #[test]
-    fn the_progress_line_names_the_intent_and_the_gates() {
-        assert_eq!(gate_progress_line("310", 2, 5), "INT-310 2/5 gates");
-    }
+    use super::read_open;
 
     #[test]
     fn read_open_attaches_the_gate_reader() {

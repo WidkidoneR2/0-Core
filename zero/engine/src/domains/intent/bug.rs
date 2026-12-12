@@ -756,7 +756,6 @@ pub struct Problem {
 /// What `core bug check` prints and the exit it ends with, as a value: 0 clean, 1 problems
 /// found, 3 the ledger could not be checked.
 pub struct Checked {
-    pub problems: Vec<Problem>,
     pub text: String,
     pub code: i32,
 }
@@ -770,7 +769,6 @@ pub fn check(records: &[Record], trailers: &Result<Trailers, String>) -> Checked
         Ok(t) => t,
         Err(e) => {
             return Checked {
-                problems: Vec::new(),
                 text: format!(
                     "unknown -- git could not be read ({}); nothing was checked\n",
                     e
@@ -860,11 +858,7 @@ pub fn check(records: &[Record], trailers: &Result<Trailers, String>) -> Checked
         ));
     }
     let code = if problems.is_empty() { 0 } else { 1 };
-    Checked {
-        problems,
-        text,
-        code,
-    }
+    Checked { text, code }
 }
 
 /// `core bug check` -- INT-300 G8. The domain owns its exit: 0 clean, 1 problems found, 3 the
@@ -2123,7 +2117,6 @@ mod bug_tests {
         ];
         let got = check(&records, &trailers(&[("F-0001", "abc1234")], &[]));
         assert_eq!(got.code, 0, "{}", got.text);
-        assert!(got.problems.is_empty());
         assert!(
             got.text
                 .contains("clean -- 2 records and 1 Fixes values read, nothing wrong"),
@@ -2139,9 +2132,8 @@ mod bug_tests {
         let records = vec![full("F-0046", "no", "a.rs:1")];
         let got = check(&records, &trailers(&[], &[("F-0046 later", "23c7310e")]));
         assert_eq!(got.code, 1);
-        assert_eq!(got.problems.len(), 1);
-        assert_eq!(got.problems[0].kind, "malformed-fixes");
-        assert_eq!(got.problems[0].subject, "23c7310e");
+        assert!(got.text.contains("malformed-fixes"), "{}", got.text);
+        assert!(got.text.contains("23c7310e"), "{}", got.text);
         assert!(got.text.contains("F-0046 later"), "{}", got.text);
     }
 
@@ -2151,9 +2143,8 @@ mod bug_tests {
         let records = vec![full("F-0001", "no", "a.rs:1")];
         let got = check(&records, &trailers(&[("F-0099", "abc1234")], &[]));
         assert_eq!(got.code, 1);
-        assert_eq!(got.problems.len(), 1);
-        assert_eq!(got.problems[0].kind, "fixes-no-record");
-        assert_eq!(got.problems[0].subject, "abc1234");
+        assert!(got.text.contains("fixes-no-record"), "{}", got.text);
+        assert!(got.text.contains("abc1234"), "{}", got.text);
     }
 
     /// INT-300 G8, R3: a closure that also has a fix is reported. A closure with no fix, and a
@@ -2167,9 +2158,8 @@ mod bug_tests {
         ];
         let named = [("F-0001", "abc1234"), ("F-0003", "def5678")];
         let got = check(&records, &trailers(&named, &[]));
-        assert_eq!(got.problems.len(), 1, "{}", got.text);
-        assert_eq!(got.problems[0].kind, "closed-and-fixed");
-        assert_eq!(got.problems[0].subject, "F-0001");
+        assert!(got.text.contains("closed-and-fixed"), "{}", got.text);
+        assert!(got.text.contains("F-0001"), "{}", got.text);
     }
 
     /// INT-300 G8: a record that lacks a field says which, and a record with no location is its
@@ -2179,20 +2169,8 @@ mod bug_tests {
         let bare = parse_record("---\nid: F-0001\nat: a.rs:1\n---\n");
         let records = vec![bare, full("F-0002", "no", "unknown")];
         let got = check(&records, &trailers(&[], &[]));
-        let kinds: Vec<(&str, &str)> = got
-            .problems
-            .iter()
-            .map(|p| (p.subject.as_str(), p.kind))
-            .collect();
-        assert_eq!(
-            kinds,
-            vec![
-                ("F-0001", "missing-field"),
-                ("F-0001", "missing-field"),
-                ("F-0001", "missing-field"),
-                ("F-0002", "no-location"),
-            ]
-        );
+        assert_eq!(got.text.matches("missing-field").count(), 3, "{}", got.text);
+        assert!(got.text.contains("no-location"), "{}", got.text);
         assert!(got.text.contains("what is missing"), "{}", got.text);
         assert_eq!(got.code, 1);
     }
@@ -2204,7 +2182,6 @@ mod bug_tests {
         let records = vec![full("F-0001", "no", "a.rs:1")];
         let got = check(&records, &Err("no git here".to_string()));
         assert_eq!(got.code, 3);
-        assert!(got.problems.is_empty());
         assert!(got.text.contains("unknown"), "{}", got.text);
         assert!(got.text.contains("no git here"), "{}", got.text);
         assert!(!got.text.contains("clean"), "{}", got.text);

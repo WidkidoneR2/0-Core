@@ -161,6 +161,7 @@ pub fn unmarked_mentions(message: &str) -> Vec<String> {
 }
 
 /// One line per commit: the hash, a TAB, then the ids its Fixes: trailers name, comma-separated.
+#[allow(dead_code)] // kept: an unwired guard, see INT-394
 fn parse_fixes(text: &str) -> Vec<(String, String)> {
     split_trailers(text).named
 }
@@ -1066,6 +1067,7 @@ fn print_seals(rows: Vec<SealRow>, count: usize, wanted: Option<&str>) -> i32 {
 /// `commit-msg` applies the same rules and does not call this: the hook must not need cargo.
 /// A message with no `Intent: INT-xxx` trailer is left alone.
 #[derive(Debug, PartialEq, Clone)]
+#[allow(dead_code)] // kept: an unwired guard, see INT-394
 pub enum MessageGate {
     /// No Intent: INT-xxx trailer.
     Untouched,
@@ -1097,6 +1099,7 @@ fn is_seal_token(value: &str) -> bool {
 }
 
 /// Trailers git would keep, as `git interpret-trailers --parse` prints them.
+#[allow(dead_code)] // kept: an unwired guard, see INT-394
 fn interpret_trailers(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut child = Command::new("git")
         .args(["interpret-trailers", "--parse"])
@@ -1139,6 +1142,7 @@ fn interpret_trailers(text: &str) -> Result<Vec<(String, String)>, String> {
 
 /// What the commit-msg hook decides. The hook is a shell script and does not call this;
 /// the two must agree, and g5_commit_msg_hook runs the script.
+#[allow(dead_code)] // kept: an unwired guard, see INT-394
 pub fn commit_message_gate(text: &str) -> Result<MessageGate, String> {
     let mut intent: Option<String> = None;
     let mut sealed = false;

@@ -4,7 +4,9 @@
 //! parses a finding file or a Fixes trailer a second time.
 
 use super::bug::{day_number, story, FixFacts};
-use super::findings::{parse_record, Record};
+#[cfg(test)]
+use super::findings::parse_record;
+use super::findings::Record;
 use super::trace::{state_of, State};
 use std::collections::HashMap;
 
@@ -327,11 +329,6 @@ pub fn paint(row: &FindingRow, color: bool) -> Paint {
 /// one story the bug report already prints.
 pub fn detail_text(record: &Record, state: &State, facts: &[FixFacts]) -> String {
     story(record, state, facts).text
-}
-
-/// Read one finding record the way the ledger writes it.
-pub fn record_from(body: &str) -> Record {
-    parse_record(body)
 }
 
 /// A row plus the text Enter shows.
