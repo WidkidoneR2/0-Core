@@ -4895,7 +4895,7 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
 /// ⚠️ INT-201: lifted out of the postexec tail so its inputs are STATED rather than ambient.
 /// The dedupe set is session state and belongs to the REPL, not to execution -- a `-c` caller
 /// must never reach this. The INT-296 citation is pre-migration and is kept verbatim.
-/// Today's prompt row: always inserted, unknown exit stored as 0.
+/// A prompt row only when a command ran. An unknown exit is NULL, not 0.
 fn record_term_command(
     conn: &rusqlite::Connection,
     session: &str,
@@ -4904,11 +4904,13 @@ fn record_term_command(
     exit: Option<i32>,
     elapsed_ms: Option<i64>,
 ) -> rusqlite::Result<usize> {
-    let _ = ran;
+    if !ran {
+        return Ok(0);
+    }
     conn.execute(
         "INSERT INTO term_commands (session_id, working_dir, exit_code, duration_ms, command) \
          SELECT ?, ?, ?, ?, command FROM shell_history WHERE command NOT LIKE 'TIMING:%' ORDER BY id DESC LIMIT 1",
-        rusqlite::params![session, cwd, exit.unwrap_or(0), elapsed_ms.unwrap_or(0)],
+        rusqlite::params![session, cwd, exit, elapsed_ms],
     )
 }
 
