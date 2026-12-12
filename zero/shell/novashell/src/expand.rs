@@ -219,7 +219,7 @@ fn strip_unquoted_comments(buf: &str) -> String {
             let mut idx = None;
             for (i, ch) in l.char_indices() {
                 if prev == '\\' && !in_s {
-                    prev = ch;
+                    prev = '\0';
                     continue;
                 }
                 match ch {
@@ -302,7 +302,7 @@ pub fn is_complete_command(buf: &str) -> (bool, &'static str) {
     let mut prev = '\0';
     for ch in cleaned.chars() {
         if prev == '\\' && !in_s {
-            prev = ch;
+            prev = '\0';
             continue;
         }
         match ch {
@@ -327,7 +327,7 @@ pub fn is_complete_command(buf: &str) -> (bool, &'static str) {
     let mut prev2 = '\0';
     for ch in cleaned.chars() {
         if prev2 == '\\' && !in_s2 {
-            prev2 = ch;
+            prev2 = '\0';
             continue;
         }
         match ch {
