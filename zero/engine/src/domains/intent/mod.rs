@@ -68,6 +68,11 @@ fn intents_dir(ctx: &AppContext) -> PathBuf {
     ctx.fpath("intents")
 }
 
+/// The ledger's open shelf: zero/intents/open, the same directory the other intent commands read.
+fn open_ledger_dir(ctx: &AppContext) -> PathBuf {
+    intents_dir(ctx).join(zero_core::ledger::LIFECYCLE[0])
+}
+
 /// INT-213 G4 -- the ONE place that decides what satisfies a dependency.
 ///
 /// Contract recorded in the intent before this code existed:
@@ -5164,12 +5169,11 @@ pub fn predict_completion(ctx: &AppContext, id: &str) -> CoreResult<()> {
 }
 pub fn auto_link(ctx: &AppContext, id: &str) -> CoreResult<()> {
     use colored::*;
-    let root = std::path::PathBuf::from(&ctx.core_root);
     // Find source intent
     let mut source_content = String::new();
     let mut source_title = String::new();
-    for dir in &["intents/open"] {
-        if let Ok(entries) = std::fs::read_dir(root.join(dir)) {
+    for dir in std::iter::once(open_ledger_dir(ctx)) {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if name.starts_with(id) && name.ends_with(".md") {
@@ -5211,8 +5215,8 @@ pub fn auto_link(ctx: &AppContext, id: &str) -> CoreResult<()> {
         .collect();
     // Find related intents by tag overlap
     let mut related: Vec<(String, String, usize)> = Vec::new(); // (id, title, overlap)
-    for dir in &["intents/open"] {
-        if let Ok(entries) = std::fs::read_dir(root.join(dir)) {
+    for dir in std::iter::once(open_ledger_dir(ctx)) {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if !name.ends_with(".md") || name.starts_with(id) {
@@ -5283,7 +5287,6 @@ pub fn auto_link(ctx: &AppContext, id: &str) -> CoreResult<()> {
 #[allow(unused_assignments)]
 pub fn story(ctx: &AppContext, id: &str) -> CoreResult<()> {
     use colored::*;
-    let root = std::path::PathBuf::from(&ctx.core_root);
     // Find intent in every lifecycle folder, by number (INT-212 G7)
     let intent_path =
         finder::find_intent_file(&intents_dir(ctx), id, folders::LIFECYCLE).unwrap_or_default();
@@ -5340,7 +5343,7 @@ pub fn story(ctx: &AppContext, id: &str) -> CoreResult<()> {
             "log",
             "--oneline",
             "--",
-            &format!("intents/**/*{}*", id),
+            &format!(":(glob)zero/intents/**/{id}-*"),
         ])
         .output()
         .ok()
@@ -5349,8 +5352,8 @@ pub fn story(ctx: &AppContext, id: &str) -> CoreResult<()> {
     let commit_count = commit_log.lines().count();
     // Find related intents
     let mut related_ids: Vec<String> = Vec::new();
-    for dir in &["intents/open"] {
-        if let Ok(entries) = std::fs::read_dir(root.join(dir)) {
+    for dir in std::iter::once(open_ledger_dir(ctx)) {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if !name.ends_with(".md") || name.starts_with(id) {
