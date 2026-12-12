@@ -2187,11 +2187,14 @@ mod g5_seal_guard_tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let root = root.canonicalize().expect("repo root");
         let script = root.join(".githooks/test-commit-msg.sh");
-        let out = Command::new("bash")
-            .arg(&script)
-            .current_dir(&root)
-            .output()
-            .expect("bash runs");
+        let mut cmd = Command::new("bash");
+        cmd.arg(&script).current_dir(&root);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        let out = cmd.output().expect("bash runs");
         assert!(
             out.status.success(),
             "commit-msg script failed\nstdout:\n{}\nstderr:\n{}",
@@ -2224,7 +2227,8 @@ mod g5_seal_guard_tests {
         let stdin = format!(
             "refs/heads/main {local} refs/heads/main {remote}\nrefs/heads/topic {newb} refs/heads/topic {zeros}\nrefs/heads/old {zeros} refs/heads/old {remote}\n"
         );
-        let mut child = Command::new("bash")
+        let mut child = Command::new("bash");
+        child
             .arg("-c")
             .arg("source \"$1\"; check_pushed_refs \"$2\"")
             .arg("bash")
@@ -2234,9 +2238,13 @@ mod g5_seal_guard_tests {
             .env("CALLS", &log)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("bash");
+            .stderr(Stdio::piped());
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                child.env_remove(key);
+            }
+        }
+        let mut child = child.spawn().expect("bash");
         use std::io::Write;
         child
             .stdin
@@ -2259,11 +2267,14 @@ mod g5_seal_guard_tests {
             )
         );
         let stdin_test = root.join(".githooks/test-pre-push.sh");
-        let hooked = Command::new("bash")
-            .arg(&stdin_test)
-            .current_dir(&root)
-            .output()
-            .expect("bash runs");
+        let mut hooked_cmd = Command::new("bash");
+        hooked_cmd.arg(&stdin_test).current_dir(&root);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                hooked_cmd.env_remove(key);
+            }
+        }
+        let hooked = hooked_cmd.output().expect("bash runs");
         assert!(
             hooked.status.success(),
             "pre-push stdin test failed\nstdout:\n{}\nstderr:\n{}",
