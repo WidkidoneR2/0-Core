@@ -11298,7 +11298,7 @@ fn observe_patterns(db: &StateDb) -> CommandResult {
 /// Failures in the window. Today this is the shell_history failure_log query.
 fn recent_failure_count(conn: &rusqlite::Connection, since: i64) -> i64 {
     conn.query_row(
-        "SELECT COUNT(*) FROM shell_history WHERE command LIKE 'failure_log_%' AND timestamp > ?1",
+        "SELECT COUNT(*) FROM command_execution WHERE exit_code IS NOT NULL AND exit_code != 0 AND started_at > ?1",
         [since],
         |r| r.get(0),
     )
