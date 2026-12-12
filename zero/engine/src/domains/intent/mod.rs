@@ -1534,12 +1534,10 @@ struct VersionPlan {
     level: Option<zero_core::version::Level>,
 }
 
-/// STUB, identical to the grep `intent_log_args` uses today: true when the message contains
-/// INT-<id> and the next character is not a digit. It does not read trailers. J2 replaces this
-/// body; until then selection does not call it, so a body mention is still counted.
-fn commit_belongs(msg: &str, id: &str) -> bool {
+/// True when `text` contains INT-<id> and the next character is not a digit.
+fn message_names(text: &str, id: &str) -> bool {
     let needle = format!("INT-{id}");
-    let bytes = msg.as_bytes();
+    let bytes = text.as_bytes();
     let n = needle.len();
     let mut i = 0;
     while i + n <= bytes.len() {
@@ -1552,6 +1550,43 @@ fn commit_belongs(msg: &str, id: &str) -> bool {
         i += 1;
     }
     false
+}
+
+/// The values of Intent trailers in the last paragraph. Other trailer keys are skipped.
+/// A line that is not a trailer ends the block.
+fn intent_trailer_values(msg: &str) -> Vec<String> {
+    let mut vals = Vec::new();
+    for line in msg.lines().rev() {
+        let t = line.trim();
+        if t.is_empty() {
+            if vals.is_empty() {
+                continue;
+            }
+            break;
+        }
+        let Some((key, value)) = t.split_once(':') else {
+            break;
+        };
+        if key.chars().any(|c| c.is_whitespace()) {
+            break;
+        }
+        if key == "Intent" {
+            vals.push(value.trim().to_string());
+        }
+    }
+    vals.reverse();
+    vals
+}
+
+/// A commit belongs to an intent when an Intent trailer names it. A trailer that names only
+/// other intents does not belong, even if the body mentions this one. No Intent trailer: the
+/// message match used today, so old history still counts.
+fn commit_belongs(msg: &str, id: &str) -> bool {
+    let trailers = intent_trailer_values(msg);
+    if !trailers.is_empty() {
+        return trailers.iter().any(|v| message_names(v, id));
+    }
+    message_names(msg, id)
 }
 
 /// F-0049, F-0050: the `git log` arguments that pick out the commits of one intent, in one
@@ -1603,14 +1638,57 @@ fn intent_git_log(
 ) -> Result<std::process::Output, String> {
     let started = effective_since(core_root, id, started);
     let select = intent_log_args(id, &started)?;
-    crate::git_env::git_scrubbed()
+    // --diff-merges prints a patch even with --format=%H, so the hash list omits it.
+    // The caller's shape still gets --diff-merges=first-parent below.
+    let listed = crate::git_env::git_scrubbed()
         .arg("-C")
         .arg(core_root)
-        .arg("log")
-        .arg("--diff-merges=first-parent")
-        .args(shape)
+        .args(["log", "--format=%H"])
         .args(&select)
         .output()
+        .map_err(|e| format!("git log could not run: {}", e))?;
+    if !listed.status.success() {
+        return Ok(listed);
+    }
+    let hashes: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.len() == 40 && l.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_string)
+        .collect();
+    let mut keep = Vec::new();
+    for hash in hashes {
+        let msg = crate::git_env::git_scrubbed()
+            .arg("-C")
+            .arg(core_root)
+            .args(["log", "-1", "--format=%B"])
+            .arg(&hash)
+            .output()
+            .map_err(|e| format!("git log could not run: {}", e))?;
+        if !msg.status.success() {
+            return Ok(msg);
+        }
+        if commit_belongs(&String::from_utf8_lossy(&msg.stdout), id) {
+            keep.push(hash);
+        }
+    }
+    if keep.is_empty() {
+        use std::os::unix::process::ExitStatusExt;
+        return Ok(std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        });
+    }
+    let mut cmd = crate::git_env::git_scrubbed();
+    cmd.arg("-C")
+        .arg(core_root)
+        .args(["log", "--no-walk", "--diff-merges=first-parent"])
+        .args(shape);
+    for hash in &keep {
+        cmd.arg(hash);
+    }
+    cmd.output()
         .map_err(|e| format!("git log could not run: {}", e))
 }
 
@@ -8942,8 +9020,8 @@ mod int395_tests {
         let root = selection_repo("243", "230", true);
         let body = "touch the shell\n\nThis names INT-243 in the body.\n\nIntent: INT-230\n";
         assert!(
-            commit_belongs(body, "243"),
-            "the stub must keep today's message match"
+            !commit_belongs(body, "243"),
+            "a trailer for another intent must not count"
         );
         println!("{}", offered(&root, "243"));
     }
