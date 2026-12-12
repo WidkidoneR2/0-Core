@@ -2333,19 +2333,19 @@ pub(crate) fn run_input(
         // result variant at another call site; that divergence IS the bug 968c7be5 was.
         if engine.chain_skips(prev_op) {
             if segment_count >= 2 {
-                println!(
+                ui_line(format!(
                     "{}",
                     chain_part_line(seg_idx + 1, segment_count, None).dimmed()
-                );
+                ));
             }
             prev_op = *op;
             continue;
         }
         if segment_count > 2 {
-            println!(
+            ui_line(format!(
                 "{}",
                 chain_part_line(seg_idx + 1, segment_count, Some(segment)).dimmed()
-            );
+            ));
         }
         prev_op = *op;
         // Findings 6 to 14 and 23: the record owner opens this segment's row before anything
