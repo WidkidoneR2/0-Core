@@ -17402,13 +17402,47 @@ pub fn apply_version_bump(
         .map_err(|e| format!("the tool registry could not be read: {}", e))?;
     let level = zero_core::version::Level::parse(level)
         .ok_or_else(|| format!("unknown level '{}' (use patch|minor|major)", level))?;
-    bump_in(
+    let (old, new) = bump_in(
         std::path::Path::new(core_root),
         &zero_core::paths::tools_registry(),
         &ws,
         tool,
         level,
-    )
+    )?;
+    let package = ws
+        .find(tool)
+        .map(|v| v.krate.package.clone())
+        .ok_or_else(|| format!("unknown tool '{}': no versioned row in the tool registry", tool))?;
+    sync_lock_and_index(core_root, &package, &new)?;
+    Ok((old, new))
+}
+
+/// After a bump, Cargo.lock and the tools index follow the new version. Either failure is the
+/// reason the command exits non-zero. A dry run never reaches here.
+fn sync_lock_and_index(root: &str, package: &str, new: &str) -> Result<(), String> {
+    let update = std::process::Command::new("cargo")
+        .args(["update", "-p", package, "--precise", new])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("{package}: cargo update could not run: {e}"))?;
+    if !update.status.success() {
+        return Err(format!(
+            "{package}: cargo update failed: {}",
+            String::from_utf8_lossy(&update.stderr).trim()
+        ));
+    }
+    let docs = std::process::Command::new("zero-docs")
+        .arg("readme-index")
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("zero-docs readme-index could not run: {e}"))?;
+    if !docs.status.success() {
+        return Err(format!(
+            "zero-docs readme-index failed: {}",
+            String::from_utf8_lossy(&docs.stderr).trim()
+        ));
+    }
+    Ok(())
 }
 
 /// INT-287 G3: one bump-versions write under the repo root `root`: the crate's Cargo.toml, then
@@ -17527,7 +17561,7 @@ mod bump_registry_tests {
         assert_eq!(cargo, "1.2.3", "nothing was bumped");
     }
 
-    /// F-0051: bump-versions leaves Cargo.lock and the tools index on the old version.
+    /// F-0051: bump-versions writes the new version into Cargo.lock and the tools index.
     #[test]
     fn int395_f0051_bump_versions_syncs_the_lock_and_the_index() {
         if std::env::var_os("INT395_CHILD").is_none() {
@@ -17539,16 +17573,20 @@ mod bump_registry_tests {
             let home = base.join("home");
             std::fs::create_dir_all(home.join("state")).unwrap();
             let exe = std::env::current_exe().unwrap();
-            let path = module_path!().split_once("::").map(|p| p.1).unwrap_or("");
+            let debug = exe.parent().and_then(|p| p.parent()).unwrap();
+            let path_env = format!("{}:/usr/local/cargo/bin:/usr/bin:/bin", debug.display());
+            let filter_mod = module_path!().split_once("::").map(|p| p.1).unwrap_or("");
             let filter = format!(
-                "{path}::int395_f0051_bump_versions_syncs_the_lock_and_the_index"
+                "{filter_mod}::int395_f0051_bump_versions_syncs_the_lock_and_the_index"
             );
             let out = std::process::Command::new(exe)
                 .args([&filter, "--exact", "--nocapture", "--test-threads=1"])
                 .env_clear()
                 .env("INT395_CHILD", "1")
                 .env("HOME", &home)
-                .env("PATH", "/usr/bin:/bin")
+                .env("PATH", &path_env)
+                .env("CARGO_HOME", "/usr/local/cargo")
+                .env("RUSTUP_HOME", "/usr/local/rustup")
                 .env("XDG_STATE_HOME", home.join("state"))
                 .env("XDG_CACHE_HOME", base.join("cache"))
                 .env("ZERO_STATE_DIR", base.join("zero-state"))
@@ -17563,10 +17601,15 @@ mod bump_registry_tests {
         let root = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("0-core");
         let reg = "[[tool]]\nname = \"demo\"\nversion = \"1.0.0\"\n";
         std::fs::create_dir_all(root.join("zero/registry")).unwrap();
-        std::fs::create_dir_all(root.join("zero/tools/demo")).unwrap();
+        std::fs::create_dir_all(root.join("zero/tools/demo/src")).unwrap();
         std::fs::create_dir_all(root.join("zero/shell")).unwrap();
         std::fs::create_dir_all(root.join("zero/engine")).unwrap();
         std::fs::write(root.join("zero/registry/tools.toml"), reg).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"zero/tools/demo\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
         std::fs::write(
             root.join("zero/engine/Cargo.toml"),
             "[package]\nname = \"engine\"\nversion = \"0.0.1\"\nedition = \"2021\"\n",
@@ -17577,12 +17620,14 @@ mod bump_registry_tests {
             "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
         )
         .unwrap();
-        std::fs::write(
-            root.join("Cargo.lock"),
-            "version = 3\n\n[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n",
-        )
-        .unwrap();
+        std::fs::write(root.join("zero/tools/demo/src/main.rs"), "fn main() {}\n").unwrap();
         std::fs::write(root.join("zero/tools/README.md"), "| demo | 1.0.0 | - |\n").unwrap();
+        let generated = std::process::Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(&root)
+            .status()
+            .unwrap_or_else(|e| panic!("generate-lockfile: {e}"));
+        assert!(generated.success(), "generate-lockfile exited {generated}");
         let got = super::apply_version_bump(&root.display().to_string(), "demo", "patch");
         assert!(got.is_ok(), "{got:?}");
         let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
