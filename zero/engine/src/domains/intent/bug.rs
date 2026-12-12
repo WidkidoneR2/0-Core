@@ -2169,9 +2169,10 @@ mod bug_tests {
         let bare = parse_record("---\nid: F-0001\nat: a.rs:1\n---\n");
         let records = vec![bare, full("F-0002", "no", "unknown")];
         let got = check(&records, &trailers(&[], &[]));
-        assert_eq!(got.text.matches("missing-field").count(), 3, "{}", got.text);
-        assert!(got.text.contains("no-location"), "{}", got.text);
         assert!(got.text.contains("what is missing"), "{}", got.text);
+        assert!(got.text.contains("found_by is missing"), "{}", got.text);
+        assert!(got.text.contains("found_on is missing"), "{}", got.text);
+        assert!(got.text.contains("1 no-location"), "{}", got.text);
         assert_eq!(got.code, 1);
     }
 

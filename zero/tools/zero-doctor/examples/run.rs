@@ -3,7 +3,7 @@
 fn main() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../registry/doctor/checks.toml");
-    let reg = match zero_doctor::Registry::load(path) {
+    let reg = match zero_doctor::Registry::load(&path) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("LOAD FAILED: {}", e);

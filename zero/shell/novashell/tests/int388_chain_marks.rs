@@ -71,7 +71,7 @@ fn run(line: &str) -> Ran {
 fn a_two_part_and_chain_marks_the_skipped_part() {
     let ran = run("false && echo hi");
     assert!(
-        ran.stdout.contains("[2/2] skipped"),
+        ran.stderr.contains("[2/2] skipped"),
         "stdout {:?}\nstderr {:?}",
         ran.stdout,
         ran.stderr
@@ -96,14 +96,14 @@ fn a_single_command_prints_no_chain_mark() {
 fn a_three_part_chain_marks_the_skipped_tail() {
     let ran = run("true && false && echo x");
     assert!(
-        ran.stdout.contains("[3/3] skipped"),
-        "stdout {:?}",
-        ran.stdout
+        ran.stderr.contains("[3/3] skipped"),
+        "stderr {:?}",
+        ran.stderr
     );
     assert!(
-        !ran.stdout.contains("[2/2] skipped"),
-        "stdout {:?}",
-        ran.stdout
+        !ran.stderr.contains("[2/2] skipped"),
+        "stderr {:?}",
+        ran.stderr
     );
 }
 
