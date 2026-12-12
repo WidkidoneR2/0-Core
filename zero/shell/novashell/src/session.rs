@@ -255,7 +255,12 @@ pub(crate) fn mode_welcome_text(mode: &ShellMode, mem: &SessionMemory) -> String
         ShellMode::Streak => format!(
             "  {} {}",
             sc_bold(57, 255, 20, "↺"),
-            sc_bold(57, 255, 20, "Strong streak. Project 0 is growing fast.")
+            sc_bold(
+                57,
+                255,
+                20,
+                &format!("{} commits since the last session.", mem.new_commits()),
+            )
         ),
         ShellMode::Idle => {
             if let Some(days) = mem.days_since() {
@@ -446,10 +451,9 @@ pub fn render_momentum(m: &Momentum) -> Option<String> {
 
     if m.feat_commits_today >= 5 {
         parts.push(format!(
-            "  {} {} feat commits today — {}",
+            "  {} {} feat commits today.",
             "🔥".normal(),
             m.feat_commits_today.to_string().bright_green().bold(),
-            "strong build session.".dimmed()
         ));
     } else if m.feat_commits_today >= 2 {
         parts.push(format!(
@@ -461,10 +465,9 @@ pub fn render_momentum(m: &Momentum) -> Option<String> {
 
     if m.total_commits_week >= 20 {
         parts.push(format!(
-            "  {} {} commits this week — {}",
+            "  {} {} commits this week.",
             "↗".bright_green(),
             m.total_commits_week.to_string().bright_green().bold(),
-            "Project 0 is growing fast.".dimmed()
         ));
     } else if m.total_commits_week >= 10 {
         parts.push(format!(
