@@ -5,7 +5,7 @@
 
 [[tool]]
 name = "core"
-version = "5.13.0"
+version = "5.13.1"
 category = "core"
 description = "Main engine — 15 domains, capability model"
 expected_usage = "high"
@@ -51,7 +51,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh"
-version = "6.5.0"
+version = "6.6.0"
 category = "shell"
 description = "NovaShell -- the structured shell of Project 0. Package: novashell."
 expected_usage = "high"
@@ -295,7 +295,7 @@ retired = false
 
 [[tool]]
 name = "zero-core"
-version = "1.6.0"
+version = "1.6.1"
 category = "core"
 description = "Shared library crate -- Wayland, theme, glyph, canvas primitives (lib, not a binary)"
 expected_usage = "medium"
@@ -322,7 +322,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh-test"
-version = "2.4.4"
+version = "2.4.5"
 category = "development"
 description = "the NovaShell behaviour suite"
 expected_usage = "medium"
