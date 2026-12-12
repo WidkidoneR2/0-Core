@@ -1534,6 +1534,26 @@ struct VersionPlan {
     level: Option<zero_core::version::Level>,
 }
 
+/// STUB, identical to the grep `intent_log_args` uses today: true when the message contains
+/// INT-<id> and the next character is not a digit. It does not read trailers. J2 replaces this
+/// body; until then selection does not call it, so a body mention is still counted.
+fn commit_belongs(msg: &str, id: &str) -> bool {
+    let needle = format!("INT-{id}");
+    let bytes = msg.as_bytes();
+    let n = needle.len();
+    let mut i = 0;
+    while i + n <= bytes.len() {
+        if &bytes[i..i + n] == needle.as_bytes() {
+            let after = i + n;
+            if after == bytes.len() || !bytes[after].is_ascii_digit() {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// F-0049, F-0050: the `git log` arguments that pick out the commits of one intent, in one
 /// place for touched_crates and intent_commits. The id must be followed by no digit, so INT-29
 /// never matches INT-290 or INT-292 (F-0049). The window opens at the intent's own `date:`, not
@@ -8777,6 +8797,413 @@ mod int394_tests {
         assert!(
             !first.contains("allow(dead_code)"),
             "the module allow is still the first line: {first}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod int395_tests {
+    use super::{commit_belongs, touched_crates, write_versions, VersionPlan};
+    use crate::domains::int379_support::{in_child, run_child};
+    use std::path::{Path, PathBuf};
+
+    fn home_root() -> PathBuf {
+        PathBuf::from(std::env::var("HOME").unwrap()).join("0-core")
+    }
+
+    fn ctx_at(root: &Path) -> crate::app::context::AppContext {
+        crate::app::context::AppContext {
+            runtime: crate::runtime::Runtime {
+                root: root.to_path_buf(),
+                logs: root.join("logs"),
+                cache: root.join("cache"),
+                snapshots: root.join("snapshots"),
+                locks: root.join("locks"),
+                db: rusqlite::Connection::open_in_memory().unwrap(),
+            },
+            capabilities: crate::capabilities::CapabilityContext::unprivileged(),
+            home: root.display().to_string(),
+            core_root: root.display().to_string(),
+            source_root: root.join("zero").display().to_string(),
+        }
+    }
+
+    fn set_path(extra: &str) {
+        let path = if extra.is_empty() {
+            "/usr/bin:/bin".to_string()
+        } else {
+            format!("{extra}:/usr/bin:/bin")
+        };
+        std::env::set_var("PATH", path);
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let st = crate::git_env::git_scrubbed()
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=test",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .status()
+            .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
+        assert!(st.success(), "git {args:?} exited {st}");
+    }
+
+    fn write(path: &Path, text: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn intent_file(id: &str) -> String {
+        format!("---\nid: {id}\ndate: 2020-01-01\ntitle: \"Ask\"\nstatus: planned\n---\n\nbody\n")
+    }
+
+    /// A fixture that is both the git repo and HOME/0-core, so load and the registry agree.
+    fn selection_repo(asking: &str, other: &str, with_trailer: bool) -> PathBuf {
+        set_path("");
+        let root = home_root();
+        write(
+            &root.join("zero/registry/tools.toml"),
+            "[[tool]]\nname = \"core\"\nversion = \"1.0.0\"\n\n[[tool]]\nname = \"nsh\"\nversion = \"1.0.0\"\ncrate = \"novashell\"\n",
+        );
+        write(
+            &root.join("zero/engine/Cargo.toml"),
+            "[package]\nname = \"core\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        );
+        write(
+            &root.join("zero/shell/novashell/Cargo.toml"),
+            "[package]\nname = \"novashell\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        );
+        std::fs::create_dir_all(root.join("zero/tools")).unwrap();
+        write(
+            &root.join(format!("zero/intents/open/{asking}-ask.md")),
+            &intent_file(asking),
+        );
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "open the ask"]);
+        let shell_msg = if with_trailer {
+            format!("touch the shell\n\nThis names INT-{asking} in the body.\n\nIntent: INT-{other}\n")
+        } else {
+            format!("INT-{asking} touch\n")
+        };
+        write(&root.join("zero/shell/novashell/src/x.rs"), "fn x() {}\n");
+        write(&root.join("msg.txt"), &shell_msg);
+        git(&root, &["add", "zero/shell/novashell/src/x.rs"]);
+        git(&root, &["commit", "-F", "msg.txt"]);
+        if with_trailer {
+            write(&root.join("zero/engine/src/y.rs"), "fn y() {}\n");
+            write(
+                &root.join("msg.txt"),
+                &format!("touch the engine\n\nIntent: INT-{asking}\n"),
+            );
+            git(&root, &["add", "zero/engine/src/y.rs"]);
+            git(&root, &["commit", "-F", "msg.txt"]);
+        }
+        root
+    }
+
+    fn offered(root: &Path, id: &str) -> String {
+        match touched_crates(&ctx_at(root), id) {
+            Ok(crates) => crates
+                .iter()
+                .map(|c| format!("OFFERED {}", c.tool))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(e) => format!("ERR {e}"),
+        }
+    }
+
+    #[test]
+    fn int395_f0019_a_commit_of_another_intent_that_names_this_one_is_not_counted() {
+        if !in_child() {
+            let text = run_child(
+                module_path!(),
+                "int395_f0019_a_commit_of_another_intent_that_names_this_one_is_not_counted",
+            );
+            assert!(
+                text.contains("OFFERED core"),
+                "the fixture did not offer core:\n{text}"
+            );
+            assert!(
+                !text.contains("OFFERED nsh"),
+                "nsh was counted:\n{text}"
+            );
+            return;
+        }
+        let root = selection_repo("243", "230", true);
+        let body = "touch the shell\n\nThis names INT-243 in the body.\n\nIntent: INT-230\n";
+        assert!(
+            commit_belongs(body, "243"),
+            "the stub must keep today's message match"
+        );
+        println!("{}", offered(&root, "243"));
+    }
+
+    #[test]
+    fn int395_f0067_int212_is_not_offered_the_nsh_bump_of_int230() {
+        if !in_child() {
+            let text = run_child(
+                module_path!(),
+                "int395_f0067_int212_is_not_offered_the_nsh_bump_of_int230",
+            );
+            assert!(
+                text.contains("OFFERED core"),
+                "the fixture did not offer core:\n{text}"
+            );
+            assert!(
+                !text.contains("OFFERED nsh"),
+                "nsh was offered to 212:\n{text}"
+            );
+            return;
+        }
+        let root = selection_repo("212", "230", true);
+        println!("{}", offered(&root, "212"));
+    }
+
+    #[test]
+    fn int395_f0019_a_commit_with_no_trailer_that_names_the_intent_still_counts() {
+        if !in_child() {
+            let text = run_child(
+                module_path!(),
+                "int395_f0019_a_commit_with_no_trailer_that_names_the_intent_still_counts",
+            );
+            assert!(
+                text.contains("OFFERED nsh"),
+                "a message with no trailer was dropped:\n{text}"
+            );
+            return;
+        }
+        let root = selection_repo("243", "230", false);
+        assert!(commit_belongs("INT-243 touch\n", "243"));
+        println!("{}", offered(&root, "243"));
+    }
+
+    fn docs_bin() -> PathBuf {
+        let bin = PathBuf::from(std::env::var("HOME").unwrap()).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let link = bin.join("zero-docs");
+        if !link.exists() {
+            std::os::unix::fs::symlink("/bin/true", &link).unwrap();
+        }
+        bin
+    }
+
+    fn demo_row() {
+        let root = home_root();
+        write(
+            &root.join("zero/registry/tools.toml"),
+            "[[tool]]\nname = \"demo\"\nversion = \"1.0.0\"\n",
+        );
+    }
+
+    fn bump_demo(named: bool) {
+        let root = home_root();
+        demo_row();
+        let mut toml = String::from("[package]\n");
+        if named {
+            toml.push_str("name = \"demo\"\n");
+        }
+        toml.push_str("version = \"1.0.0\"\nedition = \"2021\"\n");
+        write(&root.join("Cargo.toml"), &toml);
+        write(&root.join("src/lib.rs"), "\n");
+        let plans = [VersionPlan {
+            tool: "demo".into(),
+            rel: "Cargo.toml".into(),
+            level: Some(zero_core::version::Level::Patch),
+        }];
+        match write_versions(&ctx_at(&root), "395", &plans) {
+            Ok(_) => println!("RESULT ok"),
+            Err(e) => println!("RESULT err {e}"),
+        }
+    }
+
+    #[test]
+    fn int395_f0041_a_failed_lock_sync_stops_the_close() {
+        if !in_child() {
+            let text = run_child(
+                module_path!(),
+                "int395_f0041_a_failed_lock_sync_stops_the_close",
+            );
+            assert!(
+                text.contains("RESULT err") && text.contains("demo"),
+                "expected an error naming demo:\n{text}"
+            );
+            return;
+        }
+        set_path(&docs_bin().display().to_string());
+        bump_demo(true);
+    }
+
+    #[test]
+    fn int395_f0041_a_cargo_toml_with_no_name_line_stops_the_close() {
+        if !in_child() {
+            let text = run_child(
+                module_path!(),
+                "int395_f0041_a_cargo_toml_with_no_name_line_stops_the_close",
+            );
+            assert!(
+                text.contains("RESULT err") && text.contains("demo"),
+                "expected an error naming demo:\n{text}"
+            );
+            return;
+        }
+        set_path(&docs_bin().display().to_string());
+        bump_demo(false);
+    }
+
+    #[test]
+    fn int395_f0041_a_normal_lock_sync_still_succeeds() {
+        if !in_child() {
+            let text = run_child(module_path!(), "int395_f0041_a_normal_lock_sync_still_succeeds");
+            assert!(
+                text.contains("Cargo.lock synced") && text.contains("RESULT ok"),
+                "a present cargo did not sync:\n{text}"
+            );
+            return;
+        }
+        let cargo = Path::new("/usr/local/cargo/bin");
+        assert!(cargo.join("cargo").is_file(), "cargo is not on this machine");
+        set_path(&format!("{}:{}", docs_bin().display(), cargo.display()));
+        std::env::set_var("CARGO_HOME", "/usr/local/cargo");
+        std::env::set_var("RUSTUP_HOME", "/usr/local/rustup");
+        let root = home_root();
+        demo_row();
+        write(
+            &root.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        );
+        write(&root.join("src/lib.rs"), "\n");
+        let st = std::process::Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(&root)
+            .status()
+            .unwrap_or_else(|e| panic!("generate-lockfile: {e}"));
+        assert!(st.success(), "generate-lockfile exited {st}");
+        let plans = [VersionPlan {
+            tool: "demo".into(),
+            rel: "Cargo.toml".into(),
+            level: Some(zero_core::version::Level::Patch),
+        }];
+        match write_versions(&ctx_at(&root), "395", &plans) {
+            Ok(_) => println!("RESULT ok"),
+            Err(e) => println!("RESULT err {e}"),
+        }
+    }
+
+    fn open_intent(root: &Path, name: &str, body: &str) {
+        write(&root.join("zero/intents/open").join(name), body);
+    }
+
+    #[test]
+    fn int395_f0056_auto_link_finds_an_intent_in_the_ledger() {
+        if !in_child() {
+            let text = run_child(
+                module_path!(),
+                "int395_f0056_auto_link_finds_an_intent_in_the_ledger",
+            );
+            assert!(
+                !text.contains("not found"),
+                "the ledger intent was missed:\n{text}"
+            );
+            assert!(text.contains("INT-234"), "the other intent was not printed:\n{text}");
+            return;
+        }
+        let root = home_root();
+        // The overlap rule already requires two shared tags, so the fixture shares two.
+        let one = "---\nid: 233\ntitle: \"Ask\"\ntags: [alpha, beta]\nstatus: planned\n---\n";
+        let two = "---\nid: 234\ntitle: \"Other\"\ntags: [alpha, beta]\nstatus: planned\n---\n";
+        open_intent(&root, "233-x.md", one);
+        open_intent(&root, "234-y.md", two);
+        super::auto_link(&ctx_at(&root), "233").unwrap();
+    }
+
+    #[test]
+    fn int395_f0057_story_lists_related_intents_from_the_ledger() {
+        if !in_child() {
+            let text = run_child(
+                module_path!(),
+                "int395_f0057_story_lists_related_intents_from_the_ledger",
+            );
+            assert!(
+                !text.contains("not found"),
+                "the ledger intent was missed:\n{text}"
+            );
+            assert!(
+                text.contains("INT-231"),
+                "231 was not listed:\n{text}"
+            );
+            return;
+        }
+        let root = home_root();
+        open_intent(
+            &root,
+            "233-x.md",
+            "---\nid: 233\ntitle: \"Ask\"\ndate: 2020-01-01\nstatus: planned\n---\n",
+        );
+        open_intent(
+            &root,
+            "231-y.md",
+            "---\nid: 231\ntitle: \"Other\"\nstatus: planned\n---\n\nSee INT-233.\n",
+        );
+        super::story(&ctx_at(&root), "233").unwrap();
+    }
+
+    #[test]
+    fn int395_f0058_story_counts_only_this_intents_ledger_commits() {
+        if !in_child() {
+            let text = run_child(
+                module_path!(),
+                "int395_f0058_story_counts_only_this_intents_ledger_commits",
+            );
+            assert!(
+                !text.contains("not found"),
+                "the ledger intent was missed:\n{text}"
+            );
+            assert!(
+                text.contains("2 commits touch this intent"),
+                "history count was not 2:\n{text}"
+            );
+            return;
+        }
+        set_path("");
+        let root = home_root();
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-b", "main"]);
+        write(&root.join("intents/engine/233-fsh.md"), "old\n");
+        git(&root, &["add", "intents/engine/233-fsh.md"]);
+        git(&root, &["commit", "-m", "old place"]);
+        open_intent(
+            &root,
+            "233-x.md",
+            "---\nid: 233\ntitle: \"Ask\"\ndate: 2020-01-01\nstatus: planned\n---\n",
+        );
+        git(&root, &["add", "zero/intents/open/233-x.md"]);
+        git(&root, &["commit", "-m", "ledger"]);
+        write(
+            &root.join("zero/intents/open/233-x.md"),
+            "---\nid: 233\ntitle: \"Ask\"\ndate: 2020-01-01\nstatus: planned\n---\n\nedited\n",
+        );
+        git(&root, &["add", "zero/intents/open/233-x.md"]);
+        git(&root, &["commit", "-m", "edit"]);
+        super::story(&ctx_at(&root), "233").unwrap();
+    }
+
+    #[test]
+    fn int395_story_headings_stay() {
+        let src = include_str!("mod.rs");
+        assert!(src.contains("History:"), "History heading is gone");
+        assert!(
+            src.contains("Referenced by:"),
+            "Referenced by heading is gone"
         );
     }
 }

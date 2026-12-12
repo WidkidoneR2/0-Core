@@ -17526,6 +17526,76 @@ mod bump_registry_tests {
         assert!(err.contains("no row named demo-row"), "{}", err);
         assert_eq!(cargo, "1.2.3", "nothing was bumped");
     }
+
+    /// F-0051: bump-versions leaves Cargo.lock and the tools index on the old version.
+    #[test]
+    fn int395_f0051_bump_versions_syncs_the_lock_and_the_index() {
+        if std::env::var_os("INT395_CHILD").is_none() {
+            let base = std::env::temp_dir().join(format!(
+                "int395-bump-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            let home = base.join("home");
+            std::fs::create_dir_all(home.join("state")).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let path = module_path!().split_once("::").map(|p| p.1).unwrap_or("");
+            let filter = format!(
+                "{path}::int395_f0051_bump_versions_syncs_the_lock_and_the_index"
+            );
+            let out = std::process::Command::new(exe)
+                .args([&filter, "--exact", "--nocapture", "--test-threads=1"])
+                .env_clear()
+                .env("INT395_CHILD", "1")
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .env("XDG_STATE_HOME", home.join("state"))
+                .env("XDG_CACHE_HOME", base.join("cache"))
+                .env("ZERO_STATE_DIR", base.join("zero-state"))
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string()
+                + &String::from_utf8_lossy(&out.stderr);
+            let _ = std::fs::remove_dir_all(&base);
+            assert!(out.status.success(), "{text}");
+            return;
+        }
+        let root = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("0-core");
+        let reg = "[[tool]]\nname = \"demo\"\nversion = \"1.0.0\"\n";
+        std::fs::create_dir_all(root.join("zero/registry")).unwrap();
+        std::fs::create_dir_all(root.join("zero/tools/demo")).unwrap();
+        std::fs::create_dir_all(root.join("zero/shell")).unwrap();
+        std::fs::create_dir_all(root.join("zero/engine")).unwrap();
+        std::fs::write(root.join("zero/registry/tools.toml"), reg).unwrap();
+        std::fs::write(
+            root.join("zero/engine/Cargo.toml"),
+            "[package]\nname = \"engine\"\nversion = \"0.0.1\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("zero/tools/demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Cargo.lock"),
+            "version = 3\n\n[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("zero/tools/README.md"), "| demo | 1.0.0 | - |\n").unwrap();
+        let got = super::apply_version_bump(&root.display().to_string(), "demo", "patch");
+        assert!(got.is_ok(), "{got:?}");
+        let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+        let index = std::fs::read_to_string(root.join("zero/tools/README.md")).unwrap();
+        assert!(
+            lock.contains("version = \"1.0.1\""),
+            "lock kept the old version:\n{lock}"
+        );
+        assert!(
+            index.contains("1.0.1"),
+            "index kept the old version:\n{index}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -18157,5 +18227,49 @@ mod int394_tests {
         let t = now();
         row(&conn, 1, Some(1), t - 7200);
         assert_eq!(recent_failure_count(&conn, t - 3600), 0);
+    }
+}
+
+#[cfg(test)]
+mod int395_commit_tests {
+    use super::{observe_causality, observe_phase, CommandResult};
+
+    fn text_of(r: CommandResult) -> String {
+        match r {
+            CommandResult::Output(s) => s,
+            CommandResult::Value(v) => v.render(),
+            CommandResult::Error(d, code) => panic!("errored {code}: {d}"),
+            CommandResult::Empty { .. } => panic!("empty"),
+            CommandResult::Exit(code) => panic!("exited {code:?}"),
+            CommandResult::NotBuiltin => panic!("not a builtin"),
+        }
+    }
+
+    /// Two `git commit` rows and one `fg commit` row. The counters must reach 3.
+    #[test]
+    fn int395_f0140_commit_counters_count_git_commit() {
+        let db = crate::db::StateDb::open_in_memory().unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        for cmd in ["git commit -m x", "git commit -m x", "fg commit"] {
+            db.conn
+                .execute(
+                    "INSERT INTO shell_history (command, timestamp) VALUES (?1, ?2)",
+                    rusqlite::params![cmd, now - 10],
+                )
+                .unwrap();
+        }
+        let cause = text_of(observe_causality(&db));
+        let phase = text_of(observe_phase(&db));
+        assert!(
+            cause.contains("+3 today"),
+            "causality count is not 3:\n{cause}"
+        );
+        assert!(
+            phase.contains("Commit Phase"),
+            "pattern count is not 3:\n{phase}"
+        );
     }
 }

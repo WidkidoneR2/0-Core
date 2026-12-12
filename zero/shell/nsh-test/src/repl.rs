@@ -1322,4 +1322,17 @@ mod bin_tests {
         assert!(got.ends_with("target/debug/nsh"), "{got}");
         assert_eq!(super::absolute_shell("/usr/bin/nsh"), "/usr/bin/nsh");
     }
+
+    /// F-0048: an owned session that is not in hang-up mode must not hand the pty master
+    /// to the command. The master shows up as /dev/ptmx in the child's fd list.
+    #[test]
+    fn int395_f0048_the_pty_master_is_not_inherited_outside_hangup_mode() {
+        // nsh's own ls does not list fds, so the command is /bin/ls. The master is /dev/ptmx.
+        let lines = super::run_repl("/bin/ls -l /proc/self/fd").unwrap_or_else(|e| panic!("{e}"));
+        let text = lines.join("\n");
+        assert!(
+            !text.contains("/dev/ptmx"),
+            "the pty master was inherited:\n{text}"
+        );
+    }
 }

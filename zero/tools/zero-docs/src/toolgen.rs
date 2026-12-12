@@ -650,4 +650,60 @@ mod ownership_tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// F-0043: the index names the shell by the registry row, not the folder.
+    #[test]
+    fn int395_f0043_index_names_the_shell_by_its_registry_row() {
+        if std::env::var_os("INT395_CHILD").is_none() {
+            let base = std::env::temp_dir().join(format!(
+                "int395-index-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            let home = base.join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let path = module_path!().split_once("::").map(|p| p.1).unwrap_or("");
+            let filter = format!(
+                "{path}::int395_f0043_index_names_the_shell_by_its_registry_row"
+            );
+            let out = std::process::Command::new(exe)
+                .args([&filter, "--exact", "--nocapture", "--test-threads=1"])
+                .env_clear()
+                .env("INT395_CHILD", "1")
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string()
+                + &String::from_utf8_lossy(&out.stderr);
+            let _ = std::fs::remove_dir_all(&base);
+            assert!(out.status.success(), "{text}");
+            return;
+        }
+        let root = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join("0-core");
+        std::fs::create_dir_all(root.join("zero/tools")).unwrap();
+        std::fs::create_dir_all(root.join("zero/shell/novashell/src")).unwrap();
+        std::fs::create_dir_all(root.join("zero/registry")).unwrap();
+        std::fs::write(root.join("zero/shell/novashell/src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(
+            root.join("zero/shell/novashell/Cargo.toml"),
+            "[package]\nname = \"novashell\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("zero/registry/tools.toml"),
+            "[[tool]]\nname = \"nsh\"\nversion = \"1.0.0\"\ncrate = \"novashell\"\n",
+        )
+        .unwrap();
+        let index = super::render_index(&super::gather_all());
+        assert!(
+            index.contains("[`nsh`]"),
+            "the row is not named nsh:\n{index}"
+        );
+        assert!(
+            !index.contains("novashell"),
+            "the row is still named novashell:\n{index}"
+        );
+    }
 }
