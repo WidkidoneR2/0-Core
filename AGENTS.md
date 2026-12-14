@@ -198,6 +198,34 @@ DevBox (INT-167) is not a required step until it is the verifier. Until then it 
 
 Working shorthand: recon, solve, test, then rebuild.
 
+### Prototype-first engineering
+
+Substantive engineering follows seven stages. These stages guide the technical work within the existing intent lifecycle; they do not replace, reorder, or bypass it.
+
+1. **Recon** - Establish the actual problem from source, configuration, runtime state, and reproducible evidence. Identify the owning layer and authoritative owner. Distinguish observed facts from hypotheses.
+2. **Prototype** - After the intent is open, test the riskiest assumption with the smallest controlled experiment. Prefer disposable fixtures, isolated copies, and reversible experiments. A prototype is evidence, not production architecture. Do not use a prototype to bypass scope, safety, or approval requirements.
+3. **Evaluate** - Compare observed behavior with the intended outcome. Exercise relevant failure cases, boundaries, and alternatives. Reject an approach that does not prove its assumption or introduces unjustified complexity. If the evidence requires a materially different direction or scope, stop and obtain a revised decision before proceeding.
+4. **Design** - Define the smallest maintainable production solution: ownership, boundaries, interfaces, data flow, failure behavior, migration needs, and verification gates. Resolve design questions before implementation; do not defer known gates.
+5. **Implement** - Implement only the approved design and scope. Prefer a small, coherent change over speculative generality. Do not add abstractions, dependencies, wrappers, services, or configuration without a demonstrated need.
+6. **Verify** - Test the claimed behavior, including relevant negative and failure cases. Run applicable repository gates, inspect the complete diff, and obtain the independent review required by this contract. A successful build alone is not proof of correct behavior.
+7. **Integrate** - Commit with the required Intent and Seal evidence. Deploy through the established path when applicable, verify the artifact that actually runs, record the evidence, and complete the intent only when every required gate is satisfied.
+
+The existing intent lifecycle remains authoritative:
+
+recon -> plan -> cistart -> change -> test -> ship -> verify -> cicomplete
+
+Recon establishes the facts; plan defines one direction, scope, and proof for each gate; cistart opens the intent before substantive prototype or implementation work. Prototype, evaluate, design, and implement happen within the approved change. Verify includes the applicable tests and deployed-artifact checks. Integrate records the commit and evidence and reaches cicomplete only when the existing completion requirements are met. A stage does not authorize work outside the approved intent. If a prototype or its findings require a scope or direction change, stop and obtain a decision before continuing.
+
+### Native-first engineering
+
+Prefer the native capability of the language, operating system, or existing system component that owns the behavior. Before adding a wrapper, framework, dependency, service, or another abstraction, establish the requirement and demonstrate why the existing native capability is insufficient or materially worse.
+
+Evaluate options in this order, where applicable: language and standard-library capabilities; operating-system facilities; existing Project 0 primitives; established external libraries or tools; and only then a new abstraction. This is an evaluation order, not an absolute prohibition or a requirement to choose the first option.
+
+Choose the smallest reliable design, not the design with the fewest dependencies at any cost. Compare complexity, maintenance burden, security, performance, reliability, portability, and failure behavior. Prefer one authoritative owner and avoid duplicate implementations or layers that merely forward calls, rename concepts, or conceal failures.
+
+Native-first does not mean dependency-free. Use an established library, system utility, wrapper, or orchestration when it provides a demonstrated benefit such as isolation, security, reliability, portability, or a materially clearer interface. State the benefit, cost, ownership, and failure behavior in the design. Do not rebuild a proven system component merely to avoid a dependency, and do not add an abstraction whose costs exceed its demonstrated benefit.
+
 ### How we work
 
 Three parties work this repository. The roles are not interchangeable. The shape is a triangle: Eric sits between Christian and Cursor. Christian does not talk to Cursor directly. Together they work the problem and test for failures and passing results.
