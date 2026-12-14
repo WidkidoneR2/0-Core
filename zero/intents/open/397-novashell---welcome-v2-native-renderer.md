@@ -35,12 +35,12 @@ Separate native Rust presentation from existing authoritative data collection. P
       ruling: Reviewed existing collector and risk boundaries; terminal capability limitations remain.
       evidence: Source recon; zero/RISK.toml; existing startup order retained.
 
-- [ ] G1 — Native renderer separates presentation from collection.
+- [x] G1 — Native renderer separates presentation from collection.
       ask: Record release evidence and remaining limitations.
       ruling: Native presentation approved.
       evidence: Revision 5 Seal 5afe370f7dd21dde; main.rs SHA256 prefix 0ac43b95c660159c.
 
-- [ ] G2 — Unknown, stale, degraded and verified states remain truthful.
+- [x] G2 — Unknown, stale, degraded and verified states remain truthful.
       ask: Record release evidence and remaining limitations.
       ruling: Preserve measured and unknown states; no claim of deployed suite verification.
       evidence: Health 96%; suite 343/343 recorded HEAD match; targeted tests 4/4.
@@ -65,7 +65,14 @@ Separate native Rust presentation from existing authoritative data collection. P
       ruling: Owner approved INT-397-only deferral of independent certification; not a pass.
       evidence: Qwen review insufficient: /home/christian/AI/logs/int397-review.tW12HA/review.log; diff SHA256 4e4dbe79123dd09fa25adfad991ab233ca2a8e1975bef2e4e37c454cc5f50b04.
 
-- [ ] G7 — Debug tests, doors, Doctor, ship and deployed verification recorded.
+- [x] G7 — Debug tests, doors, Doctor, ship and deployed verification recorded.
       ask: Record release evidence and remaining limitations.
-      ruling: Owner conditionally authorized normal release process; deployed verification pending.
-      evidence: Doors 4/4; Doctor 26/27, zero failures, Git advisory; integrity 100%, fingerprint a56683c54812378b; ship/reload not yet performed.
+      ruling: Deployed and operationally verified; release exceptions remain documented.
+      evidence: Commits be0f52b9 and d2fecf9a pushed; isolated optimized build zero warnings; 469 unit and 16 integration tests passed from home with NO_COLOR=1. Initial isolated run 467/469: timeline color sensitivity and scratch cwd sensitivity; neither test changed. Binary SHA256 d3ca4b2a02b8c1d1bc605ecd9775b45d873cadd1c4584c0d4d4248cf838a4d15 matched installed nsh. Ship 1 installed, 0 failed; reload displayed Welcome V2 and prompt. Post-deploy doors 4/4; Doctor 26/27, zero failures, Git advisory; integrity 100%, fingerprint a56683c54812378b.
+
+## Outstanding verification and findings
+
+- G3/G4: terminal capability, legacy briefing width, grapheme coverage and long-gap visual verification remain incomplete.
+- G5/G6: owner-authorized deferrals above remain deferrals, not passes.
+- Pager-associated terminal unresponsiveness and push-hook Intent detection anomaly remain unresolved; no root cause established.
+- Isolated test sensitivities remain unresolved; no fresh matched baseline comparison performed.
