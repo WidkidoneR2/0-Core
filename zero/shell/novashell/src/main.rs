@@ -4540,23 +4540,52 @@ fn git_stdout(core_root: &str, args: &[&str]) -> Option<String> {
 }
 
 fn welcome_legacy(text: &str, color: bool) -> String {
-    if color {
-        return text.to_owned();
-    }
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
+
     while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for part in chars.by_ref() {
-                if ('@'..='~').contains(&part) {
-                    break;
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                let mut sequence = String::from("\x1b[");
+                for part in chars.by_ref() {
+                    sequence.push(part);
+                    if ('@'..='~').contains(&part) {
+                        break;
+                    }
+                }
+                if color
+                    && sequence.ends_with('m')
+                    && sequence[2..sequence.len() - 1]
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == ';' || c == ':')
+                {
+                    out.push_str(&sequence);
+                }
+            } else if chars.peek() == Some(&']') {
+                chars.next();
+                loop {
+                    match chars.next() {
+                        Some('\x07') | None => break,
+                        Some('\x1b') if chars.peek() == Some(&'\\') => {
+                            chars.next();
+                            break;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            } else {
+                for part in chars.by_ref() {
+                    if ('@'..='~').contains(&part) {
+                        break;
+                    }
                 }
             }
         } else if c == '\n' || !c.is_control() {
             out.push(c);
         }
     }
+
     out
 }
 
@@ -4595,6 +4624,31 @@ fn suite_style(suite: &str) -> &'static str {
 #[cfg(test)]
 mod welcome397_tests {
     use super::*;
+
+    #[test]
+    fn colored_welcome_preserves_legitimate_sgr() {
+        let input = "\x1b[32mWelcome\x1b[0m";
+        assert_eq!(welcome_legacy(input, true), input);
+    }
+
+    #[test]
+    fn colored_welcome_rejects_unsafe_terminal_sequences() {
+        let input = "safe\x1b[2J\x1b]52;c;payload\x07text";
+        assert_eq!(welcome_legacy(input, true), "safetext");
+    }
+
+    #[test]
+    fn plain_welcome_removes_ansi_and_control_characters() {
+        let input = "safe\x1b[32m green\x1b[0m\x07text";
+        assert_eq!(welcome_legacy(input, false), "safe greentext");
+    }
+
+    #[test]
+    fn welcome_preserves_newlines() {
+        let input = "first\nsecond";
+        assert_eq!(welcome_legacy(input, true), input);
+        assert_eq!(welcome_legacy(input, false), input);
+    }
     #[test]
     fn suite_colors_require_passing_current_results() {
         assert_eq!(suite_style("343/343 (recorded HEAD match)"), "96");
@@ -4787,6 +4841,7 @@ fn welcome_header(
 
 fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
     use colored::Colorize;
+    use std::io::IsTerminal;
 
     // None means the doctor has never run here. The banner says so rather than
     // inventing a number -- it used to fall back to 95 twice over.
@@ -4958,8 +5013,9 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "operator".into());
-    let color =
-        std::env::var_os("NO_COLOR").is_none() && std::env::var("TERM").as_deref() != Ok("dumb");
+    let color = std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var("TERM").as_deref() != Ok("dumb");
     print!(
         "{}",
         welcome_header(
@@ -5029,7 +5085,7 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
         // ~/.local/state/zero after the flip session ended there. A fresh session starts in the
         // core root, set once by the startup rule above, and nothing overrides it afterwards.
         // Guarded by nsh-test repl_start_directory_ignores_remembered_last_dir.
-        let msg = session::render(&mem, core_root, db);
+        let msg = session::render_with_health(&mem, core_root, db, health_opt.map(u32::from));
         if !msg.is_empty() {
             println!("{}", welcome_legacy(&msg, color));
         }
