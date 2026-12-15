@@ -9210,6 +9210,20 @@ mod int395_tests {
         }
     }
 
+    /// A cargo program that exits 1, placed ahead of every other directory.
+    fn failing_cargo_dir() -> PathBuf {
+        let dir = PathBuf::from(std::env::var("HOME").unwrap())
+            .join(format!("fail-cargo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("cargo");
+        std::fs::write(&script, "#!/bin/sh\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mut mode = std::fs::metadata(&script).unwrap().permissions();
+        mode.set_mode(0o755);
+        std::fs::set_permissions(&script, mode).unwrap();
+        dir
+    }
+
     #[test]
     fn int395_f0041_a_failed_lock_sync_stops_the_close() {
         if !in_child() {
@@ -9223,7 +9237,8 @@ mod int395_tests {
             );
             return;
         }
-        set_path(&docs_bin().display().to_string());
+        let fail = failing_cargo_dir();
+        set_path(&format!("{}:{}", fail.display(), docs_bin().display()));
         bump_demo(true);
     }
 
@@ -9244,21 +9259,89 @@ mod int395_tests {
         bump_demo(false);
     }
 
+    /// The cargo binary this process was given: CARGO if set, otherwise the first
+    /// cargo on PATH. A missing one is a failure, not a skip.
+    fn cargo_program() -> PathBuf {
+        if let Ok(c) = std::env::var("CARGO") {
+            let p = PathBuf::from(&c);
+            assert!(p.is_file(), "CARGO is set but is not a cargo binary: {c}");
+            return p;
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        for dir in path.split(':').filter(|d| !d.is_empty()) {
+            let p = Path::new(dir).join("cargo");
+            if p.is_file() {
+                return p;
+            }
+        }
+        panic!("cargo is not on PATH and CARGO is not set");
+    }
+
+    /// Like run_child, and the child can see PATH, CARGO, CARGO_HOME and RUSTUP_HOME.
+    fn run_child_keeping_toolchain(module: &str, name: &str) -> String {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "core-int395-cargo-{}-{}-{}",
+            std::process::id(),
+            nanos,
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(base.join("home")).unwrap();
+        std::fs::create_dir_all(base.join("cache")).unwrap();
+        std::fs::create_dir_all(base.join("state")).unwrap();
+        std::fs::create_dir_all(base.join("zero-state")).unwrap();
+        let path = module.split_once("::").map(|p| p.1).unwrap_or("");
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            &format!("{path}::{name}"),
+            "--exact",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("CORE_INT379_CHILD", "1")
+        .env("HOME", base.join("home"))
+        .env("XDG_CACHE_HOME", base.join("cache"))
+        .env("XDG_STATE_HOME", base.join("state"))
+        .env("ZERO_STATE_DIR", base.join("zero-state"));
+        if let Ok(v) = std::env::var("PATH") {
+            cmd.env("PATH", v);
+        }
+        for key in ["CARGO", "CARGO_HOME", "RUSTUP_HOME"] {
+            if let Ok(v) = std::env::var(key) {
+                cmd.env(key, v);
+            }
+        }
+        let out = cmd.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string()
+            + &String::from_utf8_lossy(&out.stderr);
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(out.status.success(), "child {}: {text}", out.status);
+        assert!(text.contains("1 passed"), "the child test did not run: {text}");
+        text
+    }
+
     #[test]
     fn int395_f0041_a_normal_lock_sync_still_succeeds() {
         if !in_child() {
-            let text = run_child(module_path!(), "int395_f0041_a_normal_lock_sync_still_succeeds");
+            let text = run_child_keeping_toolchain(
+                module_path!(),
+                "int395_f0041_a_normal_lock_sync_still_succeeds",
+            );
             assert!(
                 text.contains("Cargo.lock synced") && text.contains("RESULT ok"),
                 "a present cargo did not sync:\n{text}"
             );
             return;
         }
-        let cargo = Path::new("/usr/local/cargo/bin");
-        assert!(cargo.join("cargo").is_file(), "cargo is not on this machine");
-        set_path(&format!("{}:{}", docs_bin().display(), cargo.display()));
-        std::env::set_var("CARGO_HOME", "/usr/local/cargo");
-        std::env::set_var("RUSTUP_HOME", "/usr/local/rustup");
+        let cargo = cargo_program();
+        let cargo_dir = cargo.parent().unwrap().display().to_string();
+        set_path(&format!("{}:{cargo_dir}", docs_bin().display()));
         let root = home_root();
         demo_row();
         write(
