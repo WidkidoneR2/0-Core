@@ -9069,6 +9069,59 @@ mod int395_tests {
         println!("{}", offered(&root, "212"));
     }
 
+    /// A trailer whose value is only digits names that intent. INT-396 still matches, a
+    /// different trailer still excludes the commit, and a message with no trailer still matches.
+    #[test]
+    fn int395_a_bare_number_trailer_names_that_intent() {
+        let bare = "work\n\nIntent: 396\n";
+        assert!(
+            commit_belongs(bare, "396"),
+            "a digit-only trailer must name that intent"
+        );
+        assert!(
+            !commit_belongs(bare, "39"),
+            "a shorter id is not that trailer"
+        );
+        assert!(
+            !commit_belongs(bare, "3960"),
+            "a longer id is not that trailer"
+        );
+        assert!(commit_belongs("work\n\nIntent: INT-396\n", "396"));
+        assert!(!commit_belongs(
+            "body names INT-396\n\nIntent: 397\n",
+            "396"
+        ));
+        assert!(commit_belongs("INT-396 touch\n", "396"));
+
+        set_path("");
+        let root = std::env::temp_dir().join(format!("int395-bare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-b", "main"]);
+        std::fs::write(root.join("f.txt"), "x\n").unwrap();
+        git(&root, &["add", "f.txt"]);
+        std::fs::write(root.join("msg.txt"), "bare trailer\n\nIntent: 396\n").unwrap();
+        git(&root, &["commit", "-F", "msg.txt"]);
+        let out = super::intent_git_log(
+            root.to_str().unwrap(),
+            "396",
+            "2020-01-01",
+            &["--format=%s"],
+        )
+        .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.contains("bare trailer"),
+            "selection missed the bare trailer:\n{text}"
+        );
+    }
+
     #[test]
     fn int395_f0019_a_commit_with_no_trailer_that_names_the_intent_still_counts() {
         if !in_child() {
