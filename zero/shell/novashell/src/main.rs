@@ -4539,25 +4539,313 @@ fn git_stdout(core_root: &str, args: &[&str]) -> Option<String> {
     String::from_utf8(out.stdout).ok()
 }
 
+fn welcome_legacy(text: &str, color: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                let mut sequence = String::from("\x1b[");
+                for part in chars.by_ref() {
+                    sequence.push(part);
+                    if ('@'..='~').contains(&part) {
+                        break;
+                    }
+                }
+                if color
+                    && sequence.ends_with('m')
+                    && sequence[2..sequence.len() - 1]
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == ';' || c == ':')
+                {
+                    out.push_str(&sequence);
+                }
+            } else if chars.peek() == Some(&']') {
+                chars.next();
+                loop {
+                    match chars.next() {
+                        Some('\x07') | None => break,
+                        Some('\x1b') if chars.peek() == Some(&'\\') => {
+                            chars.next();
+                            break;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            } else {
+                for part in chars.by_ref() {
+                    if ('@'..='~').contains(&part) {
+                        break;
+                    }
+                }
+            }
+        } else if c == '\n' || !c.is_control() {
+            out.push(c);
+        }
+    }
+
+    out
+}
+
+// Suppress only an identical active-intent presentation, never other digest facts.
+fn welcome_distinct_digest(session: &str, digest: &str) -> String {
+    fn active_line(line: &str) -> Option<String> {
+        let plain = welcome_legacy(line, false);
+        plain
+            .trim()
+            .trim_start_matches('\u{00b7}')
+            .trim_start()
+            .strip_prefix("Working on:")
+            .map(|s| s.trim().to_owned())
+    }
+    let active: Vec<_> = session.lines().filter_map(active_line).collect();
+    digest
+        .lines()
+        .filter(|line| active_line(line).map_or(true, |ids| !active.contains(&ids)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn suite_style(suite: &str) -> &'static str {
+    let Some(score) = suite.strip_suffix(" (recorded HEAD match)") else {
+        return "93";
+    };
+    let Some((passed, total)) = score.split_once('/') else {
+        return "93";
+    };
+    match (passed.parse::<u64>(), total.parse::<u64>()) {
+        (Ok(p), Ok(t)) if t > 0 && p == t => "96",
+        (Ok(p), Ok(t)) if p < t => "91",
+        _ => "93",
+    }
+}
+#[cfg(test)]
+mod welcome397_tests {
+    use super::*;
+
+    #[test]
+    fn colored_welcome_preserves_legitimate_sgr() {
+        let input = "\x1b[32mWelcome\x1b[0m";
+        assert_eq!(welcome_legacy(input, true), input);
+    }
+
+    #[test]
+    fn colored_welcome_rejects_unsafe_terminal_sequences() {
+        let input = "safe\x1b[2J\x1b]52;c;payload\x07text";
+        assert_eq!(welcome_legacy(input, true), "safetext");
+    }
+
+    #[test]
+    fn plain_welcome_removes_ansi_and_control_characters() {
+        let input = "safe\x1b[32m green\x1b[0m\x07text";
+        assert_eq!(welcome_legacy(input, false), "safe greentext");
+    }
+
+    #[test]
+    fn welcome_preserves_newlines() {
+        let input = "first\nsecond";
+        assert_eq!(welcome_legacy(input, true), input);
+        assert_eq!(welcome_legacy(input, false), input);
+    }
+    #[test]
+    fn suite_colors_require_passing_current_results() {
+        assert_eq!(suite_style("343/343 (recorded HEAD match)"), "96");
+        assert_eq!(suite_style("342/343 (recorded HEAD match)"), "91");
+        assert_eq!(suite_style("343/343 (commit unverified)"), "93");
+        assert_eq!(suite_style("0/0 (recorded HEAD match)"), "93");
+    }
+    #[test]
+    fn duplicate_briefing_preserves_distinct_facts() {
+        let session = "  \x1b[32mWorking on:\x1b[0m INT-396, INT-397";
+        let digest = "    \u{00b7} Working on: INT-396, INT-397\n    22 intents ready";
+        assert_eq!(
+            welcome_distinct_digest(session, digest),
+            "    22 intents ready"
+        );
+        let distinct = "    \u{00b7} Working on: INT-398";
+        assert_eq!(welcome_distinct_digest(session, distinct), distinct);
+        assert_eq!(welcome_distinct_digest("", digest), digest);
+        let header = welcome_header(
+            "tty",
+            "christian",
+            None,
+            "?",
+            &[],
+            "",
+            "git unknown",
+            "bugs: unknown",
+            72,
+            false,
+        );
+        assert!(header.contains("Welcome back, Christian."));
+    }
+    #[test]
+    fn header_zero_width_preserves_truth_lines() {
+        let render = |health, width| {
+            welcome_header(
+                "tty",
+                "Christian",
+                health,
+                "?",
+                &[],
+                "",
+                "git unknown",
+                "bugs: 7 open (2 high)",
+                width,
+                false,
+            )
+        };
+        let unknown = render(None, 0);
+        assert_eq!(unknown, render(None, 72));
+        assert!(unknown.contains("health unknown"));
+        assert!(unknown.contains("bugs: 7 open (2 high)"));
+        let measured = render(Some(61), 0);
+        assert!(measured.contains("61%"));
+        assert!(!measured.contains("health unknown"));
+    }
+    #[test]
+    fn header_plain_width_and_control_safety() {
+        for width in [1, 20, 40, 80, 120] {
+            let text = welcome_header(
+                "tty\x1b",
+                "Christian",
+                None,
+                "?",
+                &[("?", "active")],
+                "",
+                "git unknown",
+                "bugs: unknown",
+                width,
+                false,
+            );
+            assert!(!text.contains('\x1b'));
+            assert!(text
+                .lines()
+                .all(|l| ratatui::text::Line::raw(l).width() <= width));
+        }
+    }
+}
+// Integration candidate: presentation only. Existing collectors remain authoritative.
+fn welcome_header(
+    compositor: &str,
+    username: &str,
+    health: Option<u8>,
+    suite: &str,
+    ledger: &[(&str, &str)],
+    blocked: &str,
+    git: &str,
+    bugs: &str,
+    width: usize,
+    color: bool,
+) -> String {
+    use std::fmt::Write;
+    let width = if width == 0 { 72 } else { width.min(72) };
+    let mut out = String::new();
+    let mut emit = |text: &str, style: &str| {
+        let mut row = String::new();
+        for ch in text.chars().map(|c| if c.is_control() { ' ' } else { c }) {
+            row.push(ch);
+            if ratatui::text::Line::raw(row.as_str()).width() > width {
+                row.pop();
+                if !row.is_empty() {
+                    if color {
+                        let _ = writeln!(out, "\x1b[{style}m{row}\x1b[0m");
+                    } else {
+                        let _ = writeln!(out, "{row}");
+                    }
+                }
+                row.clear();
+                if ratatui::text::Line::raw(ch.to_string()).width() > width {
+                    row.push('?');
+                } else {
+                    row.push(ch);
+                }
+            }
+        }
+        if !row.is_empty() {
+            if color {
+                let _ = writeln!(out, "\x1b[{style}m{row}\x1b[0m");
+            } else {
+                let _ = writeln!(out, "{row}");
+            }
+        }
+    };
+    let rule = if color { "\u{2501}" } else { "-" }.repeat(width);
+    emit(
+        if color {
+            "\u{25c8} N O V A S H E L L"
+        } else {
+            "N O V A S H E L L"
+        },
+        "1;96",
+    );
+    emit(
+        &format!(
+            "PROJECT 0 / {} / v{}",
+            compositor,
+            env!("CARGO_PKG_VERSION")
+        ),
+        "90",
+    );
+    let mut letters = username.chars();
+    let greeting_name = match letters.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), letters.as_str()),
+        None => String::new(),
+    };
+    emit(&format!("Welcome back, {greeting_name}."), "1;97");
+    emit("Intelligent by design. Verifiable by principle.", "90");
+    emit(&rule, "90");
+    match health {
+        Some(h @ 0..=100) => emit(
+            &format!("Health: {h}%"),
+            if h >= 95 {
+                "92"
+            } else if h >= 80 {
+                "93"
+            } else {
+                "91"
+            },
+        ),
+        _ => emit("health unknown -- run d", "93"),
+    }
+    // The legacy suite collector supplies a display string, not a typed freshness result.
+    // HEAD correlation is not verification of the deployed binary.
+    emit(&format!("Shell tests: {suite}"), suite_style(suite));
+    emit(&rule, "90");
+    emit("INTENT LEDGER", "1;96");
+    let joined = ledger
+        .iter()
+        .map(|(count, label)| format!("{count} {label}"))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if ratatui::text::Line::raw(joined.as_str()).width() <= width {
+        emit(&joined, "96");
+    } else {
+        for (count, label) in ledger {
+            emit(
+                &format!("{count} {label}"),
+                if *count == "?" { "93" } else { "96" },
+            );
+        }
+    }
+    if !blocked.is_empty() {
+        emit(blocked, "91");
+    }
+    emit(&format!("Git: {git}"), "93");
+    emit(bugs, "97");
+    emit(&rule, "90");
+    out
+}
+
 fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
     use colored::Colorize;
+    use std::io::IsTerminal;
 
     // None means the doctor has never run here. The banner says so rather than
     // inventing a number -- it used to fall back to 95 twice over.
     let health_opt = crate::core_integration::health();
-
-    let health_display = if let Some(h) = health_opt {
-        let health_num = u32::from(h);
-        if health_num >= 95 {
-            fc_bold(57, 255, 20, &format!("{}% ✅", health_num))
-        } else if health_num >= 80 {
-            fc_bold(255, 200, 0, &format!("{}% ⚠", health_num))
-        } else {
-            fc_bold(255, 70, 70, &format!("{}% ❌", health_num))
-        }
-    } else {
-        fc_dim(120, 140, 130, "❔ health unknown -- run d")
-    };
 
     // Planned and done come from the ledger, the same counts intl and the doctor use.
     // planned: live frontmatter status planned. done: completed_ids (live status
@@ -4565,11 +4853,9 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
     // ABSENT IS NOT EMPTY. present() is false when the shelf is not there, and the
     // banner prints ? rather than 0. ledger() is None in that case, so the zeros
     // below are never shown.
-    let ledger_exists = crate::core_integration::present();
     mark("welcome: intent scan starting");
-    let (complete_count, planned_count) = crate::core_integration::ledger()
-        .map(|l| (l.done_count(), l.planned_count()))
-        .unwrap_or((0, 0));
+    let counts = crate::core_integration::ledger()
+        .map(|l| (l.done_count(), l.planned_count(), l.active_count()));
     mark("welcome: intent scan done");
     let quotes = [
         "Nothing runs without explicit human authorization.",
@@ -4642,23 +4928,23 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
             .ok();
         match row {
             Some((total, passed, hash)) if total > 0 => {
-                let head = std::process::Command::new("git")
-                    .args(["-C", core_root, "rev-parse", "HEAD"])
-                    .output()
-                    .ok()
-                    .and_then(|o| String::from_utf8(o.stdout).ok())
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default();
-                // COMPARE LIKE WITH LIKE. fsh-test stores an 8-character short hash and
-                // git rev-parse HEAD returns 40, so this was never equal and the banner
-                // showed the stale marker on every run since it was written. Truncating
-                // HEAD to whatever length was actually recorded keeps it correct if the
-                // suite ever stores a different width.
-                let n = hash.len().min(head.len());
-                if !head.is_empty() && head[..n] != hash[..n] {
-                    format!("{}/{} (at {})", passed, total, &hash[..8.min(hash.len())])
-                } else {
-                    format!("{}/{}", passed, total)
+                let head = git_stdout(core_root, &["rev-parse", "HEAD"]);
+                let valid = hash.len() >= 8
+                    && hash.len() <= 40
+                    && hash.bytes().all(|b| b.is_ascii_hexdigit());
+                match head {
+                    Some(head)
+                        if valid
+                            && head.trim().len() == 40
+                            && head.trim().bytes().all(|b| b.is_ascii_hexdigit()) =>
+                    {
+                        if head.trim().starts_with(&hash) {
+                            format!("{passed}/{total} (recorded HEAD match)")
+                        } else {
+                            format!("{passed}/{total} (at {})", &hash[..8])
+                        }
+                    }
+                    _ => format!("{passed}/{total} (commit unverified)"),
                 }
             }
             // ABSENT IS NOT ZERO. A suite that has never run here is unknown, not failing.
@@ -4674,28 +4960,9 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
     // would have made the banner and the ledger disagree. Now one definition.
     // Measured before swapping: deferred/ does not exist, so this is
     // behaviour-preserving.
-    let active_count = crate::core_integration::ledger()
-        .map(|l| l.active_count())
-        .unwrap_or(0);
-    // INT-230 G4: planned and complete already render ? on absence, but this
-    // line printed 0 beside them -- a count that was never taken.
-    let active_display = if ledger_exists {
-        active_count.to_string()
-    } else {
-        "?".to_string()
-    };
-
-    let planned_display = if ledger_exists {
-        planned_count.to_string()
-    } else {
-        "?".to_string()
-    };
-    let complete_display = if ledger_exists {
-        complete_count.to_string()
-    } else {
-        "?".to_string()
-    };
-
+    let (complete_display, planned_display, active_display) = counts
+        .map(|(done, planned, active)| (done.to_string(), planned.to_string(), active.to_string()))
+        .unwrap_or_else(|| ("?".into(), "?".into(), "?".into()));
     // -- blocked: only shown when there is something to act on --
     // ONE COMPUTATION, TWO READERS. digest::blocked_ready owns this; it used to be
     // inline in digest::render, which meant the count appeared only after a four-hour
@@ -4703,7 +4970,7 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
     let blocked_note = {
         let (blocked, _ready) = digest::blocked_ready();
         if blocked > 0 {
-            format!("\u{00b7} {} blocked", blocked)
+            format!("Blocked intents: {}", blocked)
         } else {
             String::new()
         }
@@ -4737,71 +5004,38 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
     };
 
     // -- header --
-    println!(
-        "  {}  {}",
-        fc_bold(57, 255, 20, "◉ Project 0"),
-        fc_dim(140, 220, 100, &compositor)
-    );
-    println!();
-
-    // -- separator --
-    println!(
-        "  {}",
-        fc(
-            34,
-            200,
-            80,
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-        )
-    );
-
-    // -- shell row: the suite score, and whether it saw this commit --
-    // The pre-push hook runs fsh-test on every push, so this is fresh without the
-    // banner running anything. If the recorded commit is not HEAD the score is about
-    // OLDER CODE and says so -- same discipline as reporting an unknown rather than
-    // inventing a number.
-    println!(
-        "  {}  {}   {}  {}",
-        fc_bold(50, 220, 255, &fsh_score),
-        fc_dim(100, 180, 200, "shell"),
-        fc_bold(57, 255, 20, &health_display),
-        fc_dim(100, 160, 100, "health")
-    );
-
-    // -- ledger row --
-    println!(
-        "  {} {}  {} {}  {} {}  {}",
-        fc_bold(255, 200, 50, &active_display),
-        fc_dim(180, 160, 80, "active"),
-        fc_bold(160, 140, 220, &planned_display),
-        fc_dim(120, 110, 170, "planned"),
-        fc_bold(120, 200, 100, &complete_display),
-        fc_dim(100, 150, 90, "done"),
-        fc_dim(200, 120, 120, &blocked_note)
-    );
-
-    // -- git row: real time, and only what is actionable --
-    println!("  {}", fc_dim(150, 150, 180, &git_line));
-
-    // -- bug row (INT-300 G13): the line core derives, or unknown when core cannot say --
     let bugs_display =
         crate::core_integration::bugs_line().unwrap_or_else(|| "bugs: unknown".to_string());
-    println!("  {}", fc_dim(150, 150, 180, &bugs_display));
-
-    println!(
-        "  {}",
-        fc(
-            34,
-            200,
-            80,
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    let width = crossterm::terminal::size()
+        .map(|(w, _)| usize::from(w))
+        .unwrap_or(80);
+    let username = std::env::var("USER")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "operator".into());
+    let color = std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var("TERM").as_deref() != Ok("dumb");
+    print!(
+        "{}",
+        welcome_header(
+            &compositor,
+            &username,
+            health_opt,
+            &fsh_score,
+            &[
+                (&active_display, "active"),
+                (&planned_display, "planned"),
+                (&complete_display, "done")
+            ],
+            &blocked_note,
+            &git_line,
+            &bugs_display,
+            width,
+            color
         )
     );
-    println!();
-
-    // -- philosophy quote --
-    println!("  {}", fc_bold(180, 130, 255, &format!("\"{}\"", quote)));
-    println!();
+    println!("SESSION BRIEFING");
     // Today's Focus — lowest audit score tool
     // INT-230: a _focus binding was computed here from the tools registry and
     // then DISCARDED -- the underscore said so. It read and parsed the registry
@@ -4839,8 +5073,8 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
         };
         println!(
             "  {}  {}",
-            fc_dim(255, 180, 50, "Today:"),
-            fc_bold(255, 230, 100, &shown)
+            welcome_legacy(&fc_dim(255, 180, 50, "Today:"), color),
+            welcome_legacy(&fc_bold(255, 230, 100, &shown), color)
         );
     }
     println!();
@@ -4851,20 +5085,22 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
         // ~/.local/state/zero after the flip session ended there. A fresh session starts in the
         // core root, set once by the startup rule above, and nothing overrides it afterwards.
         // Guarded by nsh-test repl_start_directory_ignores_remembered_last_dir.
-        let msg = session::render(&mem, core_root, db);
+        let msg = session::render_with_health(&mem, core_root, db, health_opt.map(u32::from));
         if !msg.is_empty() {
-            println!("{}", msg);
+            println!("{}", welcome_legacy(&msg, color));
         }
         // INT-143 Phase 1 — digest on long gaps
         if digest::should_show(&mem) {
             {
-                let d = digest::render(&mem, db, core_root);
+                let d = welcome_distinct_digest(&msg, &digest::render(&mem, db, core_root));
                 if !d.is_empty() {
-                    println!("{}", d);
+                    println!("{}", welcome_legacy(&d, color));
                 }
             }
         }
     }
+
+    println!("{}", welcome_legacy(&quote, color));
 
     // INT-207 L1 — Show alignment score on session start
     {
@@ -4886,8 +5122,8 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
     }
     println!(
         "  {} for commands  ·  {} to exit",
-        "help".bright_cyan(),
-        "q".dimmed()
+        welcome_legacy(&"help".bright_cyan().to_string(), color),
+        welcome_legacy(&"q".dimmed().to_string(), color)
     );
     println!();
 }
@@ -6672,9 +6908,7 @@ mod int388_welcome_tests {
 
     #[test]
     fn git_stdout_is_none_when_the_directory_does_not_exist() {
-        if cleared(
-            "int388_welcome_tests::git_stdout_is_none_when_the_directory_does_not_exist",
-        ) {
+        if cleared("int388_welcome_tests::git_stdout_is_none_when_the_directory_does_not_exist") {
             return;
         }
         let missing =
@@ -6736,7 +6970,10 @@ mod int392_yazi_tests {
         assert_eq!(meta.mode() & 0o077, 0, "mode {:o}", meta.mode());
         assert_eq!(super::yazi_cwd_file(), p);
         super::yazi_cwd_clear(&p);
-        assert!(!parent.exists(), "the private directory is removed with the file");
+        assert!(
+            !parent.exists(),
+            "the private directory is removed with the file"
+        );
         let again = super::yazi_cwd_file();
         assert_eq!(again, p);
         let meta = std::fs::metadata(parent).unwrap();
@@ -6777,10 +7014,7 @@ mod int392_yazi_tests {
             "the victim cwd file is gone before cleanup"
         );
         super::yazi_cwd_clear(&got);
-        assert!(
-            victim_cwd.is_file(),
-            "cleanup removed the victim cwd file"
-        );
+        assert!(victim_cwd.is_file(), "cleanup removed the victim cwd file");
         let _ = std::fs::remove_file(&planted);
         let _ = std::fs::remove_dir_all(&victim);
         super::yazi_cwd_clear(&got);

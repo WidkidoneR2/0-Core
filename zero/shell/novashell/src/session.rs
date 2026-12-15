@@ -236,15 +236,6 @@ fn sc_dim(r: u8, g: u8, b: u8, text: &str) -> String {
     format!("\x1b[2m\x1b[38;2;{};{};{}m{}\x1b[0m", r, g, b, text)
 }
 
-pub fn render(mem: &SessionMemory, core_root: &str, db: &crate::db::StateDb) -> String {
-    render_with_health(
-        mem,
-        core_root,
-        db,
-        crate::core_integration::health().map(u32::from),
-    )
-}
-
 pub(crate) fn mode_welcome_text(mode: &ShellMode, mem: &SessionMemory) -> String {
     match mode {
         ShellMode::Recovery => format!(
