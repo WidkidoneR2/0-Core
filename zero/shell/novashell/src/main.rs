@@ -4941,7 +4941,7 @@ fn print_welcome(core_root: &str, db: &crate::db::StateDb) {
                         if head.trim().starts_with(&hash) {
                             format!("{passed}/{total} (recorded HEAD match)")
                         } else {
-                            format!("{passed}/{total} (at {})", &hash[..8])
+                            format!("{passed}/{total} (at {})", hash.get(..8).unwrap_or(hash.as_str()))
                         }
                     }
                     _ => format!("{passed}/{total} (commit unverified)"),
