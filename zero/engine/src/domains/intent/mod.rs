@@ -1583,13 +1583,23 @@ fn intent_trailer_values(msg: &str) -> Vec<String> {
     vals
 }
 
+/// A trailer value that is only ASCII digits names that intent and no longer or shorter one.
+/// Any other value keeps the INT- match.
+fn trailer_names(value: &str, id: &str) -> bool {
+    let t = value.trim();
+    if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
+        return t == id;
+    }
+    message_names(value, id)
+}
+
 /// A commit belongs to an intent when an Intent trailer names it. A trailer that names only
 /// other intents does not belong, even if the body mentions this one. No Intent trailer: the
 /// message match used today, so old history still counts.
 fn commit_belongs(msg: &str, id: &str) -> bool {
     let trailers = intent_trailer_values(msg);
     if !trailers.is_empty() {
-        return trailers.iter().any(|v| message_names(v, id));
+        return trailers.iter().any(|v| trailer_names(v, id));
     }
     message_names(msg, id)
 }
@@ -1655,12 +1665,33 @@ fn intent_git_log(
     if !listed.status.success() {
         return Ok(listed);
     }
-    let hashes: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+    let mut hashes: Vec<String> = String::from_utf8_lossy(&listed.stdout)
         .lines()
         .map(str::trim)
         .filter(|l| l.len() == 40 && l.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_string)
         .collect();
+    // A trailer value that is only the id has no INT- prefix, so the grep above misses it.
+    let bare = crate::git_env::git_scrubbed()
+        .arg("-C")
+        .arg(core_root)
+        .args(["log", "--format=%H", "-E"])
+        .arg(format!("--grep=Intent:[[:space:]]*{id}([^0-9]|$)"))
+        .arg(format!("--since={started} 00:00:00"))
+        .output()
+        .map_err(|e| format!("git log could not run: {}", e))?;
+    if !bare.status.success() {
+        return Ok(bare);
+    }
+    for line in String::from_utf8_lossy(&bare.stdout).lines() {
+        let hash = line.trim();
+        if hash.len() == 40
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && !hashes.iter().any(|h| h == hash)
+        {
+            hashes.push(hash.to_string());
+        }
+    }
     let mut keep = Vec::new();
     for hash in hashes {
         let msg = crate::git_env::git_scrubbed()
