@@ -10,7 +10,7 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`core`](../engine/) | 5.13.1 | The single Rust engine at the heart of Project 0 -- health, intent ledger, integrity, prediction, and Friday the reasoning layer, in one binary. |
+| [`core`](../engine/) | 5.13.2 | The single Rust engine at the heart of Project 0 -- health, intent ledger, integrity, prediction, and Friday the reasoning layer, in one binary. |
 | [`zero-daemon`](./zero-daemon/) | 5.0.2 | Background daemon for Project 0 operations |
 
 ## Development
@@ -18,7 +18,7 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 | Tool | Version | Description |
 |------|---------|-------------|
 | [`db-browse`](./db-browse/) | 2.2.0 | - |
-| [`nsh-test`](../shell/nsh-test/) | 2.4.5 | the NovaShell behaviour suite |
+| [`nsh-test`](../shell/nsh-test/) | 2.4.6 | the NovaShell behaviour suite |
 | [`ship`](./ship/) | 1.0.3 | Build the workspace and place binaries where PATH can see them |
 | [`teach`](./teach/) | 4.0.2 | Live system narrator — adapts to newcomer or expert |
 | [`zero-deadwood`](./zero-deadwood/) | 1.1.1 | - |
@@ -30,7 +30,7 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`zero-docs`](./zero-docs/) | 2.0.3 | Living documentation engine — keeps README and welcome in sync with live state |
+| [`zero-docs`](./zero-docs/) | 2.0.4 | Living documentation engine — keeps README and welcome in sync with live state |
 
 ## Intelligence
 
@@ -47,11 +47,11 @@ Project 0's tool ecosystem: 17 active tools (plus 0 retired), each a purpose-bui
 |------|---------|-------------|
 | [`zero-gen`](./zero-gen/) | 1.0.2 | - |
 
-## Shell
+## Uncategorized
 
 | Tool | Version | Description |
 |------|---------|-------------|
-| [`nsh`](../shell/novashell/) | 6.6.0 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
+| [`novashell`](../shell/novashell/) | 6.6.1 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
 
 ---
 

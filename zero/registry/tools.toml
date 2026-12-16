@@ -5,7 +5,7 @@
 
 [[tool]]
 name = "core"
-version = "5.13.1"
+version = "5.13.2"
 category = "core"
 description = "Main engine — 15 domains, capability model"
 expected_usage = "high"
@@ -51,7 +51,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh"
-version = "6.6.0"
+version = "6.6.1"
 category = "shell"
 description = "NovaShell -- the structured shell of Project 0. Package: novashell."
 expected_usage = "high"
@@ -126,7 +126,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "zero-docs"
-version = "2.0.3"
+version = "2.0.4"
 category = "documentation"
 description = "Living documentation engine — syncs README and welcome message with Project 0 state"
 expected_usage = "low"
@@ -322,7 +322,7 @@ deployable = true
 retired = false
 [[tool]]
 name = "nsh-test"
-version = "2.4.5"
+version = "2.4.6"
 category = "development"
 description = "the NovaShell behaviour suite"
 expected_usage = "medium"

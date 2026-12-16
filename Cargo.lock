@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "core"
-version = "5.13.1"
+version = "5.13.2"
 dependencies = [
  "chrono",
  "clap",
@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "novashell"
-version = "6.6.0"
+version = "6.6.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-test"
-version = "2.4.5"
+version = "2.4.6"
 dependencies = [
  "chrono",
  "nix 0.31.1",
@@ -3472,7 +3472,7 @@ dependencies = [
 
 [[package]]
 name = "zero-docs"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "colored",
  "zero-core",
