@@ -1,0 +1,127 @@
+INT-398 recovery plan
+Scope: a narrowly scoped recovery procedure for the existing Intent record INT-398 only. It is not a general exemption from fpatch. fpatch cannot create a file, so this one document is written from base64 transport and checked by hash. Every other edit still goes through fpatch.
+
+1. Destination
+Exact destination: /home/christian/0-core/zero/intents/open/398-project-0---fail-closed-intent-and-seal-verification.md
+Repository: /home/christian/0-core, branch main.
+
+2. Required state before the write
+The destination must be absent. The path must not exist as a file, directory or symbolic link.
+main must be at the expected parent commit with a clean working tree and index.
+
+3. Expected state after the write
+sha256: 7e6c388240c7fc766074817e777d842c0d18650e4622ba95105a3d15fcb87c93
+size: 2039 bytes
+git blob: c333ee7a0c9825a49fcde8c49fb8da0708cade87
+
+4. Immutable source
+Stash commit: b6c142d4b7fa47d5b25188772465750176a4e7a0 (stash@{0}, "wip-int398-int399-before-batch6-gate")
+Untracked-files commit: 41deaaab79489ba0fd35c7a8d5c515ef52dcb0c1
+Blob: c333ee7a0c9825a49fcde8c49fb8da0708cade87 at zero/intents/open/398-project-0---fail-closed-intent-and-seal-verification.md in that commit
+R1 on the laptop confirmed that blob matches the hash and size above.
+
+5. Matching backup
+Path: /home/christian/AI/logs/wip-2026-12-16/398-project-0---fail-closed-intent-and-seal-verification.md
+sha256: 7e6c388240c7fc766074817e777d842c0d18650e4622ba95105a3d15fcb87c93
+size: 2039 bytes
+
+6. Preservation
+The document is restored byte for byte as saved. Its lifecycle status stays in-progress. Its type, gates, rulings and evidence stay exactly as saved.
+Gates: G0 through G7 are all unticked, with empty ask, ruling and evidence. Nothing is added or ticked.
+cistart is not run again. No implementation change is recovered. The misnumbered INT-395 document is not recovered. Both stashes and the backup are not changed.
+
+7. Refusal to overwrite
+If the destination exists, the write stops and nothing is replaced.
+
+8. Write
+The bytes are transported as base64 and decoded into the destination. Base64 is transport only. It is not this plan.
+
+9. Post-write verification
+- The written file has the sha256 and size in section 3.
+- The written file is identical to the backup in section 5 (cmp).
+- The written file is identical to the document content embedded at the end of this plan (the last 2039 bytes of this plan).
+- This plan file has its reviewed sha256, and its seal is the first 16 lowercase hex characters of that sha256.
+- core intent validate reports every intent valid.
+- The commit stages only zero/intents/open/398-project-0---fail-closed-intent-and-seal-verification.md and carries "Intent: INT-398" and "Seal: <seal of this plan>".
+- The seal note under refs/notes/seals holds these exact plan bytes (--no-stripspace), and its sha256 starts with the seal.
+- core intent seals check reports the commit intact after the push.
+- After both documents are recovered, core intent new assigns INT-400.
+
+10. Seal
+The Seal is the first 16 lowercase hex characters of the SHA-256 of the exact bytes of this plan. The same bytes are kept as the seal note in refs/notes/seals.
+
+11. Complete document content
+The complete content of 398-project-0---fail-closed-intent-and-seal-verification.md follows the next line, byte for byte, to the end of this plan.
+-----BEGIN DOCUMENT CONTENT-----
+---
+id: 398
+date: 2026-12-13
+type: fix
+title: "Project 0 - Fail-Closed Intent and Seal Verification"
+status: in-progress
+tags: [fix, bugfix]
+format: 3
+---
+
+## Vision
+
+Make Intent and Seal verification reliable and fail closed when governance evidence is malformed.
+
+## The Problem
+
+Commit 432f30ce carried a numeric Intent trailer and two Seal trailers. The range verifier silently skipped the commit because the Intent did not match the canonical INT- prefix.
+
+## The Solution
+
+Reproduce the defect with native Rust regression tests using real Git fixtures. Correct existing trailer validation and range verification without introducing another verification engine.
+
+## Limits
+
+- In scope: Intent and Seal trailer validation, existing verification paths and regression tests.
+- Out of scope: Historical commit rewriting, historical evidence recovery, P0 numbering, Ledger redesign and unrelated working-tree changes.
+- How deep: Smallest reliable native correction; preserve legitimate exemptions and commits without Intent trailers.
+- Stop and ask: Conflicting governance rules, unexpected changes or scope expansion.
+- Done means: Regression tests, independent review, deployment checks and canonical commit evidence verified.
+
+## Success Criteria
+
+- [ ] G0 - Existing verification behavior established.
+      ask:
+      ruling:
+      evidence:
+
+- [ ] G1 - Regression tests reproduce the silent bypass.
+      ask:
+      ruling:
+      evidence:
+
+- [ ] G2 - Malformed Intent trailers rejected.
+      ask:
+      ruling:
+      evidence:
+
+- [ ] G3 - Ambiguous Seal trailers rejected.
+      ask:
+      ruling:
+      evidence:
+
+- [ ] G4 - Valid commits and legitimate exemptions preserved.
+      ask:
+      ruling:
+      evidence:
+
+- [ ] G5 - Independent review and applicable tests completed.
+      ask:
+      ruling:
+      evidence:
+
+- [ ] G6 - Corrected Core deployed and production verification completed.
+      ask:
+      ruling:
+      evidence:
+
+- [ ] G7 - Commit, Seal note and trace verified.
+      ask:
+      ruling:
+      evidence:
+
