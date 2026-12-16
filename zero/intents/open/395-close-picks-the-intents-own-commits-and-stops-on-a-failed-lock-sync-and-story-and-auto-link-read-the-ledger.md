@@ -3,7 +3,7 @@ id: 395
 date: 2026-12-12
 type: fix
 title: "one batch: the close picks the intent's own commits and stops when Cargo.lock cannot be synced, story and auto-link read the ledger where it is, bump-versions keeps the lock and the index in step, and small leftovers are closed"
-status: planned
+status: in-progress
 tags: [batch, core, novashell, nsh-test, zero-docs, findings, versions, ledger-paths]
 depends_on: [394]
 fixes: [F-0019, F-0067, F-0041, F-0056, F-0057, F-0058, F-0051, F-0140, F-0048, F-0043]
@@ -83,66 +83,66 @@ or the seal check; R2 makes the close stricter, never looser.
   from any warning gate. A ticked gate with empty evidence does not complete.
 
 ## Success Criteria
-- [ ] G1 one red commit. The red tests fail for the stated reasons and the
+- [x] G1 one red commit. The red tests fail for the stated reasons and the
       guard tests pass (job-plan.txt J1 lists both).
-      ruling:
-      evidence:
+      ruling: confirmed on int-395 f6d69663, the J1 red commit, with 2dafab91 filing the intent first, and the later red commit 043d9540. Two red commits, not one, recorded at close, not yet ruled by Christian
+      evidence: The J1 red commit f6d69663 fails 11 red tests for the stated reasons while the guard tests pass, and 2dafab91 files the intent first. Later red commit 043d9540 fails int395_a_bare_number_trailer_names_that_intent, which 0d08272d fixes. Two red commits, not one, recorded at close, not yet ruled by Christian. Laptop G1 on c12d027f, plain cargo 1.100.1 (Arch Linux rust 1:1.100.1-1), rustc 1.100.1, 2026-12-16: HEAD c12d027f.
       ask: each fix has a test that failed first
 
-- [ ] G2 close (F-0019, F-0067, F-0041): the touched crates come from the
+- [x] G2 close (F-0019, F-0067, F-0041): the touched crates come from the
       intent's own commits, and a failed lock sync stops the close.
-      ruling:
-      evidence:
+      ruling: confirmed on int-395 d34b2e43 and 7695fc2e, red first in f6d69663, and the fix-up c12d027f
+      evidence: Box, main 432f30ce against int-395 c12d027f: the int395_f0019 tests (2), int395_f0067 and the three int395_f0041 tests pass on c12d027f, and the F-0041 tests do not exist on main. The two F-0041 lock sync tests fail at af259fec and pass at c12d027f with cargo only in /usr/bin. Laptop G1 on c12d027f, plain cargo 1.100.1 (Arch Linux rust 1:1.100.1-1), rustc 1.100.1, 2026-12-16: the named run printed proof-tests-14-ok, proof-tests-0-failed and f0041-proof-3-ok, and int380-cut-review-ok.
       ask: the close offers and writes only what is true
 
-- [ ] G3 ledger paths (F-0056, F-0057, F-0058): auto-link finds the intent,
+- [x] G3 ledger paths (F-0056, F-0057, F-0058): auto-link finds the intent,
       story lists related intents, and story counts only this intent's commits.
-      ruling:
-      evidence:
+      ruling: confirmed on int-395 ca5907fc, red first in f6d69663
+      evidence: Box, main 432f30ce against int-395 c12d027f: core intent auto-link 233 prints Intent 233 not found on main and finds the intent on c12d027f; core intent story 233 counts 18 commits on main and 3 on c12d027f. int395_f0056, int395_f0057, int395_f0058 and int395_story_headings_stay pass on c12d027f. Laptop G1 on c12d027f, plain cargo 1.100.1 (Arch Linux rust 1:1.100.1-1), rustc 1.100.1, 2026-12-16: the named run printed proof-tests-14-ok and proof-tests-0-failed.
       ask: commands that read the ledger read it where it is
 
-- [ ] G4 nsh (F-0051, F-0140): bump-versions keeps Cargo.lock and the index in
+- [x] G4 nsh (F-0051, F-0140): bump-versions keeps Cargo.lock and the index in
       step; commit counters count git commit.
-      ruling:
-      evidence:
+      ruling: confirmed on int-395 63c214d6 and f73f5594, red first in f6d69663, and the fix-up e41493f7
+      evidence: Box, main 432f30ce against int-395 c12d027f: bump-versions teach patch on a scratch copy leaves Cargo.lock and the tools index at 4.0.2 on main and moves both to 4.0.3 on c12d027f; observe causality with two git commit rows and one fg commit counts +1 on main and +3 on c12d027f. int395_f0051 and int395_f0140 pass on c12d027f. Laptop G1 on c12d027f, plain cargo 1.100.1 (Arch Linux rust 1:1.100.1-1), rustc 1.100.1, 2026-12-16: the named run printed proof-tests-14-ok, proof-tests-0-failed and f0051-proof-ok.
       ask: versions agree everywhere, and counters count what happened
 
-- [ ] G5 nsh-test and index (F-0048, F-0043): the pty master is not inherited by
+- [x] G5 nsh-test and index (F-0048, F-0043): the pty master is not inherited by
       the shell in any owned case; the index names the shell nsh.
-      ruling:
-      evidence:
+      ruling: confirmed on int-395 b44a5d0d and 10cc7625, red first in f6d69663
+      evidence: Box, int-395 c12d027f: int395_f0048_the_pty_master_is_not_inherited_outside_hangup_mode and int395_f0043_index_names_the_shell_by_its_registry_row pass, and zero/tools/README.md names the shell nsh where main names it novashell. Laptop G1 on c12d027f, plain cargo 1.100.1 (Arch Linux rust 1:1.100.1-1), rustc 1.100.1, 2026-12-16: the named run printed proof-tests-14-ok and proof-tests-0-failed.
       ask: the test harness and the tool list say what is true
 
-- [ ] G6 warnings: on cargo 1.88.0 and on cargo 1.100.1, cargo build --locked
+- [x] G6 warnings: on cargo 1.88.0 and on cargo 1.100.1, cargo build --locked
       --workspace --all-targets, cargo build --locked --release --workspace and
       cargo doc --locked --workspace --no-deps each print 0 lines starting with
       warning.
-      ruling:
-      evidence:
+      ruling: confirmed on the box with cargo 1.88.0 and 1.100.1, 0 warning lines on dev, release and doc, and on the laptop by G1
+      evidence: Box, cargo 1.88.0 and cargo 1.100.1, on main 432f30ce and int-395 c12d027f: cargo build --locked --workspace --all-targets, cargo build --locked --release --workspace and cargo doc --locked --workspace --no-deps each printed 0 warning lines, 12 of 12 counts 0. Laptop G1 on c12d027f, plain cargo 1.100.1 (Arch Linux rust 1:1.100.1-1), rustc 1.100.1, 2026-12-16: the gate printed dev-warnings-0, release-warnings-0 and doc-warnings-0.
       ask: no warning in dev, release or docs
 
-- [ ] G7 tests: cargo test -q --locked --no-fail-fast for core, novashell,
+- [x] G7 tests: cargo test -q --locked --no-fail-fast for core, novashell,
       nsh-test, zero-doctor, zero-sandbox, zero-git, zero-core, zero-insightd,
       friday-chat and db-browse passes on both cargos; the core and zero-doctor
       tests also pass with GIT_DIR set to another repo.
-      ruling:
-      evidence:
+      ruling: confirmed on the box with cargo 1.88.0 and 1.100.1, 0 FAILED on the branch, and on the laptop by G1
+      evidence: Box, cargo 1.88.0 and cargo 1.100.1: in gate order, cargo test -q --locked --workspace --no-fail-fast on int-395 c12d027f printed 0 FAILED; on main 432f30ce only int380_every_other_cut_in_the_tree_was_reviewed failed. The GIT_DIR run of core, novashell, nsh-test and zero-doctor printed 0 FAILED and the decoy repo was unchanged, on both sides. Laptop G1 on c12d027f, plain cargo 1.100.1 (Arch Linux rust 1:1.100.1-1), rustc 1.100.1, 2026-12-16: cargo test -q --locked --workspace --no-fail-fast printed 40 test result: ok lines and 0 FAILED, workspace-tests-ok. The GIT_DIR run printed gitdir-tests-ok and gitdir-decoy-unchanged.
       ask: tests prove the tree they were built from
 
-- [ ] G8 ledger and box proof, no commit: Fixes trailers only for findings
+- [x] G8 ledger and box proof, no commit: Fixes trailers only for findings
       whose test passes; core intent validate and core bug check report nothing
       new; with all ten landed core bug list on the branch reads 203 findings,
       42 open, 161 solved, 5 closed; env -i, scratch HOME and ledger, no live
       state.db; no push except int-395.
-      ruling:
-      evidence:
+      ruling: confirmed by the box proof, no commit. The ledger reads 42 open, 156 solved, 5 closed, not the 161 solved the plan wrote
+      evidence: Box proof, no commit. Each of the ten findings carries a Fixes trailer on its fix commit: d34b2e43 F-0019 and F-0067, 7695fc2e F-0041, ca5907fc F-0056, F-0057 and F-0058, 63c214d6 F-0051, f73f5594 F-0140, b44a5d0d F-0048, 10cc7625 F-0043. core intent validate reads All 67 intents valid, and core bug check reads 18 problems where main reads 19, because F-0051 now names its location. core bug list on the branch reads 203 findings, 42 open, 156 solved, 5 closed; the sealed plan and this gate say 161 solved, which is a counting slip in the plan, since 146 plus 10 is 156. Recorded at close, not yet ruled by Christian. Selection on the branch: INT-396 picks 432f30ce only, INT-397 picks 61274829, d2fecf9a and be0f52b9. Laptop G1 on c12d027f, plain cargo 1.100.1 (Arch Linux rust 1:1.100.1-1), rustc 1.100.1, 2026-12-16: bug-list-42-156-5-ok, needs-fixing-42-ok, fixed-156-ok, closed-5-ok, ten-fixed-ok, recount-ok and validate-ok.
       ask: no finding is green without a passing test
 
-- [ ] G9 laptop: plain cargo (never cargo +toolchain): G6 and G7 with the
+- [x] G9 laptop: plain cargo (never cargo +toolchain): G6 and G7 with the
       warning counts printed; doors 4 of 4; and core bug report shows the ten
       under FIXED.
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop on c12d027f before this record, and by the ledger checks in this record after its commit
+      evidence: Laptop G1 on c12d027f, plain cargo 1.100.1 (Arch Linux rust 1:1.100.1-1), rustc 1.100.1, 2026-12-16: all 83 gate steps passed and ended with gate-ok on main, in 138.6s. 0 warnings on dev, release and doc, 40 test result: ok lines and 0 FAILED, 14 named ok, gitdir-tests-ok and gitdir-decoy-unchanged, bug list 203 findings, 42 open, 156 solved, 5 closed, 0 unknown, All 67 intents valid, doors 4 passed 0 failed.
       ask: the laptop agrees
 
 ## Job order
@@ -160,3 +160,10 @@ Unchanged: zero-core 1.6.1, zero-doctor 1.2.0, zero-sandbox, zero-git,
 zero-insightd, friday-chat, db-browse. The close command is cicomplete 395
 --bump core=patch --bump nsh=patch --bump nsh-test=patch --bump zero-docs=patch
 with every other crate skipped.
+
+## Close record
+Written at close by the record block, which Christian runs.
+Seal. One sealed plan governs INT-395: 935b3b206edd44c8. Every one of the 17 branch commits carries it as its Seal trailer, so does this record commit, and at close that plan text is kept under refs/notes/seals on each of them. The release commit carries Release: instead of Seal: and keeps the same note.
+Ledger. Every finding in the fixes list carries its Fixes trailer on its fix commit, so this record commit adds none. The bug list on the branch reads 203 findings, 42 open, 156 solved, 5 closed.
+Fix-ups, recorded at close, not yet ruled by Christian: af259fec makes the welcome score not slice the recorded hash, which the zero-core int380 cut review caught on main; c12d027f makes the two F-0041 lock sync tests find cargo through CARGO or PATH, and gives F-0051 its at line.
+Versions at close: core patch 5.13.1 to 5.13.2, nsh patch 6.6.0 to 6.6.1, nsh-test patch 2.4.5 to 2.4.6, zero-docs patch 2.0.3 to 2.0.4. Unchanged: zero-core 1.6.1, zero-doctor 1.2.0.
