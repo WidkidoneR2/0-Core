@@ -1,0 +1,81 @@
+file /home/christian/0-core/zero/intents/open/400-close-four-stale-findings-without-a-fix-f-0001-f-0021-f-0053-and-f-0062.md  sha256 addb6780da9c9278 -> bb7f618bc5e86533
+--- /home/christian/0-core/zero/intents/open/400-close-four-stale-findings-without-a-fix-f-0001-f-0021-f-0053-and-f-0062.md: replacing lines 1..32 ---
+>> 1: ---
+>> 2: id: 400
+>> 3: date: 2026-12-16
+>> 4: type: fix
+>> 5: title: "Close four stale findings without a fix: F-0001, F-0021, F-0053 and F-0062"
+>> 6: status: planned
+>> 7: tags: [fix, bugfix]
+>> 8: format: 3
+>> 9: ---
+>> 10: 
+>> 11: ## Vision
+>> 12: [Describe the goal and desired outcome]
+>> 13: 
+>> 14: ## The Problem
+>> 15: [What problem does this solve?]
+>> 16: 
+>> 17: ## The Solution
+>> 18: [High-level approach]
+>> 19: 
+>> 20: ## Limits
+>> 21: - In scope:
+>> 22: - Out of scope:
+>> 23: - How deep:
+>> 24: - Stop and ask:
+>> 25: - Done means:
+>> 26: 
+>> 27: ## Success Criteria
+>> 28: - [ ] ...
+>> 29:       ask:
+>> 30:       ruling:
+>> 31:       evidence:
+>> 32: 
+   33: 
+++ ---
+++ id: 400
+++ date: 2026-12-16
+++ type: fix
+++ title: "Close four stale findings without a fix: F-0001, F-0021, F-0053 and F-0062"
+++ status: planned
+++ tags: [fix, bugfix, findings, ledger]
+++ format: 3
+++ ---
+++ 
+++ ## Vision
+++ The findings ledger tells the truth about F-0001, F-0021, F-0053 and F-0062. Each describes a state that no longer exists at 1a0b9070, so each is closed through its own record field closed_without_fix, with the reason and the evidence. None is marked fixed, because no commit fixed it.
+++ 
+++ ## The Problem
+++ Checked 2026-12-16 on origin/main 1a0b9070. core bug list reads 203 findings: 42 open, 156 solved, 5 closed.
+++ - F-0001 says one copy of INT-249 remains in planned/. zero/intents/planned/ does not exist; f0415b3e (INT-313 stage 4) moved live intents to open/, and INT-249 is cancelled in closed.tsv on 2026-12-12.
+++ - F-0021 says the contradiction count reads planned intents as active. friday_arch/mod.rs:156 counts zero_core::ledger::with_status("in-progress") since dc6dd7d8.
+++ - F-0053 says cancel leaves the intent file behind. cancel_intent finds the file through folders::ACTIVE, which is open only (intent/mod.rs:5967), and close_file stages the removal and the closed.tsv row.
+++ - F-0062 says cistart looks in planned/ and future/. cistart finds the intent through folders::PENDING, which is open only (folders.rs:18, intent/mod.rs:1447).
+++ 
+++ ## The Solution
+++ One ledger commit changes only the closed_without_fix line of F-0001, F-0021, F-0053 and F-0062, through the reviewed fpatch plan with Seal bfc19e51a6dc355f. Each line carries its reason and the evidence read at 1a0b9070. The commit carries Intent: INT-400, Seal: bfc19e51a6dc355f and Refs: for the four findings, and no Fixes: trailer. The close changes no crate version: cicomplete 400 --skip-bumps.
+++ 
+++ ## Limits
+++ - In scope: the closed_without_fix line of zero/intents/findings/F-0001.md, F-0021.md, F-0053.md and F-0062.md; this intent; the gate evidence recorded in this intent.
+++ - Out of scope: F-0178, which stays open because non-reproduction is not proof of correction; F-0092, F-0093 and F-0142, whose historical fix attribution is held (B1); every other finding; code, tests and crate versions; the INT-398 and INT-399 documents.
+++ - How deep: the smallest ledger change that records the four closures truthfully. No redesign of the ledger.
+++ - Stop and ask: if the fpatch plan Seal is not bfc19e51a6dc355f; if a finding record changed since 1a0b9070; if the ledger counts after the commit are not 203 findings, 38 open, 156 solved, 9 closed; if F-0178 does not stay open.
+++ - Done means: the four records are closed without a fix, the ledger reads 38 open, 156 solved, 9 closed, F-0178 is open, and every gate below is ticked with recorded evidence.
+++ 
+++ ## Success Criteria
+++ - [ ] G1 the four stale closures. The closed_without_fix line of F-0001, F-0021, F-0053 and F-0062 carries its reason, applied by the fpatch plan with Seal bfc19e51a6dc355f, and no other line changes.
+++       ask: Are exactly the four records closed without a fix, each with its reason?
+++       ruling:
+++       evidence:
+++ 
+++ - [ ] G2 the ledger after the commit. core bug list reads 203 findings: 38 open, 156 solved, 9 closed, and F-0178 reads open.
+++       ask: Does the ledger show the four closures and keep F-0178 open?
+++       ruling:
+++       evidence:
+++ 
+++ - [ ] G3 the ledger is valid. core intent validate reports every intent valid, and core intent seals check reports the INT-400 commits intact.
+++       ask: Do validate and the seal check pass?
+++       ruling:
+++       evidence:
+/home/christian/0-core/zero/intents/open/400-close-four-stale-findings-without-a-fix-f-0001-f-0021-f-0053-and-f-0062.md: 1 replaced
