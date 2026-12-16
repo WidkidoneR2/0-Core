@@ -1,0 +1,125 @@
+INT-399 recovery plan
+Scope: a narrowly scoped recovery procedure for the existing Intent record INT-399 only. It is not a general exemption from fpatch. fpatch cannot create a file, so this one document is written from base64 transport and checked by hash. Every other edit still goes through fpatch.
+
+1. Destination
+Exact destination: /home/christian/0-core/zero/intents/open/399-byte-exact-noninteractive-cat.md
+Repository: /home/christian/0-core, branch main.
+
+2. Required state before the write
+The destination must be absent. The path must not exist as a file, directory or symbolic link.
+main must be at the expected parent commit with a clean working tree and index.
+
+3. Expected state after the write
+sha256: 02627bb72b57d7992ceb1c83555d835747b4654601e4401b3a093ea791efb496
+size: 2524 bytes
+git blob: 7490c16573c2285d7bb66470dec0ad360e9e4543
+
+4. Immutable source
+Stash commit: b6c142d4b7fa47d5b25188772465750176a4e7a0 (stash@{0}, "wip-int398-int399-before-batch6-gate")
+Untracked-files commit: 41deaaab79489ba0fd35c7a8d5c515ef52dcb0c1
+Blob: 7490c16573c2285d7bb66470dec0ad360e9e4543 at zero/intents/open/399-byte-exact-noninteractive-cat.md in that commit
+R1 on the laptop confirmed that blob matches the hash and size above.
+
+5. Matching backup
+Path: /home/christian/AI/logs/wip-2026-12-16/399-byte-exact-noninteractive-cat.md
+sha256: 02627bb72b57d7992ceb1c83555d835747b4654601e4401b3a093ea791efb496
+size: 2524 bytes
+
+6. Preservation
+The document is restored byte for byte as saved. Its lifecycle status stays in-progress. Its type, gates, rulings and evidence stay exactly as saved.
+Gates: G0 is ticked as saved, with ruling "Seven FAIL, one PASS, zero UNKNOWN." and evidence "~/AI/logs/nsh-cat-red-x0rwh4ui/result.json; binary integrity True." G1 through G7 are unticked.
+cistart is not run again. No implementation change is recovered. The misnumbered INT-395 document is not recovered. Both stashes and the backup are not changed.
+
+Before this plan is applied, the read-only paste V399-G0 must check /home/christian/AI/logs/nsh-cat-red-x0rwh4ui/result.json on the laptop and print V399-G0-PASS. If it does not, this plan is not applied.
+
+7. Refusal to overwrite
+If the destination exists, the write stops and nothing is replaced.
+
+8. Write
+The bytes are transported as base64 and decoded into the destination. Base64 is transport only. It is not this plan.
+
+9. Post-write verification
+- The written file has the sha256 and size in section 3.
+- The written file is identical to the backup in section 5 (cmp).
+- The written file is identical to the document content embedded at the end of this plan (the last 2524 bytes of this plan).
+- This plan file has its reviewed sha256, and its seal is the first 16 lowercase hex characters of that sha256.
+- core intent validate reports every intent valid.
+- The commit stages only zero/intents/open/399-byte-exact-noninteractive-cat.md and carries "Intent: INT-399" and "Seal: <seal of this plan>".
+- The seal note under refs/notes/seals holds these exact plan bytes (--no-stripspace), and its sha256 starts with the seal.
+- core intent seals check reports the commit intact after the push.
+- After both documents are recovered, core intent new assigns INT-400.
+
+10. Seal
+The Seal is the first 16 lowercase hex characters of the SHA-256 of the exact bytes of this plan. The same bytes are kept as the seal note in refs/notes/seals.
+
+11. Complete document content
+The complete content of 399-byte-exact-noninteractive-cat.md follows the next line, byte for byte, to the end of this plan.
+-----BEGIN DOCUMENT CONTENT-----
+---
+id: 399
+date: 2026-12-14
+type: future
+title: "Byte-exact noninteractive cat"
+status: in-progress
+tags: [nsh, regression, compatibility]
+format: 3
+---
+
+## Vision
+NovaShell preserves byte-exact command output in noninteractive execution while retaining its interactive presentation capabilities.
+
+## The Problem
+Native cat incorrectly applies presentation behavior to noninteractive output. Eight isolated experiments established seven failures and one pass. The existing trimmed-output test helper conceals newline-related defects.
+
+## The Solution
+Introduce permanent byte-exact regression tests before correcting native cat. Separate presentation from data processing. Preserve existing pipeline behavior and interactive rendering.
+
+## Limits
+- In scope: native cat, execution routing, byte-exact regression coverage.
+- Out of scope: unrelated parser, history, integrity and rendering changes.
+- How deep: establish RED, implement correction, establish GREEN, independently verify.
+- Stop and ask: unexpected failures, scope expansion, conflicting working-tree changes or deployment risks.
+- Done means: every mandatory gate satisfied with recorded evidence.
+
+## Success Criteria
+
+- [x] G0 — Reproduce byte-output defects.
+      ask: Are the failures reproducible against a verified binary?
+      ruling: Seven FAIL, one PASS, zero UNKNOWN.
+      evidence: ~/AI/logs/nsh-cat-red-x0rwh4ui/result.json; binary integrity True.
+
+- [ ] G1 — Establish permanent RED regression coverage.
+      ask: Do the eight byte-exact tests reproduce the observed behavior?
+      ruling:
+      evidence:
+
+- [ ] G2 — Correct noninteractive cat.
+      ask: Are file contents preserved exactly, including binary data and multiple files?
+      ruling:
+      evidence:
+
+- [ ] G3 — Preserve interactive presentation.
+      ask: Does interactive rendering retain its intended behavior?
+      ruling:
+      evidence:
+
+- [ ] G4 — Full regression verification.
+      ask: Do all mandatory tests pass without unresolved regressions?
+      ruling:
+      evidence:
+
+- [ ] G5 — Independent verification.
+      ask: Has an independent reviewer verified the implementation and evidence?
+      ruling:
+      evidence:
+
+- [ ] G6 — Deployment verification.
+      ask: Does the deployed binary match the verified build and pass operational checks?
+      ruling:
+      evidence:
+
+- [ ] G7 — Seal, trace and knowledge retention.
+      ask: Are the changes, evidence and engineering lessons permanently traceable?
+      ruling:
+      evidence:
+
