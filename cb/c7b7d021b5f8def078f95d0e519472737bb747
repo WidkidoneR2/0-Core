@@ -1,0 +1,44 @@
+file /home/christian/0-core/zero/intents/findings/F-0001.md  sha256 15eeda115740313a -> ced9216828ca9ce5
+file /home/christian/0-core/zero/intents/findings/F-0021.md  sha256 14123bc98a262723 -> dcd8781fab6c4b94
+file /home/christian/0-core/zero/intents/findings/F-0053.md  sha256 f3b2fa82205edf6e -> 0ce553e7f535a7d4
+file /home/christian/0-core/zero/intents/findings/F-0062.md  sha256 6cc9a7abba42fc15 -> b9af48f6e00db248
+--- /home/christian/0-core/zero/intents/findings/F-0001.md: replacing lines 6..7 ---
+   4: at: zero/intents/planned/249-devbox-verify-a-bug-report-and-a-crate-census-are-the-same-question----does-this-reproduce-in-a-clean-room.md
+   5: found_by: INT-266
+>> 6: found_on: 2026-10-04
+>> 7: closed_without_fix: no
+   8: severity: medium
+   9: ---
+++ 
+++ closed_without_fix: stale, the folder it names is gone: zero/intents/planned/ does not exist at 1a0b9070, INT-313 stage 4 (f0415b3eb015cd76e91b79fbfd078ea1b95a35d2, 2026-11-14) moved live intents to open/, and INT-249 is cancelled in closed.tsv on 2026-12-12 (approved by Christian 2026-12-16)
+--- /home/christian/0-core/zero/intents/findings/F-0021.md: replacing lines 6..7 ---
+   4: at: unknown
+   5: found_by: INT-243
+>> 6: found_on: 2026-10-07
+>> 7: closed_without_fix: no
+   8: severity: low
+   9: ---
+++ 
+++ closed_without_fix: stale, the contradiction count reads frontmatter status in-progress only: friday_arch/mod.rs:156 is zero_core::ledger::with_status(in-progress) since INT-313 dc6dd7d835c6b77800a32148d65fe7dfd6bd2e93 (2026-11-14), and open/ holds 2 in-progress and 22 planned at 1a0b9070 (approved by Christian 2026-12-16)
+--- /home/christian/0-core/zero/intents/findings/F-0053.md: replacing lines 6..7 ---
+   4: at: zero/engine/src/domains/intent/mod.rs:4437
+   5: found_by: INT-294
+>> 6: found_on: 2026-10-22
+>> 7: closed_without_fix: no
+   8: severity: low
+   9: ---
+++ 
+++ closed_without_fix: stale, cancel_intent finds the file with finder::find_intent_file over folders::ACTIVE, which is open only (intent/mod.rs:5967), reads it, sets status with set_frontmatter_status in the frontmatter only (intent/mod.rs:5977 and 1339), and close_file stages the removal and the closed.tsv row (approved by Christian 2026-12-16)
+--- /home/christian/0-core/zero/intents/findings/F-0062.md: replacing lines 6..7 ---
+   4: at: zero/engine/src/domains/intent/mod.rs:903
+   5: found_by: INT-212
+>> 6: found_on: 2026-10-22
+>> 7: closed_without_fix: no
+   8: severity: low
+   9: ---
+++ 
+++ closed_without_fix: stale, cistart finds the intent with folders::PENDING, which is open only (folders.rs:18, intent/mod.rs:1447), and planned/ and future/ do not exist at 1a0b9070 (approved by Christian 2026-12-16)
+/home/christian/0-core/zero/intents/findings/F-0001.md: 1 replaced
+/home/christian/0-core/zero/intents/findings/F-0021.md: 1 replaced
+/home/christian/0-core/zero/intents/findings/F-0053.md: 1 replaced
+/home/christian/0-core/zero/intents/findings/F-0062.md: 1 replaced
