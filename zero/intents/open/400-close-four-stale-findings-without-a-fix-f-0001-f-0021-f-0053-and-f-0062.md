@@ -3,7 +3,7 @@ id: 400
 date: 2026-12-16
 type: fix
 title: "Close four stale findings without a fix: F-0001, F-0021, F-0053 and F-0062"
-status: planned
+status: in-progress
 tags: [fix, bugfix, findings, ledger]
 format: 3
 ---
@@ -29,17 +29,17 @@ One ledger commit changes only the closed_without_fix line of F-0001, F-0021, F-
 - Done means: the four records are closed without a fix, the ledger reads 38 open, 156 solved, 9 closed, F-0178 is open, and every gate below is ticked with recorded evidence.
 
 ## Success Criteria
-- [ ] G1 the four stale closures. The closed_without_fix line of F-0001, F-0021, F-0053 and F-0062 carries its reason, applied by the fpatch plan with Seal bfc19e51a6dc355f, and no other line changes.
+- [x] G1 the four stale closures. The closed_without_fix line of F-0001, F-0021, F-0053 and F-0062 carries its reason, applied by the fpatch plan with Seal bfc19e51a6dc355f, and no other line changes.
       ask: Are exactly the four records closed without a fix, each with its reason?
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop
+      evidence: the A2 commit changed only the closed_without_fix line of F-0001, F-0021, F-0053 and F-0062, applied by the fpatch plan with Seal bfc19e51a6dc355f; the records hash to ced9216828ca9ce5, dcd8781fab6c4b94, 0ce553e7f535a7d4 and b9af48f6e00db248
 
-- [ ] G2 the ledger after the commit. core bug list reads 203 findings: 38 open, 156 solved, 9 closed, and F-0178 reads open.
+- [x] G2 the ledger after the commit. core bug list reads 203 findings: 38 open, 156 solved, 9 closed, and F-0178 reads open.
       ask: Does the ledger show the four closures and keep F-0178 open?
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop
+      evidence: after the A2 commit, core bug list reads 203 findings: 38 open, 156 solved, 9 closed, 0 unknown, and core bug show F-0178 reads state open
 
-- [ ] G3 the ledger is valid. core intent validate reports every intent valid, and core intent seals check reports the INT-400 commits intact.
+- [x] G3 the ledger is valid. core intent validate reports every intent valid, and core intent seals check reports the INT-400 commits intact.
       ask: Do validate and the seal check pass?
-      ruling:
-      evidence:
+      ruling: confirmed on the laptop
+      evidence: after the A2 commit, core intent validate reports all 69 intents valid, and core intent seals check reports the A2 commit intact
