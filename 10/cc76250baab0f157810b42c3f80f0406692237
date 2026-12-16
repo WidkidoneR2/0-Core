@@ -1,0 +1,20 @@
+BATCH 6 PLAN (INT-395), drafted 2026-12-12 by Eric, Christian approves it by running Block 0. Base: origin/main 92d6e817 (INT-394 release: core 5.13.1, nsh 6.6.0, nsh-test 2.4.5, zero-core 1.6.1, zero-docs 2.0.3). Christian approved batch 6 in advance on 2026-12-12.
+
+SECURITY FIRST. Nothing relaxes a guard, a policy, a sandbox or the seal check. A close that cannot sync Cargo.lock stops instead of warning.
+
+ONE CURSOR JOB, ONE LAPTOP GATE. Branch int-395 from 92d6e817: commit 0 files the intent, J1 red tests, the fixes grouped by file, the ledger commit, the box proof, push int-395 only. Then box verify, one laptop gate.
+
+FINDINGS, 10, grouped by file:
+core intent/mod.rs: F-0019 (medium) and F-0067 (medium) the close picks an intent's commits by any mention in the message; a commit belongs to an intent when its Intent trailer names it, and a commit with no trailer still counts by its message. F-0041 (medium) a failed Cargo.lock sync only warns and the close goes on; make it stop the close. F-0056, F-0057 (low) auto-link and story read intents/open, which does not exist; read zero/intents. F-0058 (low) story counts commits of the old top-level intents/ tree, including an older different INT-233; count only zero/intents commits of this intent.
+novashell commands/mod.rs: F-0051 (low) bump-versions leaves Cargo.lock and the tools index at the old version; sync both or fail. F-0140 (low) commit counters look for fg commit, now job control; count git commit and keep fg commit (decided by Eric under Christian's advance approval 2026-12-12).
+nsh-test repl.rs: F-0048 (low) the pty master is closed on exec only in hang-up mode; close it in every owned case.
+zero-docs tools index: F-0043 (low) the index lists the shell as novashell; name it nsh as the registry does.
+
+TESTS FIRST: each fix gets a test that fails before it and passes after. A finding is green only with a passing repro test; a partial fix gets a still-needs note.
+
+VERSIONS at close, sized to the change: core 5.13.1 to 5.13.2, nsh 6.6.0 to 6.6.1, nsh-test 2.4.5 to 2.4.6, zero-docs 2.0.3 to 2.0.4. Nothing bumped on the branch.
+
+GATES: no warning on dev all-targets, release workspace and doc, on cargo 1.88.0 and 1.100.1; the crate tests pass on both; the core and zero-doctor tests pass with GIT_DIR set elsewhere; doors 4 of 4; the laptop agrees.
+
+LEDGER AFTER: 203 findings, 42 open, 161 solved, 5 closed.
+SEPARATE, NOT IN THIS JOB: propose closing F-0001, F-0021, F-0053, F-0062 as stale and F-0178 as not reproduced; a ledger commit adding Fixes trailers for F-0092, F-0093 and F-0142, fixed earlier without trailers. Still deferred for Christian: F-0066, F-0044, F-0144.
