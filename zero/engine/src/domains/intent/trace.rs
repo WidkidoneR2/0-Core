@@ -1103,11 +1103,29 @@ fn is_seal_token(value: &str) -> bool {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
-/// Trailers git would keep, as `git interpret-trailers --parse` prints them.
+/// Lines after the subject that start with the Intent key, matched as git matches a key: any
+/// case, blanks allowed before the colon. INT-398 R1: more of these than Intent trailers means
+/// an Intent: line git does not read as a trailer (above a --- line, in an earlier paragraph,
+/// among prose), a claim no check would see. The hook counts the same lines.
+fn intent_lines(text: &str) -> usize {
+    text.lines()
+        .skip(1)
+        .filter(|line| {
+            let bytes = line.as_bytes();
+            bytes.len() > 6
+                && bytes[..6].eq_ignore_ascii_case(b"intent")
+                && bytes[6..].iter().find(|b| **b != b' ' && **b != b'\t') == Some(&b':')
+        })
+        .count()
+}
+
+/// Trailers git would keep, as `git interpret-trailers --parse --no-divider` prints them.
+/// INT-398 R1: --no-divider, so a --- line does not end the message and this reads the same
+/// last paragraph as git log %(trailers).
 #[allow(dead_code)] // kept: an unwired guard, see INT-394
 fn interpret_trailers(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut child = Command::new("git")
-        .args(["interpret-trailers", "--parse"])
+        .args(["interpret-trailers", "--parse", "--no-divider"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1151,22 +1169,38 @@ fn interpret_trailers(text: &str) -> Result<Vec<(String, String)>, String> {
 pub fn commit_message_gate(text: &str) -> Result<MessageGate, String> {
     let mut intent: Option<String> = None;
     let mut sealed = false;
+    let mut intent_bad = false;
+    let mut intent_count = 0;
+    let mut seal_count = 0;
     let mut release: Option<String> = None;
     for (key, value) in interpret_trailers(text)? {
-        match key.as_str() {
-            "Intent" if intent.is_none() && is_intent_id(&value) => {
-                intent = Some(value.trim().to_string());
+        match key.to_ascii_lowercase().as_str() {
+            "intent" => {
+                intent_count += 1;
+                intent_bad |= !value.split(',').all(is_intent_id);
+                intent = Some(value);
             }
-            "Seal" if is_seal_token(&value) => sealed = true,
-            "Release" if release.is_none() && !value.trim().is_empty() => {
+            "seal" => {
+                seal_count += 1;
+                sealed = is_seal_token(&value);
+            }
+            "release" if release.is_none() && !value.trim().is_empty() => {
                 release = Some(value.trim().to_string());
             }
             _ => {}
         }
     }
+    if intent_lines(text) > intent_count {
+        return Ok(MessageGate::Refused {
+            intent: intent.unwrap_or_default(),
+        });
+    }
     let Some(intent) = intent else {
         return Ok(MessageGate::Untouched);
     };
+    if intent_bad || seal_count > 1 || (seal_count == 1 && !sealed) {
+        return Ok(MessageGate::Refused { intent });
+    }
     if let Some(release) = release {
         return Ok(MessageGate::Exempt(release));
     }
@@ -1192,6 +1226,8 @@ pub struct IntentRangeRow {
 /// The check_seal verdict, plus the release exemption. Legacy is a Fingerprint with no Seal.
 #[derive(Debug, PartialEq, Clone)]
 pub enum IntentRangeVerdict {
+    MalformedIntent,
+    MalformedSeal,
     Intact,
     Exempt,
     NoSeal,
@@ -1210,7 +1246,7 @@ pub struct IntentRangeReport {
 fn names_an_intent(intent: &Option<String>) -> bool {
     intent
         .as_deref()
-        .map(|value| value.split(',').map(str::trim).any(is_intent_id))
+        .map(|value| value.split(',').map(str::trim).all(is_intent_id))
         .unwrap_or(false)
 }
 
@@ -1228,12 +1264,32 @@ pub fn check_intent_range(core_root: &str, rev_args: &[&str]) -> Result<IntentRa
     let mut rows = Vec::new();
     let mut failed = false;
     for hash in list.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        if !names_an_intent(&trailer(core_root, hash, "Intent")?) {
+        let intent_keys = git_read(
+            core_root,
+            &["log", "-1", "--format=%(trailers:key=Intent,keyonly)", hash],
+        )?;
+        let key_count = intent_keys.lines().filter(|l| !l.trim().is_empty()).count();
+        // INT-398 R1: an Intent: line git does not read as a trailer is malformed, not absent.
+        let body = git_read(core_root, &["log", "-1", "--format=%B", hash])?;
+        let outside = intent_lines(&body) > key_count;
+        if key_count == 0 && !outside {
             continue;
         }
+        let intent = trailer(core_root, hash, "Intent")?;
+        let seal = trailer(core_root, hash, "Seal")?;
+        let seal_keys = git_read(
+            core_root,
+            &["log", "-1", "--format=%(trailers:key=Seal,keyonly)", hash],
+        )?;
         let (abbr, subject) = commit_header(core_root, hash)?;
         let release = trailer(core_root, hash, "Release")?;
-        let verdict = if release
+        let verdict = if outside || !names_an_intent(&intent) {
+            failed = true;
+            IntentRangeVerdict::MalformedIntent
+        } else if !seal_keys.trim().is_empty() && !seal.as_deref().is_some_and(is_seal_token) {
+            failed = true;
+            IntentRangeVerdict::MalformedSeal
+        } else if release
             .as_deref()
             .is_some_and(|value| !value.trim().is_empty())
         {
@@ -1271,6 +1327,8 @@ pub fn check_intent_range(core_root: &str, rev_args: &[&str]) -> Result<IntentRa
 /// The line `core intent seals check` prints. An exemption says so.
 pub fn intent_range_line(row: &IntentRangeRow) -> String {
     let word = match row.verdict {
+        IntentRangeVerdict::MalformedIntent => "MalformedIntent",
+        IntentRangeVerdict::MalformedSeal => "MalformedSeal",
         IntentRangeVerdict::Intact => "intact",
         IntentRangeVerdict::Exempt => "exempt (release)",
         IntentRangeVerdict::NoSeal => "NoSeal",
@@ -1855,7 +1913,48 @@ mod g5_seal_guard_tests {
         );
         // The first line is the subject. Git does not treat it as a trailer.
         assert_eq!(gate("Intent: INT-306\n"), MessageGate::Untouched);
-        assert_eq!(gate("fix\n\nIntent: not-an-id\n"), MessageGate::Untouched);
+        // INT-398 D1: the subject stays uncounted when a body follows.
+        assert_eq!(
+            gate("Intent: INT-306\n\nbody text\n"),
+            MessageGate::Untouched
+        );
+        for message in [
+            "fix\n\nIntent: not-an-id\n",
+            "fix\n\nIntent: 398\n",
+            "fix\n\nIntent:\n",
+            "fix\n\nIntent: INT-398\nIntent: junk\nSeal: 0123456789abcdef\n",
+            "fix\n\nIntent: INT-398\nSeal: 0123456789abcdef\nSeal: fedcba9876543210\nRelease: nsh 1.2.3\n",
+        ] {
+            assert!(matches!(gate(message), MessageGate::Refused { .. }));
+        }
+    }
+
+    /// INT-398 R1: an Intent: line git does not read as a trailer is refused, never left alone.
+    #[test]
+    fn int398_gate_refuses_an_intent_line_outside_the_trailer_block() {
+        for message in [
+            "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n\n---\nnotes after a divider\n",
+            "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n---\nnotes\n",
+            "fix\n\nIntent: 397\n\nSeal: 5afe370f7dd21dde\n",
+            "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n\nNote: x\n",
+            "fix\n\nprose one\nprose two\nprose three\nprose four\nIntent: INT-398\n",
+        ] {
+            assert!(
+                matches!(gate(message), MessageGate::Refused { .. }),
+                "{message:?}"
+            );
+        }
+        // INT-398 Y5: what must still pass, and key case.
+        for message in [
+            "fix\n\nIntent: INT-1, INT-2\nSeal: 0123456789abcdef\n",
+            "fix\n\nintent: INT-5\nSeal: 0123456789abcdef\n",
+        ] {
+            assert_eq!(gate(message), MessageGate::Sealed, "{message:?}");
+        }
+        assert!(matches!(
+            gate("fix\n\nINTENT: 398\nSeal: 0123456789abcdef\n"),
+            MessageGate::Refused { .. }
+        ));
     }
 
     #[test]
@@ -2177,9 +2276,157 @@ mod g5_seal_guard_tests {
     }
 
     #[test]
+    fn int398_range_rejects_malformed_intent() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("int398-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fix = Fixture(dir);
+        let d = fix.0.to_str().unwrap();
+        git(d, &["init", "-q"]);
+        commit(d, "base", &[]);
+        for trailers in [
+            vec!["Intent: 398", "Seal: 0123456789abcdef"],
+            vec!["Intent: not-an-id"],
+            vec!["Intent:"],
+            vec!["Intent: INT-398, junk", "Release: nsh 1.2.3"],
+        ] {
+            commit(d, "malformed intent", &trailers);
+            let report = check_intent_range(d, &["HEAD^..HEAD"]).expect("range");
+            assert!(
+                report.failed,
+                "malformed Intent bypassed verification: {report:?}"
+            );
+            assert_eq!(report.rows.len(), 1);
+            assert_eq!(report.rows[0].verdict, IntentRangeVerdict::MalformedIntent);
+        }
+        commit(
+            d,
+            "ambiguous seal",
+            &[
+                "Intent: INT-398",
+                "Seal: 0123456789abcdef",
+                "Seal: fedcba9876543210",
+                "Release: nsh 1.2.3",
+            ],
+        );
+        let report = check_intent_range(d, &["HEAD^..HEAD"]).expect("range");
+        assert!(report.failed);
+        assert_eq!(report.rows[0].verdict, IntentRangeVerdict::MalformedSeal);
+    }
+
+    /// INT-398 R1 and Y5, on real commits: an Intent: line outside the trailer block, the
+    /// 432f30ce shape and a bad Seal beside Release fail; sealed commits with a note stay intact.
+    #[test]
+    fn int398_range_sees_intent_outside_the_trailer_block() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("int398-r1-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let fix = Fixture(dir);
+        let d = fix.0.to_str().expect("utf-8").to_string();
+        git(&d, &["init", "-q"]);
+        commit(&d, "base", &[]);
+        for message in [
+            "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n\n---\nnotes after a divider\n",
+            "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n---\nnotes\n",
+            "fix\n\nIntent: 397\n\nSeal: 5afe370f7dd21dde\n",
+            "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n\nNote: x\n",
+            "fix\n\nprose one\nprose two\nprose three\nprose four\nIntent: INT-398\n",
+            "fix\n\nIntent: 396\nSeal: 0123456789abcdef\nSeal: fedcba9876543210\n",
+        ] {
+            git(
+                &d,
+                &[
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "--cleanup=verbatim",
+                    "-m",
+                    message,
+                ],
+            );
+            let report = check_intent_range(&d, &["HEAD^..HEAD"]).expect("range");
+            assert!(
+                report.failed,
+                "bypassed verification: {message:?} {report:?}"
+            );
+            assert_eq!(report.rows.len(), 1, "{message:?}");
+            assert_eq!(report.rows[0].verdict, IntentRangeVerdict::MalformedIntent);
+        }
+        commit(
+            &d,
+            "bad seal beside release",
+            &["Intent: INT-398", "Seal: 0123", "Release: nsh 1.2.3"],
+        );
+        let report = check_intent_range(&d, &["HEAD^..HEAD"]).expect("range");
+        assert!(report.failed);
+        assert_eq!(report.rows[0].verdict, IntentRangeVerdict::MalformedSeal);
+
+        let before = git_out(&d, &["rev-parse", "HEAD"]).trim().to_string();
+        let plan = b"plan int398\n";
+        let seal = format!("Seal: {}", seal_digest(plan));
+        // INT-398 D1: an Intent: subject, alone or with a body, is skipped as before (no row).
+        for message in ["Intent: INT-306\n", "Intent: INT-306\n\nbody text\n"] {
+            git(
+                &d,
+                &[
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "--cleanup=verbatim",
+                    "-m",
+                    message,
+                ],
+            );
+        }
+        commit(&d, "comma list", &["Intent: INT-1, INT-2", &seal]);
+        note(&fix.0, "plan-comma", plan);
+        commit(&d, "lowercase key", &["intent: INT-5", &seal]);
+        note(&fix.0, "plan-lower", plan);
+        commit(&d, "prose then sealed", &["Intent: INT-9", &seal]);
+        git(&d, &[
+            "commit", "-q", "--amend", "--allow-empty", "-m",
+            &format!("prose then sealed\n\nThe prose names Intent: INT-9 mid-line.\n\nIntent: INT-9\n{seal}\n"),
+        ]);
+        note(&fix.0, "plan-prose", plan);
+        let report = between(&d, &before, "HEAD");
+        assert!(
+            !report.failed,
+            "sealed commits with a note pass: {report:?}"
+        );
+        assert_eq!(report.rows.len(), 3);
+        assert!(report
+            .rows
+            .iter()
+            .all(|r| r.verdict == IntentRangeVerdict::Intact));
+    }
+
+    #[test]
     fn g5_a_range_check_without_a_range_refuses() {
         let err = check_intent_range("/tmp", &[]).expect_err("no range");
         assert!(err.contains("range"), "{err}");
+    }
+
+    /// INT-398 R2: when the range check cannot read git, it answers Err (seals check exits 3),
+    /// never an empty pass. A directory that is not a repository makes every git call fail.
+    #[test]
+    fn int398_range_check_that_cannot_read_git_is_an_error() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("int398-r2-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let fix = Fixture(dir);
+        let d = fix.0.to_str().expect("utf-8").to_string();
+        let err = check_intent_range(&d, &["HEAD~1..HEAD"])
+            .expect_err("a range check that cannot read git must not pass");
+        assert!(!err.is_empty(), "the error names nothing");
     }
 
     #[test]

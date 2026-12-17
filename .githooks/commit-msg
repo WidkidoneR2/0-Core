@@ -45,29 +45,43 @@ is_seal() {
     [[ "$1" == [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] ]]
 }
 
-if ! trailers=$(git interpret-trailers --parse < "$msg_file"); then
+# INT-398 R1. --no-divider: a --- line does not end the message, so the hook reads the
+# same last paragraph that git log %(trailers) and core intent seals check read.
+if ! trailers=$(git interpret-trailers --parse --no-divider < "$msg_file"); then
     echo "commit-msg: git could not read the trailers. Nothing was committed." >&2
     exit 1
 fi
 intent=""
+intent_seen=0
+intent_count=0
+intent_bad=0
+seal_count=0
 seal_ok=0
 release=""
 while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" ]] && continue
     key=${line%%:*}
     val=$(trim "${line#*:}")
-    case "$key" in
-        Intent)
-            if [[ -z "$intent" ]] && is_intent "$val"; then
-                intent=$val
-            fi
+    case "${key,,}" in
+        intent)
+            intent_seen=1
+            intent_count=$((intent_count + 1))
+            intent=$val
+            rest=$val
+            while :; do
+                part=$(trim "${rest%%,*}")
+                if ! is_intent "$part"; then intent_bad=1; fi
+                [[ "$rest" == *,* ]] || break
+                rest=${rest#*,}
+            done
             ;;
-        Seal)
+        seal)
+            seal_count=$((seal_count + 1))
             if is_seal "$val"; then
                 seal_ok=1
             fi
             ;;
-        Release)
+        release)
             if [[ -z "$release" && -n "$val" ]]; then
                 release=$val
             fi
@@ -75,8 +89,39 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     esac
 done <<< "$trailers"
 
-if [[ -z "$intent" ]]; then
+# INT-398 R1. An Intent: line after the subject that git does not read as a
+# trailer is a claim no check can see: above a --- line, in an earlier
+# paragraph, or among prose. Count the lines that start with the key (any case,
+# blanks before the colon) and refuse when git read fewer Intent trailers.
+# INT-398 R2. A scan that fails must refuse, never count as zero. The two reads are
+# separate, so each exit status is seen: GNU tail exits 1 on a read error, the same
+# status grep -c gives for no match, and in a pipeline that error would look like zero.
+# grep -c exits 1 with count 0 when nothing matches; that is the legitimate zero.
+if ! body=$(tail -n +2 -- "$msg_file"); then
+    color 31 "refused: the message could not be read to count its Intent: lines. Nothing was committed."
+    exit 1
+fi
+scan_rc=0
+body_intents=$(printf '%s\n' "$body" | LC_ALL=C grep -aciE '^intent[[:blank:]]*:') || scan_rc=$?
+if [[ "$scan_rc" -gt 1 || ! "$body_intents" =~ ^[0-9]+$ ]]; then
+    color 31 "refused: the Intent: lines after the subject could not be counted. Nothing was committed."
+    exit 1
+fi
+if [[ "${body_intents:-0}" -gt "$intent_count" ]]; then
+    color 31 "refused: an Intent: line sits outside the trailer block, where no check reads it."
+    printf '%s\n' "Put Intent:, Seal: and Release: together in the last paragraph, with no --- line after them." >&2
+    exit 1
+fi
+if [[ "$intent_seen" -eq 0 ]]; then
     exit 0
+fi
+if [[ "$intent_bad" -ne 0 ]]; then
+    color 31 "refused: malformed Intent trailer."
+    exit 1
+fi
+if [[ "$seal_count" -gt 1 || ( "$seal_count" -eq 1 && "$seal_ok" -ne 1 ) ]]; then
+    color 31 "refused: malformed or ambiguous Seal trailer."
+    exit 1
 fi
 if [[ -n "$release" ]]; then
     color 33 "commit-msg: release exemption used (Release: ${release})"
@@ -85,23 +130,62 @@ fi
 if [[ "$seal_ok" -eq 1 ]]; then
     # INT-386. One pass over the tokens grep -o prints. A Fixes: or Refs: value
     # for the same id is not a prose mention.
-    marked=$(
-        { printf '%s\n' "$trailers" | grep -E '^(Fixes|Refs):' || true; } \
-            | grep -oE '(^|[^[:alnum:]])F-[0-9]{4}([^0-9]|$)' || true
-    )
-    tokens=$(grep -oE '(^|[^[:alnum:]])F-[0-9]{4}([^0-9]|$)' "$msg_file" || true)
+    # INT-398 R3. A scan that fails must refuse, never read as "no mention". grep exits 1
+    # when nothing matches; that is the legitimate no-match case. Exit 2 or more is a failure.
+    # Each grep runs on its own so its status is seen.
+    scan_failed=0
+    scan_rc=0
+    marked_lines=$(printf '%s\n' "$trailers" | grep -E '^(Fixes|Refs):') || scan_rc=$?
+    if [[ "$scan_rc" -gt 1 ]]; then
+        scan_failed=1
+    fi
+    marked=""
+    if [[ "$scan_failed" -eq 0 && -n "$marked_lines" ]]; then
+        scan_rc=0
+        marked=$(printf '%s\n' "$marked_lines" | grep -oE '(^|[^[:alnum:]])F-[0-9]{4}([^0-9]|$)') || scan_rc=$?
+        if [[ "$scan_rc" -gt 1 ]]; then
+            scan_failed=1
+        fi
+    fi
+    scan_rc=0
+    tokens=$(grep -oE '(^|[^[:alnum:]])F-[0-9]{4}([^0-9]|$)' "$msg_file") || scan_rc=$?
+    if [[ "$scan_rc" -gt 1 ]]; then
+        scan_failed=1
+    fi
+    if [[ "$scan_failed" -eq 1 ]]; then
+        color 31 "refused: the finding mentions in this message could not be scanned. Nothing was committed."
+        exit 1
+    fi
     seen=""
     hit=0
     while IFS= read -r match || [[ -n "${match:-}" ]]; do
         [[ -z "${match:-}" ]] && continue
-        id=$(printf '%s\n' "$match" | grep -oE 'F-[0-9]{4}' || true)
-        [[ -z "$id" ]] && continue
+        scan_rc=0
+        id=$(printf '%s\n' "$match" | grep -oE 'F-[0-9]{4}') || scan_rc=$?
+        if [[ "$scan_rc" -gt 1 || ! "$id" =~ ^F-[0-9]{4}$ ]]; then
+            color 31 "refused: the finding mentions in this message could not be scanned. Nothing was committed."
+            exit 1
+        fi
         case "$seen" in
             *$'\n'"$id"$'\n'*) continue ;;
         esac
         seen="${seen}"$'\n'"${id}"$'\n'
-        if printf '%s\n' "$marked" | grep -oE 'F-[0-9]{4}' | grep -qx "$id"; then
-            continue
+        scan_rc=0
+        marked_ids=$(printf '%s\n' "$marked" | grep -oE 'F-[0-9]{4}') || scan_rc=$?
+        if [[ "$scan_rc" -gt 1 ]]; then
+            color 31 "refused: the finding mentions in this message could not be scanned. Nothing was committed."
+            exit 1
+        fi
+        if [[ -n "$marked_ids" ]]; then
+            scan_rc=0
+            printf '%s\n' "$marked_ids" | grep -qx "$id" || scan_rc=$?
+            if [[ "$scan_rc" -eq 0 ]]; then
+                continue
+            fi
+            if [[ "$scan_rc" -gt 1 ]]; then
+                color 31 "refused: the finding mentions in this message could not be scanned. Nothing was committed."
+                exit 1
+            fi
         fi
         color 31 "refused: ${id}"
         printf '%s\n' "Add --trailer 'Fixes: ${id}' or 'Refs: ${id}'." >&2
