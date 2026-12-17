@@ -1,0 +1,706 @@
+file /home/christian/0-core/.githooks/commit-msg  sha256 25373bb15997ccb3 -> 44e6d7b264497ddc
+file /home/christian/0-core/.githooks/test-commit-msg.sh  sha256 a72d1ba532a8fd00 -> d41d71b8e658aeb1
+file /home/christian/0-core/zero/engine/src/domains/intent/trace.rs  sha256 6db240dcffdf6c31 -> c57c06a09013300c
+--- /home/christian/0-core/.githooks/commit-msg: replacing lines 47..49 ---
+   45:     [[ "$1" == [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] ]]
+   46: }
+>> 47: 
+>> 48: if ! trailers=$(git interpret-trailers --parse < "$msg_file"); then
+>> 49:     echo "commit-msg: git could not read the trailers. Nothing was committed." >&2
+   50:     exit 1
+   51: fi
+++ 
+++ # INT-398 R1. --no-divider: a --- line does not end the message, so the hook reads the
+++ # same last paragraph that git log %(trailers) and core intent seals check read.
+++ if ! trailers=$(git interpret-trailers --parse --no-divider < "$msg_file"); then
+++     echo "commit-msg: git could not read the trailers. Nothing was committed." >&2
+--- /home/christian/0-core/.githooks/commit-msg: replacing lines 55..56 ---
+   53: fi
+   54: intent=""
+>> 55: intent_seen=0
+>> 56: intent_bad=0
+   57: seal_count=0
+   58: seal_ok=0
+++ intent_seen=0
+++ intent_count=0
+++ intent_bad=0
+--- /home/christian/0-core/.githooks/commit-msg: replacing lines 67..68 ---
+   65:     case "${key,,}" in
+   66:         intent)
+>> 67:             intent_seen=1
+>> 68:             intent=$val
+   69:             rest=$val
+   70:             while :; do
+++             intent_seen=1
+++             intent_count=$((intent_count + 1))
+++             intent=$val
+--- /home/christian/0-core/.githooks/commit-msg: replacing lines 91..92 ---
+   89:     esac
+   90: done <<< "$trailers"
+>> 91: 
+>> 92: if [[ "$intent_seen" -eq 0 ]]; then
+   93:     exit 0
+   94: fi
+++ 
+++ # INT-398 R1. An Intent: line after the subject that git does not read as a
+++ # trailer is a claim no check can see: above a --- line, in an earlier
+++ # paragraph, or among prose. Count the lines that start with the key (any case,
+++ # blanks before the colon) and refuse when git read fewer Intent trailers.
+++ # INT-398 R2. A scan that fails must refuse, never count as zero. The two reads are
+++ # separate, so each exit status is seen: GNU tail exits 1 on a read error, the same
+++ # status grep -c gives for no match, and in a pipeline that error would look like zero.
+++ # grep -c exits 1 with count 0 when nothing matches; that is the legitimate zero.
+++ if ! body=$(tail -n +2 -- "$msg_file"); then
+++     color 31 "refused: the message could not be read to count its Intent: lines. Nothing was committed."
+++     exit 1
+++ fi
+++ scan_rc=0
+++ body_intents=$(printf '%s\n' "$body" | LC_ALL=C grep -aciE '^intent[[:blank:]]*:') || scan_rc=$?
+++ if [[ "$scan_rc" -gt 1 || ! "$body_intents" =~ ^[0-9]+$ ]]; then
+++     color 31 "refused: the Intent: lines after the subject could not be counted. Nothing was committed."
+++     exit 1
+++ fi
+++ if [[ "${body_intents:-0}" -gt "$intent_count" ]]; then
+++     color 31 "refused: an Intent: line sits outside the trailer block, where no check reads it."
+++     printf '%s\n' "Put Intent:, Seal: and Release: together in the last paragraph, with no --- line after them." >&2
+++     exit 1
+++ fi
+++ if [[ "$intent_seen" -eq 0 ]]; then
+--- /home/christian/0-core/.githooks/commit-msg: replacing lines 132..138 ---
+   130: if [[ "$seal_ok" -eq 1 ]]; then
+   131:     # INT-386. One pass over the tokens grep -o prints. A Fixes: or Refs: value
+>> 132:     # for the same id is not a prose mention.
+>> 133:     marked=$(
+>> 134:         { printf '%s\n' "$trailers" | grep -E '^(Fixes|Refs):' || true; } \
+>> 135:             | grep -oE '(^|[^[:alnum:]])F-[0-9]{4}([^0-9]|$)' || true
+>> 136:     )
+>> 137:     tokens=$(grep -oE '(^|[^[:alnum:]])F-[0-9]{4}([^0-9]|$)' "$msg_file" || true)
+>> 138:     seen=""
+   139:     hit=0
+   140:     while IFS= read -r match || [[ -n "${match:-}" ]]; do
+++     # for the same id is not a prose mention.
+++     # INT-398 R3. A scan that fails must refuse, never read as "no mention". grep exits 1
+++     # when nothing matches; that is the legitimate no-match case. Exit 2 or more is a failure.
+++     # Each grep runs on its own so its status is seen.
+++     scan_failed=0
+++     scan_rc=0
+++     marked_lines=$(printf '%s\n' "$trailers" | grep -E '^(Fixes|Refs):') || scan_rc=$?
+++     if [[ "$scan_rc" -gt 1 ]]; then
+++         scan_failed=1
+++     fi
+++     marked=""
+++     if [[ "$scan_failed" -eq 0 && -n "$marked_lines" ]]; then
+++         scan_rc=0
+++         marked=$(printf '%s\n' "$marked_lines" | grep -oE '(^|[^[:alnum:]])F-[0-9]{4}([^0-9]|$)') || scan_rc=$?
+++         if [[ "$scan_rc" -gt 1 ]]; then
+++             scan_failed=1
+++         fi
+++     fi
+++     scan_rc=0
+++     tokens=$(grep -oE '(^|[^[:alnum:]])F-[0-9]{4}([^0-9]|$)' "$msg_file") || scan_rc=$?
+++     if [[ "$scan_rc" -gt 1 ]]; then
+++         scan_failed=1
+++     fi
+++     if [[ "$scan_failed" -eq 1 ]]; then
+++         color 31 "refused: the finding mentions in this message could not be scanned. Nothing was committed."
+++         exit 1
+++     fi
+++     seen=""
+--- /home/christian/0-core/.githooks/commit-msg: replacing lines 162..165 ---
+   160:     hit=0
+   161:     while IFS= read -r match || [[ -n "${match:-}" ]]; do
+>> 162:         [[ -z "${match:-}" ]] && continue
+>> 163:         id=$(printf '%s\n' "$match" | grep -oE 'F-[0-9]{4}' || true)
+>> 164:         [[ -z "$id" ]] && continue
+>> 165:         case "$seen" in
+   166:             *$'\n'"$id"$'\n'*) continue ;;
+   167:         esac
+++         [[ -z "${match:-}" ]] && continue
+++         scan_rc=0
+++         id=$(printf '%s\n' "$match" | grep -oE 'F-[0-9]{4}') || scan_rc=$?
+++         if [[ "$scan_rc" -gt 1 || ! "$id" =~ ^F-[0-9]{4}$ ]]; then
+++             color 31 "refused: the finding mentions in this message could not be scanned. Nothing was committed."
+++             exit 1
+++         fi
+++         case "$seen" in
+--- /home/christian/0-core/.githooks/commit-msg: replacing lines 172..175 ---
+   170:             *$'\n'"$id"$'\n'*) continue ;;
+   171:         esac
+>> 172:         seen="${seen}"$'\n'"${id}"$'\n'
+>> 173:         if printf '%s\n' "$marked" | grep -oE 'F-[0-9]{4}' | grep -qx "$id"; then
+>> 174:             continue
+>> 175:         fi
+   176:         color 31 "refused: ${id}"
+   177:         printf '%s\n' "Add --trailer 'Fixes: ${id}' or 'Refs: ${id}'." >&2
+++         seen="${seen}"$'\n'"${id}"$'\n'
+++         scan_rc=0
+++         marked_ids=$(printf '%s\n' "$marked" | grep -oE 'F-[0-9]{4}') || scan_rc=$?
+++         if [[ "$scan_rc" -gt 1 ]]; then
+++             color 31 "refused: the finding mentions in this message could not be scanned. Nothing was committed."
+++             exit 1
+++         fi
+++         if [[ -n "$marked_ids" ]]; then
+++             scan_rc=0
+++             printf '%s\n' "$marked_ids" | grep -qx "$id" || scan_rc=$?
+++             if [[ "$scan_rc" -eq 0 ]]; then
+++                 continue
+++             fi
+++             if [[ "$scan_rc" -gt 1 ]]; then
+++                 color 31 "refused: the finding mentions in this message could not be scanned. Nothing was committed."
+++                 exit 1
+++             fi
+++         fi
+--- /home/christian/0-core/.githooks/test-commit-msg.sh: replacing lines 57..58 ---
+   55: "
+   56: one subject-only 0 "" "Intent: INT-306
+>> 57: "
+>> 58: one not-an-id 1 "refused:" "fix
+   59: 
+   60: Intent: not-an-id
+++ "
+++ # INT-398 D1: the subject is never a trailer and never counted, with or without a body.
+++ one subject-with-body 0 "" "Intent: INT-306
+++ 
+++ body text
+++ "
+++ one not-an-id 1 "refused:" "fix
+--- /home/christian/0-core/.githooks/test-commit-msg.sh: replacing lines 85..88 ---
+   83: Intent: INT-398
+   84: Seal: 0123456789abcdef
+>> 85: Seal: fedcba9876543210
+>> 86: Release: nsh 1.2.3
+>> 87: "
+>> 88: one no-seal 1 "refused:" "fix
+   89: 
+   90: Intent: INT-306
+++ Seal: fedcba9876543210
+++ Release: nsh 1.2.3
+++ "
+++ # INT-398 R1. An Intent: line git does not read as a trailer is refused.
+++ one divider 1 "outside the trailer block" "fix
+++ 
+++ Intent: INT-398
+++ Seal: fedcba9876543210
+++ 
+++ ---
+++ notes after a divider
+++ "
+++ one divider-tight 1 "outside the trailer block" "fix
+++ 
+++ Intent: INT-398
+++ Seal: fedcba9876543210
+++ ---
+++ notes
+++ "
+++ one split-paragraph 1 "outside the trailer block" "fix
+++ 
+++ Intent: 397
+++ 
+++ Seal: 5afe370f7dd21dde
+++ "
+++ one later-paragraph 1 "outside the trailer block" "fix
+++ 
+++ Intent: INT-398
+++ Seal: fedcba9876543210
+++ 
+++ Note: x
+++ "
+++ one prose-block 1 "outside the trailer block" "fix
+++ 
+++ prose one
+++ prose two
+++ prose three
+++ prose four
+++ Intent: INT-398
+++ "
+++ # INT-398 Y5. What must still pass, and key case.
+++ one comma-list 0 "" "fix
+++ 
+++ Intent: INT-1, INT-2
+++ Seal: 0123456789abcdef
+++ "
+++ one lowercase-key 0 "" "fix
+++ 
+++ intent: INT-5
+++ Seal: 0123456789abcdef
+++ "
+++ one uppercase-key-bare 1 "refused:" "fix
+++ 
+++ INTENT: 398
+++ Seal: 0123456789abcdef
+++ "
+++ nbsp=$'\302\240'
+++ one nbsp 1 "refused:" "fix
+++ 
+++ Intent: INT-398${nbsp}
+++ Seal: 0123456789abcdef
+++ "
+++ one no-seal 1 "refused:" "fix
+--- /home/christian/0-core/.githooks/test-commit-msg.sh: replacing lines 236..237 ---
+   234:     exit 1
+   235: fi
+>> 236: echo "ok says-what"
+>> 237: echo "commit-msg ok"
+   238: 
+++ echo "ok says-what"
+++ 
+++ # INT-398 R2. A scan that fails must refuse with its own message; a legitimate zero still passes.
+++ # Failures are simulated with a PATH shim in front of the real tools, or a count that is not a number.
+++ shim() {
+++     local dir="$tmp/shim-$1"
+++     mkdir -p "$dir"
+++     printf '#!/bin/sh\necho "%s: simulated failure" >&2\nexit %s\n' "$1" "$2" > "$dir/$1"
+++     chmod +x "$dir/$1"
+++     printf '%s' "$dir"
+++ }
+++ 
+++ scan() {
+++     local name=$1 expect=$2 needle=$3 body=$4 path=$5
+++     local f="$tmp/$name"
+++     printf '%s' "$body" > "$f"
+++     local err rc
+++     set +e
+++     err=$(PATH="$path" "$hook" "$f" 2>&1)
+++     rc=$?
+++     set -e
+++     if [[ "$rc" != "$expect" ]]; then
+++         echo "REFUSE: $name: exit $rc, wanted $expect" >&2
+++         printf '%s\n' "$err" >&2
+++         exit 1
+++     fi
+++     if [[ -n "$needle" && "$err" != *"$needle"* ]]; then
+++         echo "REFUSE: $name: output did not contain: $needle" >&2
+++         printf '%s\n' "$err" >&2
+++         exit 1
+++     fi
+++     echo "ok $name"
+++ }
+++ 
+++ outside="fix
+++ 
+++ Intent: INT-306
+++ 
+++ Seal: 0123456789abcdef
+++ "
+++ sealed="fix
+++ 
+++ Intent: INT-306
+++ Seal: 0123456789abcdef
+++ "
+++ plain="subject
+++ 
+++ body text
+++ "
+++ grep2=$(shim grep 2)
+++ tail2=$(shim tail 2)
+++ tail1=$(shim tail 1)
+++ countbad="$tmp/shim-count"
+++ mkdir -p "$countbad"
+++ printf '#!/bin/sh\necho many\nexit 0\n' > "$countbad/grep"
+++ chmod +x "$countbad/grep"
+++ 
+++ scan r2-zero-match 0 "" "$plain" "$PATH"
+++ scan r2-zero-match-sealed 0 "" "$sealed" "$PATH"
+++ scan r2-grep-fails-outside 1 "could not be counted" "$outside" "$grep2:$PATH"
+++ scan r2-grep-fails-sealed 1 "could not be counted" "$sealed" "$grep2:$PATH"
+++ scan r2-grep-fails-zero 1 "could not be counted" "$plain" "$grep2:$PATH"
+++ scan r2-tail-fails-outside 1 "could not be read to count" "$outside" "$tail2:$PATH"
+++ scan r2-tail-fails-zero 1 "could not be read to count" "$plain" "$tail1:$PATH"
+++ scan r2-count-not-a-number 1 "could not be counted" "$sealed" "$countbad:$PATH"
+++ 
+++ # INT-398 R3. A failed finding-mention scan must refuse with its own message; valid behaviour is unchanged.
+++ # The shim fails only grep -o calls, which only the INT-386 scan uses.
+++ r3shim="$tmp/shim-r3"
+++ mkdir -p "$r3shim"
+++ printf '#!/bin/sh\nfor a in "$@"; do case "$a" in -o*) echo "grep: simulated failure" >&2; exit 2;; esac; done\nexec /usr/bin/grep "$@"\n' > "$r3shim/grep"
+++ chmod +x "$r3shim/grep"
+++ 
+++ r3unmarked="see F-0001 in the body
+++ 
+++ Intent: INT-306
+++ Seal: 0123456789abcdef
+++ "
+++ r3marked="see F-0001 in the body
+++ 
+++ Fixes: F-0001
+++ Intent: INT-306
+++ Seal: 0123456789abcdef
+++ "
+++ r3refs="see F-0001 in the body
+++ 
+++ Refs: F-0001
+++ Intent: INT-306
+++ Seal: 0123456789abcdef
+++ "
+++ r3none="no mention
+++ 
+++ Intent: INT-306
+++ Seal: 0123456789abcdef
+++ "
+++ 
+++ scan r3-unmarked-still-refused 1 "refused: F-0001" "$r3unmarked" "$PATH"
+++ scan r3-fixes-still-passes 0 "" "$r3marked" "$PATH"
+++ scan r3-refs-still-passes 0 "" "$r3refs" "$PATH"
+++ scan r3-no-mention-still-passes 0 "" "$r3none" "$PATH"
+++ scan r3-scan-fails-unmarked 1 "could not be scanned" "$r3unmarked" "$r3shim:$PATH"
+++ scan r3-scan-fails-fixes 1 "could not be scanned" "$r3marked" "$r3shim:$PATH"
+++ scan r3-scan-fails-refs 1 "could not be scanned" "$r3refs" "$r3shim:$PATH"
+++ scan r3-scan-fails-no-mention 1 "could not be scanned" "$r3none" "$r3shim:$PATH"
+++ echo "commit-msg ok"
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 1105..1111 ---
+   1103:             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+   1104: }
+>> 1105: 
+>> 1106: /// Trailers git would keep, as `git interpret-trailers --parse` prints them.
+>> 1107: #[allow(dead_code)] // kept: an unwired guard, see INT-394
+>> 1108: fn interpret_trailers(text: &str) -> Result<Vec<(String, String)>, String> {
+>> 1109:     let mut child = Command::new("git")
+>> 1110:         .args(["interpret-trailers", "--parse"])
+>> 1111:         .stdin(Stdio::piped())
+   1112:         .stdout(Stdio::piped())
+   1113:         .stderr(Stdio::piped())
+++ 
+++ /// Lines after the subject that start with the Intent key, matched as git matches a key: any
+++ /// case, blanks allowed before the colon. INT-398 R1: more of these than Intent trailers means
+++ /// an Intent: line git does not read as a trailer (above a --- line, in an earlier paragraph,
+++ /// among prose), a claim no check would see. The hook counts the same lines.
+++ fn intent_lines(text: &str) -> usize {
+++     text.lines()
+++         .skip(1)
+++         .filter(|line| {
+++             let bytes = line.as_bytes();
+++             bytes.len() > 6
+++                 && bytes[..6].eq_ignore_ascii_case(b"intent")
+++                 && bytes[6..].iter().find(|b| **b != b' ' && **b != b'\t') == Some(&b':')
+++         })
+++         .count()
+++ }
+++ 
+++ /// Trailers git would keep, as `git interpret-trailers --parse --no-divider` prints them.
+++ /// INT-398 R1: --no-divider, so a --- line does not end the message and this reads the same
+++ /// last paragraph as git log %(trailers).
+++ #[allow(dead_code)] // kept: an unwired guard, see INT-394
+++ fn interpret_trailers(text: &str) -> Result<Vec<(String, String)>, String> {
+++     let mut child = Command::new("git")
+++         .args(["interpret-trailers", "--parse", "--no-divider"])
+++         .stdin(Stdio::piped())
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 1172..1173 ---
+   1170:     let mut intent: Option<String> = None;
+   1171:     let mut sealed = false;
+>> 1172:     let mut intent_bad = false;
+>> 1173:     let mut seal_count = 0;
+   1174:     let mut release: Option<String> = None;
+   1175:     for (key, value) in interpret_trailers(text)? {
+++     let mut intent_bad = false;
+++     let mut intent_count = 0;
+++     let mut seal_count = 0;
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 1178..1179 ---
+   1176:     for (key, value) in interpret_trailers(text)? {
+   1177:         match key.to_ascii_lowercase().as_str() {
+>> 1178:             "intent" => {
+>> 1179:                 intent_bad |= !value.split(',').all(is_intent_id);
+   1180:                 intent = Some(value);
+   1181:             }
+++             "intent" => {
+++                 intent_count += 1;
+++                 intent_bad |= !value.split(',').all(is_intent_id);
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 1190..1193 ---
+   1188:                 release = Some(value.trim().to_string());
+   1189:             }
+>> 1190:             _ => {}
+>> 1191:         }
+>> 1192:     }
+>> 1193:     let Some(intent) = intent else {
+   1194:         return Ok(MessageGate::Untouched);
+   1195:     };
+++             _ => {}
+++         }
+++     }
+++     if intent_lines(text) > intent_count {
+++         return Ok(MessageGate::Refused {
+++             intent: intent.unwrap_or_default(),
+++         });
+++     }
+++     let Some(intent) = intent else {
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 1266..1271 ---
+   1264:     let mut rows = Vec::new();
+   1265:     let mut failed = false;
+>> 1266:     for hash in list.lines().map(str::trim).filter(|line| !line.is_empty()) {
+>> 1267:         let intent_keys = git_read(core_root, &[
+>> 1268:             "log", "-1", "--format=%(trailers:key=Intent,keyonly)", hash,
+>> 1269:         ])?;
+>> 1270:         if intent_keys.trim().is_empty() {
+>> 1271:             continue;
+   1272:         }
+   1273:         let intent = trailer(core_root, hash, "Intent")?;
+++     for hash in list.lines().map(str::trim).filter(|line| !line.is_empty()) {
+++         let intent_keys = git_read(
+++             core_root,
+++             &["log", "-1", "--format=%(trailers:key=Intent,keyonly)", hash],
+++         )?;
+++         let key_count = intent_keys.lines().filter(|l| !l.trim().is_empty()).count();
+++         // INT-398 R1: an Intent: line git does not read as a trailer is malformed, not absent.
+++         let body = git_read(core_root, &["log", "-1", "--format=%B", hash])?;
+++         let outside = intent_lines(&body) > key_count;
+++         if key_count == 0 && !outside {
+++             continue;
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 1279..1291 ---
+   1277:         }
+   1278:         let intent = trailer(core_root, hash, "Intent")?;
+>> 1279:         let seal = trailer(core_root, hash, "Seal")?;
+>> 1280:         let seal_keys = git_read(core_root, &[
+>> 1281:             "log", "-1", "--format=%(trailers:key=Seal,keyonly)", hash,
+>> 1282:         ])?;
+>> 1283:         let (abbr, subject) = commit_header(core_root, hash)?;
+>> 1284:         let release = trailer(core_root, hash, "Release")?;
+>> 1285:         let verdict = if !names_an_intent(&intent) {
+>> 1286:             failed = true;
+>> 1287:             IntentRangeVerdict::MalformedIntent
+>> 1288:         } else if !seal_keys.trim().is_empty()
+>> 1289:             && !seal.as_deref().is_some_and(is_seal_token)
+>> 1290:         {
+>> 1291:             failed = true;
+   1292:             IntentRangeVerdict::MalformedSeal
+   1293:         } else if release
+++         let seal = trailer(core_root, hash, "Seal")?;
+++         let seal_keys = git_read(
+++             core_root,
+++             &["log", "-1", "--format=%(trailers:key=Seal,keyonly)", hash],
+++         )?;
+++         let (abbr, subject) = commit_header(core_root, hash)?;
+++         let release = trailer(core_root, hash, "Release")?;
+++         let verdict = if outside || !names_an_intent(&intent) {
+++             failed = true;
+++             IntentRangeVerdict::MalformedIntent
+++         } else if !seal_keys.trim().is_empty() && !seal.as_deref().is_some_and(is_seal_token) {
+++             failed = true;
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 1915..1916 ---
+   1913:         );
+   1914:         // The first line is the subject. Git does not treat it as a trailer.
+>> 1915:         assert_eq!(gate("Intent: INT-306\n"), MessageGate::Untouched);
+>> 1916:         for message in [
+   1917:             "fix\n\nIntent: not-an-id\n",
+   1918:             "fix\n\nIntent: 398\n",
+++         assert_eq!(gate("Intent: INT-306\n"), MessageGate::Untouched);
+++         // INT-398 D1: the subject stays uncounted when a body follows.
+++         assert_eq!(
+++             gate("Intent: INT-306\n\nbody text\n"),
+++             MessageGate::Untouched
+++         );
+++         for message in [
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 1928..1931 ---
+   1926:             "fix\n\nIntent: INT-398\nSeal: 0123456789abcdef\nSeal: fedcba9876543210\nRelease: nsh 1.2.3\n",
+   1927:         ] {
+>> 1928:             assert!(matches!(gate(message), MessageGate::Refused { .. }));
+>> 1929:         }
+>> 1930:     }
+>> 1931: 
+   1932:     #[test]
+   1933:     fn g5_commit_message_gate_refuses_intent_without_a_seal() {
+++             assert!(matches!(gate(message), MessageGate::Refused { .. }));
+++         }
+++     }
+++ 
+++     /// INT-398 R1: an Intent: line git does not read as a trailer is refused, never left alone.
+++     #[test]
+++     fn int398_gate_refuses_an_intent_line_outside_the_trailer_block() {
+++         for message in [
+++             "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n\n---\nnotes after a divider\n",
+++             "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n---\nnotes\n",
+++             "fix\n\nIntent: 397\n\nSeal: 5afe370f7dd21dde\n",
+++             "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n\nNote: x\n",
+++             "fix\n\nprose one\nprose two\nprose three\nprose four\nIntent: INT-398\n",
+++         ] {
+++             assert!(
+++                 matches!(gate(message), MessageGate::Refused { .. }),
+++                 "{message:?}"
+++             );
+++         }
+++         // INT-398 Y5: what must still pass, and key case.
+++         for message in [
+++             "fix\n\nIntent: INT-1, INT-2\nSeal: 0123456789abcdef\n",
+++             "fix\n\nintent: INT-5\nSeal: 0123456789abcdef\n",
+++         ] {
+++             assert_eq!(gate(message), MessageGate::Sealed, "{message:?}");
+++         }
+++         assert!(matches!(
+++             gate("fix\n\nINTENT: 398\nSeal: 0123456789abcdef\n"),
+++             MessageGate::Refused { .. }
+++         ));
+++     }
+++ 
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 2297..2309 ---
+   2295:         ] {
+   2296:             commit(d, "malformed intent", &trailers);
+>> 2297:             let report = check_intent_range(d, &["HEAD^..HEAD"]).expect("range");
+>> 2298:             assert!(report.failed, "malformed Intent bypassed verification: {report:?}");
+>> 2299:             assert_eq!(report.rows.len(), 1);
+>> 2300:             assert_eq!(report.rows[0].verdict, IntentRangeVerdict::MalformedIntent);
+>> 2301:         }
+>> 2302:         commit(d, "ambiguous seal", &[
+>> 2303:             "Intent: INT-398", "Seal: 0123456789abcdef",
+>> 2304:             "Seal: fedcba9876543210", "Release: nsh 1.2.3",
+>> 2305:         ]);
+>> 2306:         let report = check_intent_range(d, &["HEAD^..HEAD"]).expect("range");
+>> 2307:         assert!(report.failed);
+>> 2308:         assert_eq!(report.rows[0].verdict, IntentRangeVerdict::MalformedSeal);
+>> 2309:     }
+   2310: 
+   2311:     #[test]
+++             let report = check_intent_range(d, &["HEAD^..HEAD"]).expect("range");
+++             assert!(
+++                 report.failed,
+++                 "malformed Intent bypassed verification: {report:?}"
+++             );
+++             assert_eq!(report.rows.len(), 1);
+++             assert_eq!(report.rows[0].verdict, IntentRangeVerdict::MalformedIntent);
+++         }
+++         commit(
+++             d,
+++             "ambiguous seal",
+++             &[
+++                 "Intent: INT-398",
+++                 "Seal: 0123456789abcdef",
+++                 "Seal: fedcba9876543210",
+++                 "Release: nsh 1.2.3",
+++             ],
+++         );
+++         let report = check_intent_range(d, &["HEAD^..HEAD"]).expect("range");
+++         assert!(report.failed);
+++         assert_eq!(report.rows[0].verdict, IntentRangeVerdict::MalformedSeal);
+++     }
+++ 
+++     /// INT-398 R1 and Y5, on real commits: an Intent: line outside the trailer block, the
+++     /// 432f30ce shape and a bad Seal beside Release fail; sealed commits with a note stay intact.
+++     #[test]
+++     fn int398_range_sees_intent_outside_the_trailer_block() {
+++         let nanos = std::time::SystemTime::now()
+++             .duration_since(std::time::UNIX_EPOCH)
+++             .map(|d| d.as_nanos())
+++             .unwrap_or(0);
+++         let dir = std::env::temp_dir().join(format!("int398-r1-{}-{nanos}", std::process::id()));
+++         std::fs::create_dir_all(&dir).expect("temp dir");
+++         let fix = Fixture(dir);
+++         let d = fix.0.to_str().expect("utf-8").to_string();
+++         git(&d, &["init", "-q"]);
+++         commit(&d, "base", &[]);
+++         for message in [
+++             "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n\n---\nnotes after a divider\n",
+++             "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n---\nnotes\n",
+++             "fix\n\nIntent: 397\n\nSeal: 5afe370f7dd21dde\n",
+++             "fix\n\nIntent: INT-398\nSeal: fedcba9876543210\n\nNote: x\n",
+++             "fix\n\nprose one\nprose two\nprose three\nprose four\nIntent: INT-398\n",
+++             "fix\n\nIntent: 396\nSeal: 0123456789abcdef\nSeal: fedcba9876543210\n",
+++         ] {
+++             git(
+++                 &d,
+++                 &[
+++                     "commit",
+++                     "-q",
+++                     "--allow-empty",
+++                     "--cleanup=verbatim",
+++                     "-m",
+++                     message,
+++                 ],
+++             );
+++             let report = check_intent_range(&d, &["HEAD^..HEAD"]).expect("range");
+++             assert!(
+++                 report.failed,
+++                 "bypassed verification: {message:?} {report:?}"
+++             );
+++             assert_eq!(report.rows.len(), 1, "{message:?}");
+++             assert_eq!(report.rows[0].verdict, IntentRangeVerdict::MalformedIntent);
+++         }
+++         commit(
+++             &d,
+++             "bad seal beside release",
+++             &["Intent: INT-398", "Seal: 0123", "Release: nsh 1.2.3"],
+++         );
+++         let report = check_intent_range(&d, &["HEAD^..HEAD"]).expect("range");
+++         assert!(report.failed);
+++         assert_eq!(report.rows[0].verdict, IntentRangeVerdict::MalformedSeal);
+++ 
+++         let before = git_out(&d, &["rev-parse", "HEAD"]).trim().to_string();
+++         let plan = b"plan int398\n";
+++         let seal = format!("Seal: {}", seal_digest(plan));
+++         // INT-398 D1: an Intent: subject, alone or with a body, is skipped as before (no row).
+++         for message in ["Intent: INT-306\n", "Intent: INT-306\n\nbody text\n"] {
+++             git(
+++                 &d,
+++                 &[
+++                     "commit",
+++                     "-q",
+++                     "--allow-empty",
+++                     "--cleanup=verbatim",
+++                     "-m",
+++                     message,
+++                 ],
+++             );
+++         }
+++         commit(&d, "comma list", &["Intent: INT-1, INT-2", &seal]);
+++         note(&fix.0, "plan-comma", plan);
+++         commit(&d, "lowercase key", &["intent: INT-5", &seal]);
+++         note(&fix.0, "plan-lower", plan);
+++         commit(&d, "prose then sealed", &["Intent: INT-9", &seal]);
+++         git(&d, &[
+++             "commit", "-q", "--amend", "--allow-empty", "-m",
+++             &format!("prose then sealed\n\nThe prose names Intent: INT-9 mid-line.\n\nIntent: INT-9\n{seal}\n"),
+++         ]);
+++         note(&fix.0, "plan-prose", plan);
+++         let report = between(&d, &before, "HEAD");
+++         assert!(
+++             !report.failed,
+++             "sealed commits with a note pass: {report:?}"
+++         );
+++         assert_eq!(report.rows.len(), 3);
+++         assert!(report
+++             .rows
+++             .iter()
+++             .all(|r| r.verdict == IntentRangeVerdict::Intact));
+++     }
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 2412..2413 ---
+   2410:     fn g5_a_range_check_without_a_range_refuses() {
+   2411:         let err = check_intent_range("/tmp", &[]).expect_err("no range");
+>> 2412:         assert!(err.contains("range"), "{err}");
+>> 2413:     }
+   2414: 
+   2415:     #[test]
+++         assert!(err.contains("range"), "{err}");
+++     }
+++ 
+++     /// INT-398 R2: when the range check cannot read git, it answers Err (seals check exits 3),
+++     /// never an empty pass. A directory that is not a repository makes every git call fail.
+++     #[test]
+++     fn int398_range_check_that_cannot_read_git_is_an_error() {
+++         let nanos = std::time::SystemTime::now()
+++             .duration_since(std::time::UNIX_EPOCH)
+++             .map(|d| d.as_nanos())
+++             .unwrap_or(0);
+++         let dir = std::env::temp_dir().join(format!("int398-r2-{}-{nanos}", std::process::id()));
+++         std::fs::create_dir_all(&dir).expect("temp dir");
+++         let fix = Fixture(dir);
+++         let d = fix.0.to_str().expect("utf-8").to_string();
+++         let err = check_intent_range(&d, &["HEAD~1..HEAD"])
+++             .expect_err("a range check that cannot read git must not pass");
+++         assert!(!err.is_empty(), "the error names nothing");
+++     }
+/home/christian/0-core/.githooks/commit-msg: 1 replaced
+/home/christian/0-core/.githooks/commit-msg: 1 replaced
+/home/christian/0-core/.githooks/commit-msg: 1 replaced
+/home/christian/0-core/.githooks/commit-msg: 1 replaced
+/home/christian/0-core/.githooks/commit-msg: 1 replaced
+/home/christian/0-core/.githooks/commit-msg: 1 replaced
+/home/christian/0-core/.githooks/commit-msg: 1 replaced
+/home/christian/0-core/.githooks/test-commit-msg.sh: 1 replaced
+/home/christian/0-core/.githooks/test-commit-msg.sh: 1 replaced
+/home/christian/0-core/.githooks/test-commit-msg.sh: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
