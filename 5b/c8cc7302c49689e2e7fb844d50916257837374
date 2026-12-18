@@ -1,0 +1,13 @@
+INT-401 completion | NovaShell reload status and installed Core version
+Parent e339819ce425a242cf62d0161371b5ea645719b5
+Record the result of cicomplete 401 --bump nsh=patch.
+Append one complete row dated 2026-12-17 in zero/intents/closed.tsv pointing to the parent.
+Remove zero/intents/open/401-novashell-reload-status-and-installed-core-version.md after acceptance of G0 through G6.
+Update novashell 6.6.1 to 6.6.2 in Cargo.lock and zero/shell/novashell/Cargo.toml.
+Update nsh to 6.6.2 in zero/registry/tools.toml.
+Keep the generated Shell heading and nsh row at 6.6.2 in zero/tools/README.md.
+Preserve the ../shell/novashell/ link. Leave Core unchanged.
+Reviewed six-file Git diff SHA-256 af3c1eab11bd56f62d2a58d14f3a74cec4fbc206a32779ad10308fc7cbcdeb60
+Commit the exact index locally and attach this plan as the Seal note.
+Verify the release exemption and compare the note bytes independently.
+Publication and deployment remain separate.
