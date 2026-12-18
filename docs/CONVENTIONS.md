@@ -221,6 +221,68 @@ conclusion. Only the fact is stored.
 
 ---
 
+## Resuming sealed work
+
+A commit can succeed before a later check fails. Its note lives on a separate
+Git ref. A retry based only on the last exit code can repeat completed work.
+Use [Core readiness](../zero/engine/README.md#intent-readiness) to locate the
+evidence. Christian reviews the next action separately.
+
+### Decide where to resume
+
+1. Check the repository root, branch, HEAD, staged diff and remaining edits.
+   Inspect the matching commit's parent, message and paths. One intent can
+   have separate filing and implementation commits. An intact filing note
+   can legitimately differ from the implementation plan.
+2. If no match appears, inspect history and the index before deciding whether
+   a commit is needed. If the intended commit exists, keep its ID and resume
+   at the first unfinished step. Review any remaining staged work separately.
+3. Check the Seal trailer, stored note and archived plan independently.
+   With a missing note, locate the exact reviewed plan, verify its SHA-256
+   prefix against the unique valid trailer and review the committed diff.
+   Obtain approval for any repair. Preserve conflicting evidence and stop
+   on a malformed or duplicate trailer, a broken note or unexplained differences.
+
+### Isolate formatting and retire a linked worktree
+
+A formatter given one Rust path can change other workspace files. Rehearse
+on a disposable copy and compare against the same formatted baseline.
+Keep the plan bytes and review the final formatted diff separately.
+
+1. If isolation is needed, verify the parent and create a detached checkout
+   with `git worktree add --detach` using a fresh path and that parent ID.
+   Check the root in each terminal. Keep normal hooks enabled. Stage only
+   named, reviewed paths and inspect the entire index.
+2. Verify the resulting commit, tree, diff and note. Before a fast-forward,
+   back up local edits and stop on unexpected overlap. After integration,
+   verify main, the index and preserved edits by hash. Linked checkouts
+   share the Seal notes ref even while their HEADs and indexes differ.
+3. Keep the linked checkout idle. Check `git worktree list --porcelain`,
+   its detached HEAD, staged changes, tracked edits, untracked and ignored
+   files. Stop on locks or unexplained contents. For formatter leftovers,
+   reproduce the exact bytes independently, back them up and verify the
+   copies before restoring only approved paths in the linked checkout.
+4. Recheck that nothing remains to save. Use `git worktree remove` with the
+   verified path, without force. Verify registration removal and recheck
+   main, its index, preserved edits and notes. Leave other registrations alone.
+
+### Verify publication
+
+Read both remote IDs before and after publication.
+
+```sh
+git ls-remote --refs origin refs/heads/main refs/notes/seals
+```
+
+Compare the pair with the reviewed old and target IDs. If both targets are
+already present, stop there. If both old IDs match, verify the destination,
+fast-forward ancestry and exact local note bytes. With approval, use
+`git push --atomic` with explicit source IDs and both destination refs,
+normal hooks and no force. If either ref is unexpected, stop and reconcile.
+After an interruption, read both refs again before any retry. If the server
+refuses atomic updates, stop. Record deployment separately by comparing the
+installed artifact with the intended build and exercising it.
+
 ## Findings, fixes and seals (INT-266)
 
 **A finding is something found and not fixed. It gets a name, so the fix can point back at it.**

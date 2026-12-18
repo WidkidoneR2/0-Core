@@ -263,6 +263,15 @@ A gate can be closed by declining the thing, with numbered reasons. That is stil
 Findings and commits point at each other by name. A problem found and not fixed is filed with core intent find, never left as prose in an intent. A commit carries Intent:, and Fixes: F-x when it closes a finding; a commit made from a reviewed plan also carries Seal:, with the plan text kept as a note under refs/notes/seals. core intent trace answers what is open, what fixed it, and which plan produced it. Reasoning: docs/CONVENTIONS.md (INT-266).
 Only a Fixes: trailer closes a finding; naming it in a subject line does not. Put the trailer on the commit that makes the fix, because the solved day is the day of the commit that carries it.
 
+### Resume interrupted work (INT-402)
+
+- Before retrying, identify the checkout, index, intended commit and Seal note. An empty index or a successful readiness report grants no approval. Never repeat a verified commit.
+- Check formatter scope before staging. Preserve unrelated edits. Retire a linked worktree only after verifying its identity, contents and integration.
+- Publish a new sealed commit and its note together with an atomic push. Verify both remote IDs before recording publication. Stop on a split or unexpected result.
+
+Christian runs these checks. UNVERIFIED: no single gate enforces the whole sequence.
+See [the recovery procedure](docs/CONVENTIONS.md#resuming-sealed-work) and [Core readiness](zero/engine/README.md#intent-readiness).
+
 ### Findings and the bug report
 
 core bug reads the F-NNNN findings in zero/intents/findings/ and answers what is open, how bad, how old, and how fast bugs get fixed. These seven rules govern it and anything else that counts bugs. Reasoning: INT-300 (last text: git show 8ed64c72:zero/intents/complete/300-bug-report.md).
