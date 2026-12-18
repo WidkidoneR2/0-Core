@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "novashell"
-version = "6.6.1"
+version = "6.6.2"
 dependencies = [
  "anyhow",
  "chrono",

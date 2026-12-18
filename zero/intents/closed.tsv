@@ -81,3 +81,4 @@ id	status	closed	last_commit	title	reason
 395	complete	2026-12-16	f1a6288287d17240d964a495fac8e323be25cc34	one batch: the close picks the intent's own commits and stops when Cargo.lock cannot be synced, story and auto-link read the ledger where it is, bump-versions keeps the lock and the index in step, and small leftovers are closed
 400	complete	2026-12-16	601ab785d5bc75251ffce9cec87c2a7b5abccb52	Close four stale findings without a fix: F-0001, F-0021, F-0053 and F-0062
 398	complete	2026-12-17	79beecb3826baa9d311471793bb9a82529df48d9	Project 0 - Fail-Closed Intent and Seal Verification
+401	complete	2026-12-17	e339819ce425a242cf62d0161371b5ea645719b5	NovaShell reload status and installed Core version
