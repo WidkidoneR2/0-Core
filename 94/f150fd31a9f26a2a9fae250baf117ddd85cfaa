@@ -1,0 +1,10 @@
+INT-402 completion | Core 5.14.0
+Parent 122f1950f6c6f0405160691bb235dbc8ae28b812
+Record cicomplete 402 --bump core=minor after G0 through G6 acceptance.
+Append the complete row dated 2026-12-18 in zero/intents/closed.tsv referencing the parent.
+Remove zero/intents/open/402-aurora-execution---verified-workflow-readiness-and-safe-resumption.md
+Change Core 5.13.3 to 5.14.0 in Cargo.lock, zero/engine/Cargo.toml,
+zero/registry/tools.toml and the generated zero/tools/README.md.
+Reviewed six-file Git diff SHA-256 0e5b744751f5c2a3a4989f27cbcb8796cd6527310ed97d327f367fc922eb4bb5
+Attach this exact plan as the release commit's Seal note.
+Publication and verification of the new deployed build remain separate.
