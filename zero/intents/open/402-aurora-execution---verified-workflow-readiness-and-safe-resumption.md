@@ -55,8 +55,8 @@ Add a read-only Core readiness report for one intent. Inspect existing evidence 
       ruling: Accepted by Christian.
       evidence: G5b reproduced both G5 failures and passed numeric Intent and repository selection tests. Implementation f5338563 Seal f88234445d017305, formatted Git diff SHA-256 aeb1a0662b1e295d93d56efb788b180d966c31ac99ed03dcab5e3ed3425189b4. Six unrelated formatter edits were excluded, reproduced and backed up before linked checkout retirement. Linked hook warned of a missing local gate build. After integration Core, zero-docs and zero-gate built offline and locked. All four doors passed again with documentation edits. Doctor 26/27, only Git warned on uncommitted changes. Documentation 8f1caf4f Seal 17cf6f96b5b2efa8. Both Seals checked intact. Core minor planned from 5.13.3 to 5.14.0 for the new command. Deployment remains open.
 
-- [ ] G6 - Verify publication and Seal notes, compare the deployed artifact to its build, demonstrate the report on the laptop and confirm repository status.
-      ask:
-      ruling:
-      evidence:
+- [x] G6 - Verify publication and Seal notes, compare the deployed artifact to its build, demonstrate the report on the laptop and confirm repository status.
+      ask: Accept publication, deployed Core identity, readiness behavior and final checkout checks?
+      ruling: Accepted by Christian.
+      evidence: git ls-remote confirmed main cc080a6e82785cd619df441ab161bb0653704f94 and refs/notes/seals ae6d576e25be17b76942d8e9d70a24d38b89c588. Offline locked release build of Core and ship, then ship core --no-build installed only Core 5.13.3. cmp and SHA-256 matched release and installed Core bd804672e7a2ae420dab8443f9d576bc5ded809b011f1c1319ed36ba838bde9a. Direct and normal invocations of core intent readiness 402 with --plan and --details reported this running hash, an intact Seal 57805af92ca3e5ce and matching plan. Deployment was verified separately. Main clean, f5338563, 8f1caf4f and cc080a6e Seals intact, Doctor 27/27. A later version bump requires its own build and verification.
 
