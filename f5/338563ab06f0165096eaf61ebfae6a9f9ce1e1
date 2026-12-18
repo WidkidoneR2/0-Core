@@ -1,0 +1,754 @@
+file /home/christian/0-core/zero/engine/src/cli/parser.rs  sha256 28e1952255c9d0b3 -> b8538f07cce71d89
+file /home/christian/0-core/zero/engine/src/cli/mod.rs  sha256 4cb6a739574cdbe0 -> 9ead1639bbc9fba8
+file /home/christian/0-core/zero/engine/src/domains/intent/trace.rs  sha256 c57c06a09013300c -> 01e3862d15e3b03f
+--- /home/christian/0-core/zero/engine/src/cli/parser.rs: replacing lines 645..645 ---
+   643: 
+   644: #[derive(Subcommand)]
+>> 645: pub enum IntentCommands {
+   646:     /// Set focused intent
+   647:     Focus {
+++ pub enum IntentCommands {
+++     /// Inspect local intent evidence without initializing the runtime
+++     Readiness {
+++         #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+++         id: u32,
+++         #[arg(long)]
+++         json: bool,
+++         /// Compare the exact bytes of a local plan with the latest matching commit note
+++         #[arg(long)]
+++         plan: Option<std::path::PathBuf>,
+++         /// Compare evidence with an explicitly supplied readiness JSON report
+++         #[arg(long)]
+++         previous: Option<std::path::PathBuf>,
+++         /// Show full paths, hashes and diagnostic evidence
+++         #[arg(long, conflicts_with = "json")]
+++         details: bool,
+++     },
+--- /home/christian/0-core/zero/engine/src/cli/mod.rs: replacing lines 212..212 ---
+   210:             IntentCommands::Focus { id } => IntentCommand::Focus { id },
+   211:             IntentCommands::Unfocus => IntentCommand::Unfocus,
+>> 212:             IntentCommands::Status => IntentCommand::FocusStatus,
+   213:             IntentCommands::Drift => IntentCommand::Drift,
+   214:             IntentCommands::Start { id } => IntentCommand::Start { id },
+++             IntentCommands::Status => IntentCommand::FocusStatus,
+++             // INT-402: return before AppContext initialization, lock and events.
+++             IntentCommands::Readiness { id, json, plan, previous, details } => {
+++                 std::process::exit(crate::domains::intent::trace::readiness::run(
+++                     id, json, details, plan.as_deref(), previous.as_deref(),
+++                 ))
+++             }
+--- /home/christian/0-core/zero/engine/src/domains/intent/trace.rs: replacing lines 8..8 ---
+   6: //! as an empty answer (INT-192), so Ok("") is a true none.
+   7: 
+>> 8: use super::findings::Record;
+   9: use crate::app::context::AppContext;
+   10: use crate::capabilities::Capability;
+++ // INT-402. This path has no AppContext, runtime event, or write operation.
+++ pub(crate) mod readiness {
+++     use super::{check_seal, intent_lines, is_intent_id, is_seal_token, note_for, run_bytes, SealCheck};
+++     use serde::Serialize;
+++     use sha2::{Digest, Sha256};
+++     use std::path::Path;
+++     use zero_core::{ledger, paths};
+++ 
+++     #[derive(Serialize)]
+++     struct Report {
+++         schema: &'static str,
+++         notes_ref: Option<String>,
+++         file_issues: std::collections::BTreeMap<String, &'static str>,
+++         previous_status: &'static str,
+++         changes: Vec<String>,
+++         intent: String,
+++         lifecycle: String,
+++         branch: String,
+++         head: String,
+++         staged: Vec<String>,
+++         unstaged: Vec<String>,
+++         untracked: Vec<String>,
+++         commit: Option<String>,
+++         outside_commit: Option<Vec<String>>,
+++         overlapping_commit: Option<Vec<String>>,
+++         resume: String,
+++         release_claimed: Option<bool>,
+++         release_exempt: Option<bool>,
+++         seal_trailer: &'static str,
+++         note_present: Option<bool>,
+++         seal: Option<String>,
+++         note: String,
+++         note_sha256: Option<String>,
+++         plan_sha256: Option<String>,
+++         plan_status: &'static str,
+++         comparison: &'static str,
+++         unstaged_sha256: std::collections::BTreeMap<String, Option<String>>,
+++         index_entries_sha256: Option<String>,
+++         source_check: &'static str,
+++         binary_check: String,
+++         history_check: &'static str,
+++         running_core_sha256: Option<String>,
+++         installed_core_sha256: Option<String>,
+++         tests: &'static str,
+++         remote: &'static str,
+++         deployment: &'static str,
+++         next: &'static str,
+++     }
+++ 
+++     fn read(root: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+++         let mut options = vec![
+++             "--no-optional-locks", "--no-lazy-fetch", "--no-replace-objects",
+++             "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+++             "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false",
+++         ];
+++         options.extend_from_slice(args);
+++         run_bytes("git", root, &options)
+++     }
+++ 
+++     fn text(root: &str, args: &[&str]) -> Result<String, String> {
+++         String::from_utf8(read(root, args)?).map_err(|_| "Git returned non-UTF-8 data".into())
+++     }
+++ 
+++     fn digest(path: &Path) -> Option<String> {
+++         use std::os::unix::fs::PermissionsExt;
+++         let meta = path.metadata().ok()?;
+++         if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+++             return None;
+++         }
+++         let mut file = std::fs::File::open(path).ok()?;
+++         let mut hash = Sha256::new();
+++         std::io::copy(&mut file, &mut hash).ok()?;
+++         Some(format!("{:x}", hash.finalize()))
+++     }
+++ 
+++     fn lifecycle(id: u32) -> String {
+++         let mut states: Vec<_> = ledger::live().into_iter()
+++             .filter(|f| f.id.parse::<u32>() == Ok(id))
+++             .map(|f| f.status).collect();
+++         let Ok(closed) = ledger::read_closed(&paths::intents_dir()) else {
+++             return "unknown (check closed.tsv)".into();
+++         };
+++         states.extend(closed.rows.into_iter().filter(|f| f.id.parse::<u32>() == Ok(id)).map(|f| f.status));
+++         match states.as_slice() {
+++             [] => "unknown (check ledger)".into(),
+++             [one] if one.trim().is_empty() => "unknown (missing ledger status)".into(),
+++             [one] => one.clone(),
+++             many if many.iter().all(|value| value == &many[0]) => {
+++                 "unknown (duplicate ledger rows)".into()
+++             }
+++             _ => "unknown (conflicting ledger rows)".into(),
+++         }
+++     }
+++ 
+++     fn status(root: &str) -> Result<String, String> {
+++         // Git may invoke external clean filters even for status.
+++         let keys = text(root, &["config", "--name-only", "--list"])?;
+++         if keys.lines().any(|k| k.starts_with("filter.") && (k.ends_with(".clean") || k.ends_with(".process"))) {
+++             return Err("external Git filter configured, status inspection withheld".into());
+++         }
+++         text(root, &["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"])
+++     }
+++ 
+++     // Hash only an explicitly supplied regular file. No cache search or normalization.
+++     fn supplied(path: Option<&Path>) -> Result<Vec<u8>, &'static str> {
+++         use std::io::Read;
+++         use std::os::unix::fs::OpenOptionsExt;
+++         let p = path.ok_or("not supplied")?;
+++         let meta = p.symlink_metadata().map_err(|e| match e.kind() {
+++             std::io::ErrorKind::NotFound => "missing",
+++             _ => "unreadable",
+++         })?;
+++         if !meta.is_file() {
+++             return Err("regular file required");
+++         }
+++         let file = std::fs::OpenOptions::new()
+++             .read(true)
+++             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+++             .open(p)
+++             .map_err(|_| "unreadable")?;
+++         if !file.metadata().map_err(|_| "unreadable")?.is_file() {
+++             return Err("regular file required");
+++         }
+++         let mut bytes = Vec::new();
+++         file.take(8 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| "unreadable")?;
+++         if bytes.len() > 8 * 1024 * 1024 {
+++             return Err("over 8 MiB inspection limit");
+++         }
+++         Ok(bytes)
+++     }
+++ 
+++     type Issues = std::collections::BTreeMap<String, &'static str>;
+++     type Hashes = std::collections::BTreeMap<String, Option<String>>;
+++ 
+++     fn worktree(root: &Path, paths: &[String]) -> (Hashes, Issues) {
+++         use std::io::ErrorKind;
+++         let mut issues = Issues::new();
+++         let mut out = Hashes::new();
+++         let mut remaining = 16 * 1024 * 1024usize;
+++         for name in paths {
+++             let path = root.join(name);
+++             let result = (|| -> Result<String, &'static str> {
+++                 let meta = path.symlink_metadata().map_err(|e| match e.kind() {
+++                     ErrorKind::NotFound => "path missing",
+++                     ErrorKind::PermissionDenied => "permission denied",
+++                     _ => "metadata unavailable",
+++                 })?;
+++                 if meta.is_symlink() { return Err("symlink skipped"); }
+++                 if !meta.is_file() { return Err("regular file required"); }
+++                 if !path.starts_with(root) || path.canonicalize().ok().as_ref() != Some(&path) {
+++                     return Err("cannot verify direct path within checkout");
+++                 }
+++                 if meta.len() > 8 * 1024 * 1024 { return Err("over 8 MiB file limit"); }
+++                 if meta.len() > remaining as u64 { return Err("over 16 MiB total budget"); }
+++                 let data = supplied(Some(&path))?;
+++                 remaining = remaining.checked_sub(data.len()).ok_or("over 16 MiB total budget")?;
+++                 Ok(format!("{:x}", Sha256::digest(&data)))
+++             })();
+++             if let Err(reason) = &result {
+++                 issues.insert(name.clone(), *reason);
+++             }
+++             out.insert(name.clone(), result.ok());
+++         }
+++         (out, issues)
+++     }
+++ 
+++     fn anchors(root: &str) -> Result<(String, Option<String>), String> {
+++         let branch = text(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+++         let refs = text(root, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/notes/seals"])?;
+++         let oid = refs.lines().find_map(|s| s.strip_prefix("refs/notes/seals ")).map(str::to_owned);
+++         Ok((branch.trim().to_owned(), oid))
+++     }
+++ 
+++     // Only compare locally selected evidence. Never use advice or approvals from a file.
+++     fn compare(r: &mut Report, input: &Result<Vec<u8>, &'static str>) {
+++         use serde_json::Value;
+++         let bytes = match input {
+++             Ok(b) => b,
+++             Err(why) => { r.previous_status = *why; return; }
+++         };
+++         let Ok(old) = serde_json::from_slice::<Value>(bytes) else {
+++             r.previous_status = "invalid JSON";
+++             return;
+++         };
+++         if old["schema"].as_str() != Some(r.schema) {
+++             r.previous_status = "unsupported report";
+++             return;
+++         }
+++         if old["intent"].as_str() != Some(r.intent.as_str()) {
+++             r.previous_status = "different intent";
+++             return;
+++         }
+++         let now = serde_json::json!(&*r);
+++         let groups: &[(&[&str], &str)] = &[
+++             (&["branch", "head"], "Recheck tests and publication for the current checkout."),
+++             (&["lifecycle"], "Review current ledger status."),
+++             (&["commit", "seal", "seal_trailer", "notes_ref", "note", "note_sha256"],
+++                 "Recheck the matching commit and Seal trace."),
+++             (&["plan_sha256", "plan_status", "comparison"], "Review the plan and compare exact note bytes."),
+++             (&["index_entries_sha256", "staged", "unstaged", "unstaged_sha256", "file_issues"],
+++                 "Recheck the build and tests for the current tracked inputs."),
+++             (&["untracked"], "Review untracked paths separately. Their contents were not inspected."),
+++             (&["running_core_sha256", "installed_core_sha256"],
+++                 "Compare the installed artifact with the intended release build."),
+++         ];
+++         for &(keys, _) in groups {
+++             for &key in keys {
+++                 let Some(v) = old.get(key) else {
+++                     r.previous_status = "incomplete report";
+++                     return;
+++                 };
+++                 let kind_ok = match key {
+++                     "staged" | "unstaged" | "untracked" =>
+++                         v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+++                     "unstaged_sha256" | "file_issues" =>
+++                         v.as_object().is_some_and(|obj| obj.values().all(|x|
+++                             x.is_string() || (key == "unstaged_sha256" && x.is_null()))),
+++                     "commit" | "seal" | "notes_ref" | "note_sha256" | "plan_sha256"
+++                     | "index_entries_sha256" | "running_core_sha256" | "installed_core_sha256" =>
+++                         v.is_string() || v.is_null(),
+++                     _ => v.is_string(),
+++                 };
+++                 if !kind_ok {
+++                     r.previous_status = "invalid field type";
+++                     return;
+++                 }
+++             }
+++         }
+++         for &(keys, action) in groups {
+++             let changed: Vec<_> = keys.iter().copied().filter(|k| old[*k] != now[*k]).collect();
+++             if !changed.is_empty() {
+++                 r.changes.push(format!("{} differed. {action}", changed.join(", ")));
+++             }
+++         }
+++         r.previous_status = if r.changes.is_empty() {
+++             "no observed differences in compared fields. Unknown evidence remains unknown"
+++         } else {
+++             "differences observed"
+++         };
+++     }
+++ 
+++     fn index_digest(root: &str) -> Option<String> {
+++         let bytes = read(root, &["ls-files", "--stage", "-z", "--"]).ok()?;
+++         Some(format!("{:x}", Sha256::digest(bytes)))
+++     }
+++ 
+++     fn matches_id(value: &str, id: u32) -> bool {
+++         is_intent_id(value)
+++             && value.trim().strip_prefix("INT-").and_then(|n| n.parse::<u32>().ok()) == Some(id)
+++     }
+++ 
+++     // Keep the short command only in the inspected root. Never wrap a shell command.
+++     fn show_command(root: &Path, cwd: Option<&Path>, hash: &str, cols: usize) -> Option<String> {
+++         if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+++             return None;
+++         }
+++         let command = if cwd == Some(root) {
+++             format!("git show -s {}", &hash[..10])
+++         } else {
+++             let path = root.to_str()?;
+++             if !root.is_absolute()
+++                 || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._- ".contains(&b))
+++             {
+++                 return None;
+++             }
+++             format!("git -C '{path}' show -s {hash}")
+++         };
+++         (command.len() <= cols).then_some(command)
+++     }
+++ 
+++     #[cfg(test)]
+++     mod regression {
+++         use super::*;
+++ 
+++         #[test]
+++         fn readiness_numeric_id() {
+++             for value in ["INT-9", "INT-09", " INT-009 ", "INT-0009"] {
+++                 assert!(matches_id(value, 9));
+++             }
+++             for value in ["9", "INT-90", "INT-19", "INT-+9", "INT-9x", "INT-4294967305"] {
+++                 assert!(!matches_id(value, 9));
+++             }
+++         }
+++ 
+++         #[test]
+++         fn readiness_repository_context() {
+++             let root = Path::new("/tmp/test project");
+++             let other = Path::new("/tmp/elsewhere");
+++             let hash = "a".repeat(40);
+++             assert_eq!(show_command(root, Some(root), &hash, 24).as_deref(), Some("git show -s aaaaaaaaaa"));
+++             assert_eq!(show_command(root, Some(other), &hash, 100),
+++                 Some(format!("git -C '/tmp/test project' show -s {hash}")));
+++             assert!(show_command(root, Some(other), &hash, 24).is_none());
+++             assert!(show_command(Path::new("/tmp/it's"), None, &hash, 100).is_none());
+++             assert!(show_command(root, Some(root), "bad", 100).is_none());
+++         }
+++     }
+++ 
+++     fn collect(id: u32, plan: Option<&Path>, previous: Option<&Path>) -> Result<Report, String> {
+++         let input = supplied(plan);
+++         let dir = paths::core_dir();
+++         if !dir.is_dir() {
+++             return Err("project directory unavailable".into());
+++         }
+++         let root = dir.to_str().ok_or("invalid repository path")?;
+++         if text(root, &["rev-parse", "--show-toplevel"])?.trim_end() != root {
+++             return Err("unexpected Git root".into());
+++         }
+++         let head = text(root, &["rev-parse", "--verify", "HEAD"])?.trim().to_owned();
+++         let (branch, notes_ref) = anchors(root)?;
+++         let prior = supplied(previous);
+++         let changes = status(root)?;
+++         let mut r = Report {
+++             schema: "aurora.readiness.v1", notes_ref, file_issues: Issues::new(),
+++             previous_status: "not supplied", changes: Vec::new(),
+++             intent: format!("INT-{id:03}"), lifecycle: lifecycle(id), branch, head,
+++             staged: vec![], unstaged: vec![], untracked: vec![],
+++             outside_commit: None, overlapping_commit: None,
+++             resume: "No matching commit observed. Review the index and intent history.".into(),
+++             commit: None, release_claimed: None, release_exempt: None, seal: None,
+++             seal_trailer: "unknown", note_present: None,
+++             note: "unknown (no matching commit observed)".into(), note_sha256: None,
+++             plan_sha256: input.as_ref().ok().map(|b| format!("{:x}", Sha256::digest(b))),
+++             plan_status: input.as_ref().err().copied().unwrap_or("read"),
+++             comparison: "unknown",
+++             unstaged_sha256: Default::default(),
+++             index_entries_sha256: index_digest(root),
+++             source_check: "No tracked edits reported. Check test evidence against HEAD.",
+++             binary_check: String::new(),
+++             history_check: "Check test and publication evidence against this HEAD.",
+++             running_core_sha256: digest(Path::new("/proc/self/exe")),
+++             installed_core_sha256: digest(&paths::bin_dir().join("core")),
+++             tests: "unknown (not inspected)", remote: "unknown (offline inspection)",
+++             deployment: "unknown (no build comparison)",
+++             next: "Inspect intent history. An empty index cannot establish completion.",
+++         };
+++         for row in changes.split_terminator('\0') {
+++             let path = row.get(3..).ok_or("invalid Git status row")?;
+++             let xy = row.as_bytes();
+++             if row.starts_with("?? ") {
+++                 r.untracked.push(path.into());
+++             } else {
+++                 if xy[0] != b' ' {
+++                     r.staged.push(path.into());
+++                 }
+++                 if xy[1] != b' ' {
+++                     r.unstaged.push(path.into());
+++                 }
+++             }
+++         }
+++         (r.unstaged_sha256, r.file_issues) = worktree(&dir, &r.unstaged);
+++         r.source_check = if r.index_entries_sha256.is_none()
+++             || r.unstaged_sha256.values().any(Option::is_none)
+++         {
+++             "Incomplete source evidence. Check index, deleted paths, file types, permissions and size limits."
+++         } else if !r.staged.is_empty() || !r.unstaged.is_empty() {
+++             "Tracked edits present. Recheck the build and tests for these exact inputs."
+++         } else {
+++             r.source_check
+++         };
+++         r.binary_check = match (&r.running_core_sha256, &r.installed_core_sha256) {
+++             (Some(a), Some(b)) if a == b =>
+++                 "Running and installed Core match. Compare with the intended release build.".into(),
+++             (Some(_), Some(b)) => format!(
+++                 "Running and installed Core differ. Compare installed {} with the intended release build before relying on deployment evidence.",
+++                 &b[..16]
+++             ),
+++             _ => "Binary comparison unavailable. Verify both executable paths and permissions.".into(),
+++         };
+++         let log = text(root, &["log", "-z", "--format=%H%x00%(trailers:key=Intent,valueonly,separator=%x2C)", &r.head, "--"])?;
+++         let mut fields = log.split_terminator('\0');
+++         while let Some(hash) = fields.next() {
+++             let intents = fields.next().ok_or("incomplete history output")?;
+++             if !intents.split(',').any(|v| matches_id(v, id)) {
+++                 continue;
+++             }
+++             let field = |fmt: &str| text(root, &["log", "-1", fmt, hash, "--"]);
+++             let body = field("--format=%B")?;
+++             let count = field("--format=%(trailers:key=Intent,keyonly)")?.lines().filter(|s| !s.is_empty()).count();
+++             if !intents.split(',').all(is_intent_id) || intent_lines(&body) > count {
+++                 return Err("ambiguous Intent evidence, inspect trailers".into());
+++             }
+++             r.commit = Some(hash.to_owned());
+++             let seals = field("--format=%(trailers:key=Seal,valueonly,separator=%x2C)")?;
+++             let n = field("--format=%(trailers:key=Seal,keyonly)")?.lines().filter(|v| !v.is_empty()).count();
+++             let release = field("--format=%(trailers:key=Release,valueonly)")?;
+++             // A release claim cannot excuse an invalid Seal. Keep the note
+++             // comparison independent even when no unique Seal can be trusted.
+++             r.seal_trailer = match n {
+++                 0 => "absent",
+++                 1 if is_seal_token(&seals) => "valid",
+++                 1 => "malformed",
+++                 _ => "duplicate",
+++             };
+++             let invalid = matches!(r.seal_trailer, "malformed" | "duplicate");
+++             let claimed = !release.trim().is_empty();
+++             r.release_claimed = Some(claimed);
+++             r.release_exempt = Some(claimed && !invalid);
+++             r.seal = (r.seal_trailer == "valid").then(|| seals.trim().to_owned());
+++             let notes = text(root, &["notes", "--ref=seals", "list"])?;
+++             let blob = note_for(&notes, hash);
+++             r.note_present = Some(blob.is_some());
+++             let bytes = blob.map(|id| read(root, &["cat-file", "blob", id])).transpose()?;
+++             if let (Ok(candidate), Some(stored)) = (&input, &bytes) {
+++                 r.comparison = if candidate == stored { "match" } else { "different" };
+++             }
+++             r.note_sha256 = bytes.as_ref().map(|b| format!("{:x}", Sha256::digest(b)));
+++             if invalid {
+++                 r.note = "unverified (invalid Seal trailer)".into();
+++                 r.next = "Inspect the Seal trailers. Preserve all available evidence.";
+++                 break;
+++             }
+++             let (note, next) = match check_seal(r.seal.as_deref(), None, bytes.as_deref()) {
+++                 SealCheck::Intact(_) => ("intact", "Review the latest matching commit and any local changes."),
+++                 SealCheck::Broken { .. } => ("broken", "Compare the stored note with the reviewed plan. Preserve both."),
+++                 SealCheck::NoNote(_) => ("missing", "Locate the reviewed plan for this commit. Do not repeat the commit."),
+++                 _ => ("unverified (no Seal)", "Inspect the commit and its release policy."),
+++             };
+++             r.note = note.into();
+++             r.next = next;
+++             break;
+++         }
+++         // Compare tracked path names only. This cannot establish ownership or cause.
+++         if let Some(hash) = r.commit.as_deref() {
+++             let scope = text(root, &["diff-tree", "--root", "-m", "-r", "--no-commit-id",
+++                 "--no-renames", "--no-ext-diff", "--no-textconv", "--name-only", "-z", hash, "--"]);
+++             if let Ok(names) = scope {
+++                 let paths: std::collections::BTreeSet<_> = names.split_terminator('\0').collect();
+++                 let dirty: std::collections::BTreeSet<_> =
+++                     r.staged.iter().chain(&r.unstaged).cloned().collect();
+++                 let (inside, outside) = dirty.into_iter()
+++                     .partition(|p| paths.contains(p.as_str()));
+++                 r.overlapping_commit = Some(inside);
+++                 r.outside_commit = Some(outside);
+++             }
+++             if hash != r.head.as_str() {
+++                 r.history_check = "Matching commit behind HEAD. Recheck tests and publication for current HEAD.";
+++             }
+++             let position = if hash == r.head.as_str() { "at HEAD" } else { "behind HEAD" };
+++             let index = if r.staged.is_empty() {
+++                 "No staged paths."
+++             } else {
+++                 "Staged paths remain. Review them separately."
+++             };
+++             r.resume = format!("Matching commit {hash} {position}. {index}");
+++             if r.note == "missing" {
+++                 r.next = "Review the missing note for the identified commit. Do not repeat that commit.";
+++             }
+++         }
+++         if text(root, &["rev-parse", "--verify", "HEAD"])?.trim() != r.head || status(root)? != changes {
+++             return Err("checkout changed during inspection, repeat the report".into());
+++         }
+++         let (hashes, issues) = worktree(&dir, &r.unstaged);
+++         if r.unstaged_sha256 != hashes || r.file_issues != issues
+++             || r.index_entries_sha256 != index_digest(root)
+++             || r.installed_core_sha256 != digest(&paths::bin_dir().join("core"))
+++         {
+++             return Err("source, index or installed Core changed during inspection, repeat the report".into());
+++         }
+++         if input != supplied(plan) {
+++             return Err("supplied plan changed during inspection, repeat the report".into());
+++         }
+++         if matches!(r.seal_trailer, "malformed" | "duplicate") {
+++             if r.comparison == "different" {
+++                 r.next = "Invalid Seal and differing plan bytes. Preserve both and inspect trailers.";
+++             }
+++         } else if r.comparison == "different" {
+++             r.next = "Supplied plan and stored note differ. Preserve both and review the intended commit.";
+++         } else if plan.is_some() && input.is_err() {
+++             r.next = "Check the supplied plan path and file. Comparison unavailable.";
+++         }
+++         compare(&mut r, &prior);
+++         if prior != supplied(previous) {
+++             return Err("previous report changed during inspection, repeat the report".into());
+++         }
+++         let (branch, notes_ref) = anchors(root)?;
+++         if branch != r.branch || notes_ref != r.notes_ref {
+++             return Err("branch or Seal notes changed during inspection, repeat the report".into());
+++         }
+++         Ok(r)
+++     }
+++ 
+++     fn width(fd: i32) -> usize {
+++         let mut size = libc::winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 };
+++         // SAFETY: TIOCGWINSZ writes into a valid winsize for the duration of this call.
+++         let rc = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) };
+++         if rc == 0 && size.ws_col > 0 {
+++             usize::from(size.ws_col)
+++         } else {
+++             80
+++         }
+++     }
+++ 
+++     // All display cells are printable ASCII. Keep raw values in JSON.
+++     fn fit(text: &str, cols: usize) -> String {
+++         let mut rows = Vec::new();
+++         for line in text.split('\n') {
+++             let mut ascii = String::new();
+++             for c in line.chars() {
+++                 if c.is_ascii_graphic() || c == ' ' {
+++                     ascii.push(c);
+++                 } else {
+++                     ascii.extend(c.escape_default());
+++                 }
+++             }
+++             let mut rest = ascii.as_str();
+++             while rest.len() > cols {
+++                 let end = rest[..=cols].rfind(' ').filter(|i| *i > cols / 2).unwrap_or(cols);
+++                 rows.push(rest[..end].to_owned());
+++                 rest = rest[end..].strip_prefix(' ').unwrap_or(&rest[end..]);
+++             }
+++             rows.push(rest.to_owned());
+++         }
+++         rows.join("\n")
+++     }
+++ 
+++     fn summary(r: &Report) -> String {
+++         let cols = width(libc::STDOUT_FILENO);
+++         // Keep short labels and their values together when space is limited.
+++         let pair = |left: String, right: String| {
+++             let gap = if left.len() + 2 + right.len() <= cols { "  " } else { "\n" };
+++             format!("{left}{gap}{right}")
+++         };
+++         let short = |s: &str| s.chars().take(10).collect::<String>();
+++         let mut lines = vec![
+++             "AURORA / EXECUTION".to_owned(),
+++             format!("{}  {}", r.intent, r.lifecycle.escape_debug()),
+++             format!("{}  HEAD {}", r.branch.escape_debug(), short(&r.head)),
+++         ];
+++         match &r.commit {
+++             Some(c) => {
+++                 let pos = if c == &r.head { "At HEAD" } else { "Behind HEAD" };
+++                 lines.push(format!("{pos}  {}", short(c)));
+++                 lines.push(pair(
+++                     format!("Seal trailer {}", r.seal_trailer),
+++                     format!("Note {}", r.note),
+++                 ));
+++                 if r.note == "missing" {
+++                     lines.push("Seal unverified".into());
+++                 }
+++                 if r.release_exempt == Some(true) {
+++                     lines.push("Release exemption reported".into());
+++                 }
+++             }
+++             None => lines.push("No matching commit observed".into()),
+++         }
+++         lines.push(pair(
+++             pair(format!("Staged {}", r.staged.len()), format!("Unstaged {}", r.unstaged.len())),
+++             format!("Untracked {}", r.untracked.len()),
+++         ));
+++         if !r.staged.is_empty() || !r.unstaged.is_empty() {
+++             match (&r.outside_commit, &r.overlapping_commit) {
+++                 (Some(a), Some(b)) => lines.push(pair(
+++                     format!("Outside commit {}", a.len()), format!("Overlap {}", b.len()),
+++                 )),
+++                 _ => lines.push("Commit path comparison unknown".into()),
+++             }
+++         }
+++         if !r.file_issues.is_empty() || r.index_entries_sha256.is_none() {
+++             lines.push("Source evidence incomplete. See --details.".into());
+++         }
+++         if r.plan_status != "not supplied" {
+++             lines.push(format!("Plan {}  |  Comparison {}", r.plan_status, r.comparison));
+++         }
+++         if r.previous_status != "not supplied" {
+++             lines.push(format!("Previous report  {}", r.previous_status));
+++             lines.extend(r.changes.iter().cloned());
+++         }
+++         lines.push(pair("Tests unknown".into(), "Remote unknown".into()));
+++         lines.push("Deployment unknown".into());
+++         lines.push(String::new());
+++         lines.push("NEXT".into());
+++         if !r.staged.is_empty() {
+++             lines.push("Review staged work separately.".into());
+++         }
+++         if r.note == "missing" {
+++             lines.push(pair("Check the missing note.".into(), "Do not recommit.".into()));
+++         } else {
+++             lines.push(r.next.into());
+++         }
+++         if let Some(hash) = &r.commit {
+++             let cwd = std::env::current_dir().ok();
+++             if let Some(cmd) = show_command(&paths::core_dir(), cwd.as_deref(), hash, cols) {
+++                 lines.push(cmd);
+++                 lines.push("Shows commit details.".into());
+++             } else {
+++                 lines.push("Open project root first.".into());
+++                 lines.push("Rerun readiness there.".into());
+++             }
+++         }
+++         lines.push(pair(
+++             pair("Read-only.".into(), "No approval inferred.".into()),
+++             "--details for evidence".into(),
+++         ));
+++         lines.join("\n")
+++     }
+++ 
+++     fn diagnostic(reason: &str) -> (&'static str, &'static str) {
+++         if reason == "project directory unavailable" {
+++             ("Project directory unavailable.", "Check the project directory and its permissions.")
+++         } else if reason.contains("changed during inspection") {
+++             ("Evidence changed during inspection.", "Repeat the read-only report when changes stop.")
+++         } else if reason.contains("external Git filter") {
+++             ("Git filter configured. Status withheld.", "Review the filter configuration before proceeding.")
+++         } else if reason.contains("ambiguous Intent") {
+++             ("Ambiguous intent trailers.", "Inspect the commit message and intent history.")
+++         } else {
+++             ("Local evidence unavailable.", "Check the checkout and use --details for the cause.")
+++         }
+++     }
+++ 
+++     fn plain(r: &Report, cols: usize) {
+++         macro_rules! line {
+++             ($($arg:tt)*) => {{
+++                 let rendered = format!($($arg)*);
+++                 if cols == 0 { println!("{}", rendered); }
+++                 else { println!("{}", fit(&rendered, cols)); }
+++             }}
+++         }
+++         let value = |s: &Option<String>| s.as_deref().unwrap_or("unknown").escape_debug().to_string();
+++         line!("AURORA / EXECUTION   {}   {}", r.intent, r.lifecycle.escape_debug());
+++         line!("Branch  {}\nHEAD    {}", r.branch.escape_debug(), r.head);
+++         for (label, paths) in [("Staged", &r.staged), ("Unstaged", &r.unstaged), ("Untracked", &r.untracked)] {
+++             line!("{label}  {}", paths.len());
+++             for p in paths {
+++                 line!("  {}", p.escape_debug());
+++             }
+++         }
+++         line!("{}", r.resume);
+++         for (label, group) in [
+++             ("Tracked paths outside matching commit", &r.outside_commit),
+++             ("Tracked paths overlapping matching commit", &r.overlapping_commit),
+++         ] {
+++             if let Some(paths) = group {
+++                 line!("{label}  {}", paths.len());
+++                 for path in paths {
+++                     line!("  {}", path.escape_debug());
+++                 }
+++             } else {
+++                 line!("{label}  unknown");
+++             }
+++         }
+++         let yes = |flag: Option<bool>| match flag {
+++             Some(true) => "yes",
+++             Some(false) => "no",
+++             None => "unknown",
+++         };
+++         line!("Release claimed    {}", yes(r.release_claimed));
+++         line!("Release exemption  {}", yes(r.release_exempt));
+++         line!("Seal trailer       {}", r.seal_trailer);
+++         line!("Note present       {}", yes(r.note_present));
+++         line!("Seal  {}   Note  {}", value(&r.seal), r.note);
+++         line!("Note SHA-256       {}", value(&r.note_sha256));
+++         line!("Plan SHA-256       {} ({})", value(&r.plan_sha256), r.plan_status);
+++         line!("Plan vs note       {}", r.comparison);
+++         line!("Running Core SHA   {}", value(&r.running_core_sha256));
+++         line!("Installed Core SHA {}", value(&r.installed_core_sha256));
+++         line!("Seal notes ref  {}", r.notes_ref.as_deref().unwrap_or("absent"));
+++         for (name, why) in &r.file_issues {
+++             line!("Unavailable  {}  {}", name.escape_debug(), why);
+++         }
+++         line!("Previous report  {}", r.previous_status);
+++         for change in &r.changes { line!("  {change}"); }
+++         line!("Index entries SHA  {}", value(&r.index_entries_sha256));
+++         for (path, digest) in &r.unstaged_sha256 {
+++             line!("Unstaged SHA  {}  {}", value(digest), path.escape_debug());
+++         }
+++         line!("Source  {}\nHistory  {}\nBinary  {}", r.source_check, r.history_check, r.binary_check);
+++         line!("Tests  {}\nRemote  {}\nDeployment  {}", r.tests, r.remote, r.deployment);
+++         line!("Next  {}\nRead-only. No approval inferred.", r.next);
+++     }
+++ 
+++     pub(crate) fn run(id: u32, json: bool, details: bool, plan: Option<&Path>, previous: Option<&Path>) -> i32 {
+++         match collect(id, plan, previous) {
+++             Ok(report) => {
+++                 if json {
+++                     println!("{}", serde_json::json!(report));
+++                 } else {
+++                     use std::io::IsTerminal;
+++                     let cols = width(libc::STDOUT_FILENO);
+++                     if details {
+++                         plain(&report, if std::io::stdout().is_terminal() { cols } else { 0 });
+++                     } else {
+++                         println!("{}", fit(&summary(&report), cols));
+++                     }
+++                 }
+++                 0
+++             }
+++             Err(reason) => {
+++                 if json {
+++                     println!("{}", serde_json::json!({"error": reason, "state": "unknown"}));
+++                 } else {
+++                     let (cause, action) = diagnostic(&reason);
+++                     let mut msg = format!("AURORA / EXECUTION\nReadiness unknown\n{cause}\n{action}");
+++                     if details {
+++                         msg.push_str(&format!("\nDiagnostic  {}", reason.escape_debug()));
+++                     }
+++                     eprintln!("{}", fit(&msg, width(libc::STDERR_FILENO)));
+++                 }
+++                 1
+++             }
+++         }
+++     }
+++ }
+++ 
+++ use super::findings::Record;
+/home/christian/0-core/zero/engine/src/cli/parser.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/cli/mod.rs: 1 replaced
+/home/christian/0-core/zero/engine/src/domains/intent/trace.rs: 1 replaced
