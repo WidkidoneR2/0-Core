@@ -82,3 +82,4 @@ id	status	closed	last_commit	title	reason
 400	complete	2026-12-16	601ab785d5bc75251ffce9cec87c2a7b5abccb52	Close four stale findings without a fix: F-0001, F-0021, F-0053 and F-0062
 398	complete	2026-12-17	79beecb3826baa9d311471793bb9a82529df48d9	Project 0 - Fail-Closed Intent and Seal Verification
 401	complete	2026-12-17	e339819ce425a242cf62d0161371b5ea645719b5	NovaShell reload status and installed Core version
+402	complete	2026-12-18	122f1950f6c6f0405160691bb235dbc8ae28b812	Aurora Execution - Verified Workflow Readiness and Safe Resumption
