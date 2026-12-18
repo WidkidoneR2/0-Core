@@ -1,0 +1,89 @@
+file /home/christian/0-core/zero/shell/novashell/src/commands/mod.rs  sha256 3b5bb5463f7bf337 -> 5ebc74231eaf2af0
+--- /home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: replacing lines 13285..13285 ---
+   13283: }
+   13284: 
+>> 13285: fn reload_current_message(target: &str, core: Option<&str>) -> String {
+   13286:     use std::io::IsTerminal;
+   13287:     let color = std::io::stdout().is_terminal()
+++ fn reload_current_message(target: &str, core: Option<&str>, installed_match: bool) -> String {
+--- /home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: replacing lines 13303..13307 ---
+   13301:         None => "? Core version unknown".to_owned(),
+   13302:     };
+>> 13303:     let path: String = target.chars().flat_map(char::escape_debug).collect();
+>> 13304:     format!(
+>> 13305:         "{heading}\n\n  {tick} NovaShell {}  Already current\n  {installed}\n\n  No shell update required.\n  Your current session can continue.\n  Target  {path}",
+>> 13306:         env!("CARGO_PKG_VERSION")
+>> 13307:     )
+   13308: }
+   13309: 
+++     let path: String = target.chars().flat_map(char::escape_debug).collect();
+++     let (status, advice, label) = if installed_match {
+++         ("Already current", "No shell update required.", "Target")
+++     } else {
+++         ("Running", "Installed shell could not be verified.", "Running path")
+++     };
+++     format!(
+++         "{heading}\n\n  {tick} NovaShell {}  {status}\n  {installed}\n\n  {advice}\n  Your current session can continue.\n  {label}  {path}",
+++         env!("CARGO_PKG_VERSION")
+++     )
+--- /home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: replacing lines 13336..13336 ---
+   13334:     #[test]
+   13335:     fn separates_running_shell_from_installed_core() {
+>> 13336:         let display = reload_current_message("/bin/nsh", Some("9.8.7"));
+   13337:         assert!(display.contains(concat!("NovaShell ", env!("CARGO_PKG_VERSION"))));
+   13338:         assert!(display.contains("Core 9.8.7"));
+++         let display = reload_current_message("/bin/nsh", Some("9.8.7"), true);
+++         assert!(display.contains("Already current"));
+--- /home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: replacing lines 13342..13342 ---
+   13340:         assert!(display.contains("Your current session can continue."));
+   13341:         assert!(!display.contains("ship first"));
+>> 13342:         let missing = reload_current_message("/bin/nsh", None);
+   13343:         assert!(missing.contains("Core version unknown"));
+   13344:         assert!(!missing.contains("Installed"));
+++         let missing = reload_current_message("/bin/nsh", None, true);
+--- /home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: replacing lines 13344..13345 ---
+   13342:         let missing = reload_current_message("/bin/nsh", None, true);
+   13343:         assert!(missing.contains("Core version unknown"));
+>> 13344:         assert!(!missing.contains("Installed"));
+>> 13345:     }
+   13346: }
+   13347: 
+++         assert!(!missing.contains("Installed"));
+++     }
+++ 
+++     #[test]
+++     fn fallback_is_not_proof_of_an_installed_match() {
+++         for core in [None, Some("9.8.7")] {
+++             let text = reload_current_message("/tmp/running-nsh", core, false);
+++             assert!(text.contains("Installed shell could not be verified."));
+++             assert!(text.contains("Running path  /tmp/running-nsh"));
+++             assert!(text.contains("Your current session can continue."));
+++             assert!(!text.contains("Already current"));
+++             assert!(!text.contains("No shell update required"));
+++             assert_eq!(text.contains("Core 9.8.7"), core.is_some());
+++             assert_eq!(text.contains("Core version unknown"), core.is_none());
+++         }
+++     }
+--- /home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: replacing lines 13379..13379 ---
+   13377:             .and_then(|_| rx.recv_timeout(std::time::Duration::from_millis(350)).ok())
+   13378:             .flatten();
+>> 13379:         return CommandResult::Output(reload_current_message(&target, version.as_deref()));
+   13380:     }
+   13381:     println!("  New nsh build -- reloading: {}", target);
+++         // resolve_nsh_binary can return current_exe when there is no installed shell.
+++         // Check the actual installation separately, without changing the exec decision.
+++         let installed_match = std::fs::metadata(zero_core::paths::bin_dir().join("nsh"))
+++             .ok()
+++             .map(|m| (m.dev(), m.ino()))
+++             == running;
+++         return CommandResult::Output(reload_current_message(
+++             &target,
+++             version.as_deref(),
+++             installed_match,
+++         ));
+/home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: 1 replaced
+/home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: 1 replaced
+/home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: 1 replaced
+/home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: 1 replaced
+/home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: 1 replaced
+/home/christian/0-core/zero/shell/novashell/src/commands/mod.rs: 1 replaced
