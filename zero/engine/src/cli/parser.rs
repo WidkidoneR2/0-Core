@@ -643,6 +643,22 @@ pub enum SealsCommand {
 
 #[derive(Subcommand)]
 pub enum IntentCommands {
+    /// Inspect local intent evidence without initializing the runtime
+    Readiness {
+        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+        id: u32,
+        #[arg(long)]
+        json: bool,
+        /// Compare the exact bytes of a local plan with the latest matching commit note
+        #[arg(long)]
+        plan: Option<std::path::PathBuf>,
+        /// Compare evidence with an explicitly supplied readiness JSON report
+        #[arg(long)]
+        previous: Option<std::path::PathBuf>,
+        /// Show full paths, hashes and diagnostic evidence
+        #[arg(long, conflicts_with = "json")]
+        details: bool,
+    },
     /// Set focused intent
     Focus {
         id: String,

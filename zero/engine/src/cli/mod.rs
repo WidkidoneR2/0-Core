@@ -210,6 +210,20 @@ pub fn parse() -> Command {
             IntentCommands::Focus { id } => IntentCommand::Focus { id },
             IntentCommands::Unfocus => IntentCommand::Unfocus,
             IntentCommands::Status => IntentCommand::FocusStatus,
+            // INT-402: return before AppContext initialization, lock and events.
+            IntentCommands::Readiness {
+                id,
+                json,
+                plan,
+                previous,
+                details,
+            } => std::process::exit(crate::domains::intent::trace::readiness::run(
+                id,
+                json,
+                details,
+                plan.as_deref(),
+                previous.as_deref(),
+            )),
             IntentCommands::Drift => IntentCommand::Drift,
             IntentCommands::Start { id } => IntentCommand::Start { id },
             IntentCommands::Complete {
