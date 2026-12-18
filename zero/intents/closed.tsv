@@ -80,3 +80,4 @@ id	status	closed	last_commit	title	reason
 394	complete	2026-12-12	ecfedb039621d4f119e3398d87575eb315267a03	one batch: the welcome banner stops claiming complete and growing, two tests and nsh -c stop leaking into the real repo and into stdout, the terminal record stops inventing exit codes, the observe failure count reads the right table, and small leftovers are closed
 395	complete	2026-12-16	f1a6288287d17240d964a495fac8e323be25cc34	one batch: the close picks the intent's own commits and stops when Cargo.lock cannot be synced, story and auto-link read the ledger where it is, bump-versions keeps the lock and the index in step, and small leftovers are closed
 400	complete	2026-12-16	601ab785d5bc75251ffce9cec87c2a7b5abccb52	Close four stale findings without a fix: F-0001, F-0021, F-0053 and F-0062
+398	complete	2026-12-17	79beecb3826baa9d311471793bb9a82529df48d9	Project 0 - Fail-Closed Intent and Seal Verification
