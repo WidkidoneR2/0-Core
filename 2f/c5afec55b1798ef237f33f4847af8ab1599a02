@@ -1,0 +1,60 @@
+INT-398 completion plan. Reviewed separately from the code commit. NOT TO BE RUN UNTIL APPROVED.
+This file is the note of the INT-398 completion commit under refs/notes/seals. That commit's Seal trailer is the first 16 hex of sha256 over the exact bytes of this file.
+
+Operation, on main, after the INT-398 gates commit is pushed and HEAD is origin/main:
+1. cicomplete 398 --bump core=patch
+   core 5.13.2 -> 5.13.3 in zero/engine/Cargo.toml, Cargo.lock and zero/registry/tools.toml.
+   zero-docs readme-index refreshes zero/tools/README.md. The core row reads 5.13.3. It also renames the "## Uncategorized" heading to "## Shell" and the novashell row to nsh; README sha256 after cicomplete dcc515881f5ad33ba1cf9bb071ef236ddbc8f9aa3d0fc6f8b433004840e0399e.
+   zero/intents/closed.tsv gains the 398 row, and zero/intents/open/398-project-0---fail-closed-intent-and-seal-verification.md is removed. cicomplete stages those two and commits nothing.
+2. The README restore fpatch plan below, Seal c6d59165e8f644ad, puts back the "## Uncategorized" heading and the novashell row as committed at d5c4fa80. The core 5.13.3 row stays. The Shell and nsh naming is left for its own intent.
+3. Stage exactly these six paths and nothing else (git diff --cached --name-only):
+   Cargo.lock
+   zero/engine/Cargo.toml
+   zero/intents/closed.tsv
+   zero/intents/open/398-project-0---fail-closed-intent-and-seal-verification.md
+   zero/registry/tools.toml
+   zero/tools/README.md
+4. Expected content of the four version files after step 3 (sha256sum):
+   3d097aca96ce2b2c93e9be7aba92ce82c4d77869343e35e520ca7a2513205e3d  Cargo.lock
+   8e9ed1d1b907456fce35391d39e8bdbfa9bdafc5daafafdabc167ead5a6fae10  zero/engine/Cargo.toml
+   22e4f7935fada87461e3ff40e66c83e0324a254be10da50976a133b5ac246201  zero/registry/tools.toml
+   0efc3f2804c17bfb47c80b2ed64c05b2bc7337cf9f84ba2debb0441d64408985  zero/tools/README.md
+   git diff --cached --numstat for those four files reads 1 1 for each.
+   git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ --cached -- Cargo.lock zero/engine/Cargo.toml zero/registry/tools.toml zero/tools/README.md | sha256sum
+   reads d87a061f858414e64b6ac4f4759b7fc52a38cc88f1585498c7bc7bcf62eb09d7.
+   The closed.tsv row and the intent file deletion depend on the gates commit, so they are checked by name and by the 398 row, not by hash.
+5. Commit message, exactly (lines between the markers, each indented here by three spaces):
+   ---
+   INT-398: complete; core 5.13.3; removed zero/intents/open/398-project-0---fail-closed-intent-and-seal-verification.md
+
+   cicomplete 398 --bump core=patch closed INT-398 and moved core from 5.13.2 to 5.13.3. The reviewed README restore fpatch plan, Seal c6d59165e8f644ad, put back the Uncategorized heading and the novashell row that zero-docs readme-index renamed, so zero/tools/README.md changes only the core row. The reviewed completion plan, with that plan's rendered text, is kept as this commit's note.
+
+   Intent: INT-398
+   Release: core 5.13.3
+   Seal: <the first 16 hex of sha256 of this file>
+   ---
+6. git notes --ref=seals add --no-stripspace -F int398-completion-plan.txt HEAD. Then check that the note bytes equal this file, and that the trailer Seal equals the first 16 hex of the note's sha256.
+7. Push main and refs/notes/seals. Ship core again and reload, so the deployed core reads 5.13.3.
+
+The Release trailer exempts this commit: the commit-msg hook prints "release exemption used" and core intent seals check reports "exempt (release)". Neither reads the note, so step 6 checks the note by hand.
+
+README restore fpatch plan, rendered text (Seal c6d59165e8f644ad), from the next line to the end of this file:
+file /home/christian/0-core/zero/tools/README.md  sha256 dcc515881f5ad33b -> 0efc3f2804c17bfb
+--- /home/christian/0-core/zero/tools/README.md: replacing lines 50..55 ---
+   48: | [`zero-gen`](./zero-gen/) | 1.0.2 | - |
+   49: 
+>> 50: ## Shell
+>> 51: 
+>> 52: | Tool | Version | Description |
+>> 53: |------|---------|-------------|
+>> 54: | [`nsh`](../shell/novashell/) | 6.6.1 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
+>> 55: 
+   56: ---
+   57: 
+++ ## Uncategorized
+++ 
+++ | Tool | Version | Description |
+++ |------|---------|-------------|
+++ | [`novashell`](../shell/novashell/) | 6.6.1 | The shell of Project 0 -- speaks human first, UNIX as fallback. Structured data, natural-language verbs, parallel execution. |
+++ 
+/home/christian/0-core/zero/tools/README.md: 1 replaced
