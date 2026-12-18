@@ -763,11 +763,7 @@ mod escape_tokenize_tests {
         let got = super::tokenize("printf \"[%s]\\n\" \"\"");
         assert_eq!(
             got,
-            vec![
-                "printf".to_string(),
-                "[%s]\\n".to_string(),
-                "".to_string(),
-            ]
+            vec!["printf".to_string(), "[%s]\\n".to_string(), "".to_string(),]
         );
     }
 
@@ -776,11 +772,7 @@ mod escape_tokenize_tests {
         let got = super::tokenize("printf '<%s>\\n' \"\"");
         assert_eq!(
             got,
-            vec![
-                "printf".to_string(),
-                "<%s>\\n".to_string(),
-                "".to_string(),
-            ]
+            vec!["printf".to_string(), "<%s>\\n".to_string(), "".to_string(),]
         );
     }
 
@@ -13219,6 +13211,150 @@ fn close_row_before_exec(
     closed
 }
 
+// INT-401: only accept a single, plain Core release line. Never render child output verbatim.
+fn reload_core_version(bytes: &[u8]) -> Option<&str> {
+    let line = std::str::from_utf8(bytes).ok()?;
+    let version = line
+        .strip_suffix('\n')
+        .unwrap_or(line)
+        .strip_prefix("core ")?;
+    let mut parts = version.split('.');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
+            return None;
+        }
+        part.parse::<u64>().ok()?;
+    }
+    parts.next().is_none().then_some(version)
+}
+
+fn reload_probe_core(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    // A descendant can keep stdout open. Require EOF without blocking or collecting a large reply.
+    let (reader, writer) = UnixStream::pair().ok()?;
+    reader.set_nonblocking(true).ok()?;
+    let start = Instant::now();
+    let mut child = Command::new(path)
+        .arg("--version")
+        .env_clear()
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(writer)))
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    loop {
+        if start.elapsed() >= Duration::from_millis(250) {
+            break;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let mut bytes = Vec::new();
+                reader.take(81).read_to_end(&mut bytes).ok()?;
+                if bytes.len() > 80 {
+                    return None;
+                }
+                return reload_core_version(&bytes).map(str::to_owned);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+fn reload_current_message(target: &str, core: Option<&str>, installed_match: bool) -> String {
+    use std::io::IsTerminal;
+    let color = std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var("TERM").is_ok_and(|term| term != "dumb");
+    let heading = "◈ NOVASHELL / RELOAD";
+    let (heading, tick) = if color {
+        (
+            heading.bright_cyan().bold().to_string(),
+            "✓".green().to_string(),
+        )
+    } else {
+        (heading.to_owned(), "✓".to_owned())
+    };
+    let installed = match core {
+        Some(version) => format!("{tick} Core {version}  Installed"),
+        None => "? Core version unknown".to_owned(),
+    };
+    let path: String = target.chars().flat_map(char::escape_debug).collect();
+    let (status, advice, label) = if installed_match {
+        ("Already current", "No shell update required.", "Target")
+    } else {
+        (
+            "Running",
+            "Installed shell could not be verified.",
+            "Running path",
+        )
+    };
+    format!(
+        "{heading}\n\n  {tick} NovaShell {}  {status}\n  {installed}\n\n  {advice}\n  Your current session can continue.\n  {label}  {path}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+#[cfg(test)]
+mod int401_reload_tests {
+    use super::{reload_core_version, reload_current_message};
+
+    #[test]
+    fn validates_version_before_display() {
+        assert_eq!(reload_core_version(b"core 9.8.7\n"), Some("9.8.7"));
+        for bad in [
+            "core 1.2",
+            "core 1.2.3.4",
+            "core 1..3",
+            "core 1.2.3\nextra",
+            "core 1.2.3\x1b",
+            "other 1.2.3",
+        ] {
+            assert_eq!(reload_core_version(bad.as_bytes()), None);
+        }
+    }
+
+    #[test]
+    fn separates_running_shell_from_installed_core() {
+        let display = reload_current_message("/bin/nsh", Some("9.8.7"), true);
+        assert!(display.contains("Already current"));
+        assert!(display.contains(concat!("NovaShell ", env!("CARGO_PKG_VERSION"))));
+        assert!(display.contains("Core 9.8.7"));
+        assert!(display.contains("Your current session can continue."));
+        assert!(!display.contains("ship first"));
+        let missing = reload_current_message("/bin/nsh", None, true);
+        assert!(missing.contains("Core version unknown"));
+        assert!(!missing.contains("Installed"));
+    }
+
+    #[test]
+    fn fallback_is_not_proof_of_an_installed_match() {
+        for core in [None, Some("9.8.7")] {
+            let text = reload_current_message("/tmp/running-nsh", core, false);
+            assert!(text.contains("Installed shell could not be verified."));
+            assert!(text.contains("Running path  /tmp/running-nsh"));
+            assert!(text.contains("Your current session can continue."));
+            assert!(!text.contains("Already current"));
+            assert!(!text.contains("No shell update required"));
+            assert_eq!(text.contains("Core 9.8.7"), core.is_some());
+            assert_eq!(text.contains("Core version unknown"), core.is_none());
+        }
+    }
+}
+
 fn reload_nsh(db: &StateDb) -> CommandResult {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
@@ -13226,9 +13362,26 @@ fn reload_nsh(db: &StateDb) -> CommandResult {
     let identity = |p: &str| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
     let running = identity("/proc/self/exe");
     if running.is_some() && running == identity(&target) {
-        return CommandResult::Output(format!(
-            "  Already on the current nsh build:\n    {}\n  Nothing new to reload. (ship first.)",
-            target
+        // Keep even a slow spawn or cleanup off the prompt's critical path.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = zero_core::paths::bin_dir().join("core");
+        let version = std::thread::Builder::new()
+            .spawn(move || {
+                let _ = tx.send(reload_probe_core(&path));
+            })
+            .ok()
+            .and_then(|_| rx.recv_timeout(std::time::Duration::from_millis(350)).ok())
+            .flatten();
+        // resolve_nsh_binary can return current_exe when there is no installed shell.
+        // Check the actual installation separately, without changing the exec decision.
+        let installed_match = std::fs::metadata(zero_core::paths::bin_dir().join("nsh"))
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+            == running;
+        return CommandResult::Output(reload_current_message(
+            &target,
+            version.as_deref(),
+            installed_match,
         ));
     }
     println!("  New nsh build -- reloading: {}", target);
@@ -17412,7 +17565,12 @@ pub fn apply_version_bump(
     let package = ws
         .find(tool)
         .map(|v| v.krate.package.clone())
-        .ok_or_else(|| format!("unknown tool '{}': no versioned row in the tool registry", tool))?;
+        .ok_or_else(|| {
+            format!(
+                "unknown tool '{}': no versioned row in the tool registry",
+                tool
+            )
+        })?;
     sync_lock_and_index(core_root, &package, &new)?;
     Ok((old, new))
 }
@@ -17570,10 +17728,7 @@ mod bump_registry_tests {
     #[test]
     fn int395_f0051_bump_versions_syncs_the_lock_and_the_index() {
         if std::env::var_os("INT395_CHILD").is_none() {
-            let base = std::env::temp_dir().join(format!(
-                "int395-bump-{}",
-                std::process::id()
-            ));
+            let base = std::env::temp_dir().join(format!("int395-bump-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&base);
             let home = base.join("home");
             std::fs::create_dir_all(home.join("state")).unwrap();
@@ -17592,9 +17747,8 @@ mod bump_registry_tests {
             }
             let path_env = format!("{bins}/usr/local/cargo/bin:/usr/bin:/bin");
             let filter_mod = module_path!().split_once("::").map(|p| p.1).unwrap_or("");
-            let filter = format!(
-                "{filter_mod}::int395_f0051_bump_versions_syncs_the_lock_and_the_index"
-            );
+            let filter =
+                format!("{filter_mod}::int395_f0051_bump_versions_syncs_the_lock_and_the_index");
             let out = std::process::Command::new(exe)
                 .args([&filter, "--exact", "--nocapture", "--test-threads=1"])
                 .env_clear()

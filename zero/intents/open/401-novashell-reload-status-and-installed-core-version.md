@@ -3,7 +3,7 @@ id: 401
 date: 2026-12-17
 type: fix
 title: "NovaShell reload status and installed Core version"
-status: planned
+status: in-progress
 tags: [fix, bugfix]
 format: 3
 ---
